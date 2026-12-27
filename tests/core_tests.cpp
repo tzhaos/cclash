@@ -711,7 +711,7 @@ void test_mcp_protocol_and_single_instance() {
     EXPECT_TRUE(init.has_value());
     EXPECT_EQ(init->at_or_null("result").at_or_null("protocolVersion").as_string(), "2024-11-05");
     EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("name").as_string(), "cclash");
-    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.1.1");
+    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.1.2");
 
     auto notif = handle_mcp_request(Value::object({
         {"jsonrpc", "2.0"}, {"method", "notifications/initialized"},

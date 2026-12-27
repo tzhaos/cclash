@@ -10,7 +10,7 @@
 
 namespace cclash::ops {
 
-inline constexpr std::string_view CCLASH_VERSION = "0.1.1";
+inline constexpr std::string_view CCLASH_VERSION = "0.1.2";
 inline constexpr std::string_view MCP_PROTOCOL_VERSION = "2024-11-05";
 
 [[nodiscard]] std::expected<infra::json::Value, std::string> get_status();

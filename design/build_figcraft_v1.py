@@ -802,12 +802,12 @@ def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
         ]))
         return rect("Sidebar_56px", 0, 0, sb_w, H, fill=t["sidebar"], children=kids)
 
-    # Expanded 172px Sidebar with Flagship 68px Top Brand Header (36x36 cat at x=10 + right-aligned cclash / v0.1.1)
+    # Expanded 172px Sidebar with Flagship 68px Top Brand Header (36x36 cat at x=10 + right-aligned cclash / v0.1.2)
     kids = [
         vline("sidebar_div", sb_w - 1, 0, H, t["div"]),
         ic_brand_cclash(10, 16, t, box_size=36),
         txt("brand_title", "cclash", 48, 14, size=16.5, color=t["text"], weight=700, w=58, align="right"),
-        txt("brand_ver", "v0.1.1", 48, 36, size=11, color=t["muted"], family=FONT_UI, w=58, align="right"),
+        txt("brand_ver", "v0.1.2", 48, 36, size=11, color=t["muted"], family=FONT_UI, w=58, align="right"),
     ]
 
     def nav_row(label, icon_fn, y):
@@ -2257,7 +2257,7 @@ def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=No
 
         g10_upd, h10_upd = build_section_group("Update", cy, "更新", [
             ("row_app_ver", "软件版本", [
-                txt("ver", "cclash v0.1.1", col_w - 16 - 68 - 10 - 96, 10.5, size=11, color=t["sec"], family=FONT_UI, w=96, align="right"),
+                txt("ver", "cclash v0.1.2", col_w - 16 - 68 - 10 - 96, 10.5, size=11, color=t["sec"], family=FONT_UI, w=96, align="right"),
                 btn_sm("btn_chk", col_w - 16 - 68, "检查更新", w=68, accent=True),
             ]),
             ("row_app_auto", "自动检查更新", hourly_schedule_ctrl("app_upd", col_w, "24", False, t, row_h=row_h)),
@@ -3983,7 +3983,7 @@ def artboard_23_setup_installer_light(x):
         # Hero header row (y=56, px=28)
         ic_brand_cclash(28, 56, t, box_size=44),
         txt("hero_name", "cclash", 86, 56, size=18, color=t["text"], weight=700),
-        txt("hero_sub", "v0.1.1 · 包含内置 Mihomo 内核", 86, 82, size=12, color=t["sec"]),
+        txt("hero_sub", "v0.1.2 · 包含内置 Mihomo 内核", 86, 82, size=12, color=t["sec"]),
         # Install directory section (y=120, inner width 464px at x=28..492)
         txt("lbl_dir", "安装位置", 28, 120, size=12, color=t["sec"], weight=600),
         txt("lbl_space", "所需空间 84 MB", 28 + 464 - 140, 120, size=11.5, color=t["muted"],

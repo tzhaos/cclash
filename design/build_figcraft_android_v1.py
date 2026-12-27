@@ -528,13 +528,13 @@ def build_phone_screen(name, ox, oy, t, active_tab, header_badge_txt, body_child
         ic_status_battery(316, 9, t["sec"]),
     ])
 
-    # Minimal Read-Only Top Header (48px: 28x28 Cat + cclash + v0.1.1 + passive status pill)
+    # Minimal Read-Only Top Header (48px: 28x28 Cat + cclash + v0.1.2 + passive status pill)
     bw = visual_width(header_badge_txt, 10.2, mono=False) + 28
     top_bar = rect("Top_Telemetry_Bar_48px", 0, 28, PW, 48, fill=t["titlebar"], children=[
         hline("tb_div", 0, 47, PW, t["div"]),
         ic_brand_cclash(16, 10, t, box_size=28),
         txt("brand", "cclash", 52, 8, size=15.5, color=t["text"], weight=700),
-        txt("ver", "v0.1.1", 53, 28, size=10, color=t["muted"], family=FONT_UI),
+        txt("ver", "v0.1.2", 53, 28, size=10, color=t["muted"], family=FONT_UI),
         rect("passive_badge", PW - 16 - bw, 12, bw, 24, fill=t["subtle"], stroke=t["card_b"], r=12, children=[
             circle("dot", 9, 8.5, 7, fill=t["ok"]),
             txt("val", header_badge_txt, 20, 5, size=10.2, color=t["sec"], family=FONT_UI),

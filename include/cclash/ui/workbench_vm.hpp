@@ -301,7 +301,7 @@ struct UiSettingsState {
     std::string webdav_username;
 
     std::string geo_version = "2026-12";
-    std::string app_version = "cclash v0.1.1";
+    std::string app_version = "cclash v0.1.2";
     std::string kernel_version = "1.19.36";
     domain::UpdateLifecycle update_state = domain::update_state::Idle{};
     std::string global_yaml_override;

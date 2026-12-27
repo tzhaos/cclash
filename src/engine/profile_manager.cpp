@@ -107,7 +107,7 @@ caffe::UpdateSourceConfig make_update_source_config(std::optional<uint16_t> loca
         "release-assets.githubusercontent.com",
         "github-releases.githubusercontent.com",
     };
-    cfg.user_agent = "cclash/0.1.1";
+    cfg.user_agent = "cclash/0.1.2";
     cfg.local_proxy_port = local_proxy_port;
     cfg.timeout_ms = 15000;
     return cfg;
@@ -734,7 +734,7 @@ std::expected<domain::ExitIpInfo, std::string> probe_exit_ip(uint16_t mixed_port
         infra::HttpRequest req;
         req.method = "GET";
         req.url = url;
-        req.headers.emplace_back("User-Agent", "cclash/0.1.1");
+        req.headers.emplace_back("User-Agent", "cclash/0.1.2");
         req.headers.emplace_back("Accept", "application/json");
         req.timeout_ms = 10000;
         req.max_response_bytes = 64 * 1024;
@@ -776,7 +776,7 @@ std::expected<size_t, std::string> update_geodata_files(
             infra::HttpRequest req;
             req.method = "GET";
             req.url = url;
-            req.headers.emplace_back("User-Agent", "cclash/0.1.1");
+            req.headers.emplace_back("User-Agent", "cclash/0.1.2");
             req.timeout_ms = 45000;
             req.max_response_bytes = kMaxGeodataBytes;
             if (use_proxy && mixed_port > 0) {
