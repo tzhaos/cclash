@@ -861,6 +861,11 @@ Value to_json(const domain::ClashSettings& s) {
         {"preflight_canary_enabled", s.preflight_canary_enabled},
         {"multi_sub_fusion_enabled", s.multi_sub_fusion_enabled},
         {"sticky_guard_mode", domain::to_api_str(s.sticky_guard_mode)},
+        {"region_lock_scope", domain::to_api_str(s.region_lock_scope)},
+        {"region_lock_switch", domain::to_api_str(s.region_lock_switch)},
+        {"region_lock_exhausted", domain::to_api_str(s.region_lock_exhausted)},
+        {"sticky_target_region", s.sticky_target_region},
+        {"primary_locked_region", s.primary_locked_region},
         {"sticky_allowed_regions", s.sticky_allowed_regions},
         {"smart_switch_tolerance_ms", static_cast<uint64_t>(s.smart_switch_tolerance_ms)},
         {"auto_update_subscriptions", s.auto_update_subscriptions},
@@ -989,8 +994,36 @@ domain::ClashSettings clash_settings_from_json(const Value& v) {
     if (const auto* p = v.find("multi_sub_fusion_enabled"); p && p->is_bool()) {
         s.multi_sub_fusion_enabled = p->as_bool();
     }
+    const bool has_legacy_sticky = v.find("sticky_guard_mode") != nullptr;
     if (const auto* p = v.find("sticky_guard_mode"); p && p->is_string()) {
         s.sticky_guard_mode = domain::parse_sticky_guard_mode(p->as_string("same_region"));
+    }
+    if (const auto* p = v.find("region_lock_scope"); p && p->is_string()) {
+        s.region_lock_scope = domain::parse_region_lock_scope(p->as_string("current_sub"));
+    } else if (has_legacy_sticky) {
+        if (s.sticky_guard_mode == domain::StickyGuardMode::Off) {
+            s.region_lock_scope = domain::RegionLockScope::Off;
+        } else {
+            s.region_lock_scope = s.multi_sub_fusion_enabled
+                                      ? domain::RegionLockScope::CrossSub
+                                      : domain::RegionLockScope::CurrentSub;
+            if (s.sticky_guard_mode == domain::StickyGuardMode::StrictPin) {
+                s.region_lock_switch = domain::RegionLockSwitchMode::FailoverOnly;
+                s.region_lock_exhausted = domain::RegionLockExhaustedPolicy::StrictBlock;
+            }
+        }
+    }
+    if (const auto* p = v.find("region_lock_switch"); p && p->is_string()) {
+        s.region_lock_switch = domain::parse_region_lock_switch(p->as_string("failover"));
+    }
+    if (const auto* p = v.find("region_lock_exhausted"); p && p->is_string()) {
+        s.region_lock_exhausted = domain::parse_region_lock_exhausted(p->as_string("strict_block"));
+    }
+    if (const auto* p = v.find("sticky_target_region"); p && p->is_string()) {
+        s.sticky_target_region = domain::trim_copy(p->as_string());
+    }
+    if (const auto* p = v.find("primary_locked_region"); p && p->is_string()) {
+        s.primary_locked_region = domain::trim_copy(p->as_string());
     }
     if (const auto* p = v.find("sticky_allowed_regions"); p && p->is_string()) {
         std::string regs = domain::trim_copy(p->as_string());

@@ -132,6 +132,11 @@ domain::ClashSettings merge_selective_sync_settings(
         merged.builtin_rules_enabled = local_settings.builtin_rules_enabled;
         merged.subscription_rules_enabled = local_settings.subscription_rules_enabled;
         merged.sticky_guard_mode = local_settings.sticky_guard_mode;
+        merged.region_lock_scope = local_settings.region_lock_scope;
+        merged.region_lock_switch = local_settings.region_lock_switch;
+        merged.region_lock_exhausted = local_settings.region_lock_exhausted;
+        merged.sticky_target_region = local_settings.sticky_target_region;
+        merged.primary_locked_region = local_settings.primary_locked_region;
         merged.sticky_allowed_regions = local_settings.sticky_allowed_regions;
         merged.smart_switch_tolerance_ms = local_settings.smart_switch_tolerance_ms;
         merged.yaml_override = local_settings.yaml_override;

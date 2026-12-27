@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -14,6 +15,7 @@
 #include <ankerl/unordered_dense.h>
 
 #include "cclash/domain/text.hpp"
+#include "cclash/engine/quota_monitor.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/json.hpp"
 #include "cclash/infra/net.hpp"
@@ -148,12 +150,68 @@ std::optional<std::string> read_and_validate_profile_yaml(const std::filesystem:
     return std::move(*raw);
 }
 
+int64_t current_unix_epoch() noexcept {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+int64_t normalize_unix_timestamp(int64_t raw) noexcept {
+    if (raw <= 0) return 0;
+    if (raw >= 100000000000LL) return raw / 1000;
+    return raw;
+}
+
+int64_t parse_leading_unix_timestamp(std::string_view raw) noexcept {
+    raw = domain::trim_sv(raw);
+    size_t digits = 0;
+    while (digits < raw.size() && raw[digits] >= '0' && raw[digits] <= '9') {
+        ++digits;
+    }
+    if (digits < 9) return 0;
+    int64_t val = 0;
+    const auto [ptr, ec] = std::from_chars(raw.data(), raw.data() + digits, val);
+    if (ec != std::errc() || ptr != raw.data() + digits) return 0;
+    return normalize_unix_timestamp(val);
+}
+
+int64_t file_mtime_unix(const std::filesystem::path& path) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) {
+        return 0;
+    }
+    ULARGE_INTEGER uli{};
+    uli.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+    uli.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+    constexpr uint64_t kWinToUnixEpoch100ns = 116444736000000000ULL;
+    if (uli.QuadPart <= kWinToUnixEpoch100ns) return 0;
+    return static_cast<int64_t>((uli.QuadPart - kWinToUnixEpoch100ns) / 10000000ULL);
+}
+
 void push_unique_discovered(
     std::vector<DiscoveredExternalProfile>& out,
     DiscoveredExternalProfile item,
     std::span<const domain::ProfileEntry> existing,
     ankerl::unordered_dense::set<std::string>& seen_keys) {
     item.already_exists = profile_already_exists(item, existing);
+    const int64_t now_unix = current_unix_epoch();
+    const auto health = evaluate_profile_health(item.userinfo, item.yaml_content, now_unix);
+    if (health.kind == domain::ProfileHealthKind::Expired) {
+        item.is_expired = true;
+    } else if (health.kind == domain::ProfileHealthKind::Exhausted) {
+        item.is_exhausted = true;
+    }
+    if (item.userinfo) {
+        if (item.userinfo->expire_unix && *item.userinfo->expire_unix > 0 &&
+            *item.userinfo->expire_unix <= now_unix) {
+            item.is_expired = true;
+        }
+        if (item.userinfo->total > 0 &&
+            (item.userinfo->upload + item.userinfo->download) >= item.userinfo->total) {
+            item.is_exhausted = true;
+        }
+    }
+
     std::string dedup_key;
     if (item.url && !domain::trim_sv(*item.url).empty()) {
         dedup_key = "u:" + normalize_url_for_dedup(*item.url);
@@ -164,6 +222,39 @@ void push_unique_discovered(
         return;
     }
     out.push_back(std::move(item));
+}
+
+void sort_discovered_profiles(std::vector<DiscoveredExternalProfile>& out) {
+    if (out.size() <= 1) return;
+    ankerl::unordered_dense::map<std::string, int64_t> max_updated_by_app;
+    for (const auto& item : out) {
+        if (item.is_unusable()) continue;
+        auto& cur = max_updated_by_app[item.source_app];
+        if (item.updated_at_unix > cur) cur = item.updated_at_unix;
+    }
+    for (const auto& item : out) {
+        if (max_updated_by_app.find(item.source_app) == max_updated_by_app.end()) {
+            max_updated_by_app[item.source_app] = item.updated_at_unix;
+        } else if (max_updated_by_app[item.source_app] == 0 && item.updated_at_unix > 0) {
+            max_updated_by_app[item.source_app] = item.updated_at_unix;
+        }
+    }
+
+    std::stable_sort(out.begin(), out.end(),
+                     [&](const DiscoveredExternalProfile& a, const DiscoveredExternalProfile& b) {
+                         if (a.is_unusable() != b.is_unusable()) {
+                             return !a.is_unusable();
+                         }
+                         if (a.source_app != b.source_app) {
+                             const int64_t ma = max_updated_by_app[a.source_app];
+                             const int64_t mb = max_updated_by_app[b.source_app];
+                             if (ma != mb) return ma > mb;
+                         }
+                         if (a.is_active_in_source != b.is_active_in_source) {
+                             return a.is_active_in_source;
+                         }
+                         return false;
+                     });
 }
 
 // Schema 1 & 2: Clash Verge Rev / Verge / Clash Nyanpasu (`profiles.yaml` + `profiles/`)
@@ -185,6 +276,7 @@ bool try_scan_verge_or_nyanpasu(
         if (!items || !items.IsSequence()) return false;
 
         const std::string source = label.empty() ? "Clash Verge Rev" : std::string(label);
+        const std::string current_uid = yaml_str(find_yaml_ci(root, "current"));
         for (const auto& item : items) {
             if (!item.IsMap()) continue;
             const std::string ptype = domain::to_lower_ascii(yaml_str(find_yaml_ci(item, "type")));
@@ -216,6 +308,9 @@ bool try_scan_verge_or_nyanpasu(
                 prof.update_interval_hours =
                     minutes_to_clamped_hours(yaml_u64(find_yaml_ci(opt, "update_interval"), 0), 24);
             }
+            prof.is_active_in_source = (!uid.empty() && uid == current_uid);
+            const int64_t upd = normalize_unix_timestamp(yaml_i64(find_yaml_ci(item, "updated"), 0));
+            prof.updated_at_unix = (upd > 0) ? upd : file_mtime_unix(yaml_path);
             prof.node_count = count_yaml_proxies(*yaml);
             prof.yaml_content = std::move(*yaml);
             push_unique_discovered(out, std::move(prof), existing, seen_keys);
@@ -245,6 +340,7 @@ bool try_scan_mihomo_party(
         if (!items || !items.IsSequence()) return false;
 
         const std::string source = label.empty() ? "Mihomo Party" : std::string(label);
+        const std::string current_id = yaml_str(find_yaml_ci(root, "current"));
         for (const auto& item : items) {
             if (!item.IsMap()) continue;
             const std::string ptype = domain::to_lower_ascii(yaml_str(find_yaml_ci(item, "type")));
@@ -272,6 +368,9 @@ bool try_scan_mihomo_party(
             prof.userinfo = parse_yaml_extra_userinfo(find_yaml_ci(item, "extra"));
             prof.update_interval_hours =
                 minutes_to_clamped_hours(yaml_u64(find_yaml_ci(item, "interval"), 0), 24);
+            prof.is_active_in_source = (!id.empty() && id == current_id);
+            const int64_t upd = normalize_unix_timestamp(yaml_i64(find_yaml_ci(item, "updated"), 0));
+            prof.updated_at_unix = (upd > 0) ? upd : file_mtime_unix(yaml_path);
             prof.node_count = count_yaml_proxies(*yaml);
             prof.yaml_content = std::move(*yaml);
             push_unique_discovered(out, std::move(prof), existing, seen_keys);
@@ -301,6 +400,10 @@ bool try_scan_flclash(
     if (!arr) return false;
 
     const std::string source = label.empty() ? "FlClash" : std::string(label);
+    std::string current_id = domain::trim_copy(parsed->at_or_null("currentProfileId").as_string());
+    if (current_id.empty()) {
+        current_id = domain::trim_copy(parsed->at_or_null("current").as_string());
+    }
     for (const auto& item : *arr) {
         if (!item.is_object()) continue;
         const std::string id = domain::trim_copy(item.at_or_null("id").as_string());
@@ -352,6 +455,10 @@ bool try_scan_flclash(
                 prof.update_interval_hours = minutes_to_clamped_hours(raw_dur, 24);
             }
         }
+        prof.is_active_in_source = (!id.empty() && id == current_id);
+        int64_t upd = normalize_unix_timestamp(item.at_or_null("lastUpdateDate").as_i64(0));
+        if (upd <= 0) upd = normalize_unix_timestamp(item.at_or_null("updated").as_i64(0));
+        prof.updated_at_unix = (upd > 0) ? upd : file_mtime_unix(yaml_path);
         prof.node_count = count_yaml_proxies(*yaml);
         prof.yaml_content = std::move(*yaml);
         push_unique_discovered(out, std::move(prof), existing, seen_keys);
@@ -383,7 +490,12 @@ bool try_scan_cfw(
         if (!files || !files.IsSequence()) return false;
 
         const std::string source = label.empty() ? "Clash for Windows" : std::string(label);
-        for (const auto& item : files) {
+        const YAML::Node idx_node = find_yaml_ci(root, "index");
+        const std::string active_idx_str = yaml_str(idx_node);
+        const int64_t active_idx_num = yaml_i64(idx_node, -1);
+
+        for (size_t i = 0; i < files.size(); ++i) {
+            const auto& item = files[i];
             if (!item.IsMap()) continue;
             const std::string time_file = yaml_str(find_yaml_ci(item, "time"));
             if (!is_safe_relative_subpath(time_file)) continue;
@@ -405,7 +517,11 @@ bool try_scan_cfw(
             const std::string url = yaml_str(find_yaml_ci(item, "url"));
             if (!url.empty()) prof.url = url;
 
-            if (const YAML::Node ui_node = find_yaml_ci(item, "userinfo"); ui_node) {
+            YAML::Node ui_node = find_yaml_ci(item, "subInfo");
+            if (!ui_node || !ui_node.IsDefined()) {
+                ui_node = find_yaml_ci(item, "userinfo");
+            }
+            if (ui_node && ui_node.IsDefined()) {
                 if (ui_node.IsMap()) {
                     prof.userinfo = parse_yaml_extra_userinfo(ui_node);
                 } else if (ui_node.IsScalar()) {
@@ -416,6 +532,11 @@ bool try_scan_cfw(
             if (interval_h > 0) {
                 prof.update_interval_hours = static_cast<uint32_t>(std::clamp<uint64_t>(interval_h, 1, 720));
             }
+            prof.is_active_in_source =
+                (!active_idx_str.empty() && active_idx_str == time_file) ||
+                (active_idx_num >= 0 && static_cast<size_t>(active_idx_num) == i);
+            const int64_t parsed_time = parse_leading_unix_timestamp(time_file);
+            prof.updated_at_unix = (parsed_time > 0) ? parsed_time : file_mtime_unix(yaml_path);
             prof.node_count = count_yaml_proxies(*yaml);
             prof.yaml_content = std::move(*yaml);
             push_unique_discovered(out, std::move(prof), existing, seen_keys);
@@ -458,6 +579,7 @@ void scan_generic_yaml_folder(
             prof.source_app = source;
             prof.name = infra::wide_to_utf8(entry.path().stem().wstring());
             if (prof.name.empty()) prof.name = "Imported Profile";
+            prof.updated_at_unix = file_mtime_unix(entry.path());
             prof.node_count = ncount;
             prof.yaml_content = std::move(*yaml);
             push_unique_discovered(out, std::move(prof), existing, seen_keys);
@@ -494,6 +616,39 @@ void scan_directory_into(
 
 } // namespace
 
+std::vector<bool> compute_default_external_selection(
+    std::span<const DiscoveredExternalProfile> discovered) {
+    std::vector<bool> selected(discovered.size(), false);
+    ankerl::unordered_dense::map<std::string, int64_t> max_updated_by_app;
+    int64_t freshest_healthy_unix = 0;
+
+    for (const auto& item : discovered) {
+        if (item.is_unusable()) continue;
+        auto& cur = max_updated_by_app[item.source_app];
+        if (item.updated_at_unix > cur) cur = item.updated_at_unix;
+        if (item.updated_at_unix > freshest_healthy_unix) {
+            freshest_healthy_unix = item.updated_at_unix;
+        }
+    }
+
+    constexpr int64_t kStaleClientThresholdSecs = 30LL * 86400LL;
+    for (size_t i = 0; i < discovered.size(); ++i) {
+        const auto& item = discovered[i];
+        if (item.already_exists || item.is_unusable()) {
+            selected[i] = false;
+            continue;
+        }
+        const auto it = max_updated_by_app.find(item.source_app);
+        const int64_t app_newest = (it != max_updated_by_app.end()) ? it->second : 0;
+        const bool is_fresh_client =
+            (freshest_healthy_unix <= 0) ||
+            (app_newest <= 0) ||
+            ((freshest_healthy_unix - app_newest) <= kStaleClientThresholdSecs);
+        selected[i] = is_fresh_client;
+    }
+    return selected;
+}
+
 std::vector<DiscoveredExternalProfile> scan_external_clash_directory(
     const std::filesystem::path& dir,
     std::span<const domain::ProfileEntry> existing_profiles,
@@ -501,6 +656,7 @@ std::vector<DiscoveredExternalProfile> scan_external_clash_directory(
     std::vector<DiscoveredExternalProfile> out;
     ankerl::unordered_dense::set<std::string> seen_keys;
     scan_directory_into(dir, existing_profiles, source_label, out, seen_keys);
+    sort_discovered_profiles(out);
     return out;
 }
 
@@ -529,6 +685,7 @@ std::vector<DiscoveredExternalProfile> scan_default_external_clash_clients(
                             existing_profiles, "Clash for Windows", out, seen_keys);
     }
 
+    sort_discovered_profiles(out);
     return out;
 }
 

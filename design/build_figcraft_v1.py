@@ -236,13 +236,122 @@ def shadow(color, dy=4, blur=14):
     return [{"type": "dropShadow", "color": color, "offset": [0, dy], "radius": blur}]
 
 
+def flag_badge(name, code, x, y, t, w=18, h=13):
+    """Crisp rounded native FigCraft vector mini-flag (18x13 default, scalable to 15x11)."""
+    sx = w / 18.0
+    sy = h / 13.0
+    r = 2.5 if w >= 17 else 2.0
+    border = "rgba(255, 255, 255, 0.18)" if t["name"] == "dark" else "rgba(15, 23, 42, 0.14)"
+    c = (code or "").upper()
+    kids = []
+    bg = "#FFFFFF"
+
+    if c == "JP":
+        bg = "#FFFFFF"
+        d = round(6.8 * min(sx, sy), 2)
+        kids.append(circle("sun", round((w - d) / 2.0, 2), round((h - d) / 2.0, 2), d, fill="#BC002D"))
+    elif c == "HK":
+        bg = "#DE2910"
+        cx, cy = w / 2.0, h / 2.0
+        pr = 2.15 * min(sx, sy)
+        pd = round(2.35 * min(sx, sy), 2)
+        import math
+        for i in range(5):
+            ang = math.radians(-90 + i * 72)
+            px = cx + pr * math.cos(ang) - pd / 2.0
+            py = cy + pr * math.sin(ang) - pd / 2.0
+            kids.append(circle(f"p{i}", round(px, 2), round(py, 2), pd, fill="#FFFFFF"))
+        cd = round(1.5 * min(sx, sy), 2)
+        kids.append(circle("ctr", round(cx - cd / 2.0, 2), round(cy - cd / 2.0, 2), cd, fill="#DE2910"))
+    elif c == "US":
+        bg = "#FFFFFF"
+        sh = round(h / 13.0, 2)
+        for i in range(0, 13, 2):
+            kids.append(rect(f"st{i}", 0, round(i * sh, 2), w, round(sh + 0.15, 2), fill="#B22234"))
+        cw = round(8.2 * sx, 2)
+        ch = round(7.0 * sy, 2)
+        kids.append(rect("canton", 0, 0, cw, ch, fill="#3C3B6E"))
+        sd = round(0.95 * min(sx, sy), 2)
+        for gx in (1.5, 3.6, 5.7):
+            for gy in (1.7, 4.3):
+                kids.append(circle(f"s_{int(gx*10)}_{int(gy*10)}", round(gx * sx, 2), round(gy * sy, 2), sd, fill="#FFFFFF"))
+    elif c == "SG":
+        bg = "#FFFFFF"
+        kids.append(rect("top", 0, 0, w, round(h / 2.0, 2), fill="#EF3340"))
+        cd = round(3.8 * min(sx, sy), 2)
+        kids.append(circle("cres_w", round(2.0 * sx, 2), round(1.35 * sy, 2), cd, fill="#FFFFFF"))
+        kids.append(circle("cres_r", round(3.05 * sx, 2), round(1.35 * sy, 2), round(cd * 0.94, 2), fill="#EF3340"))
+        sd = round(0.85 * min(sx, sy), 2)
+        for sx_p, sy_p in ((6.2, 2.0), (7.3, 3.0), (6.2, 4.1)):
+            kids.append(circle(f"sg_{int(sx_p*10)}", round(sx_p * sx, 2), round(sy_p * sy, 2), sd, fill="#FFFFFF"))
+    elif c == "TW":
+        bg = "#FE0000"
+        cw = round(9.0 * sx, 2)
+        ch = round(6.5 * sy, 2)
+        kids.append(rect("canton", 0, 0, cw, ch, fill="#000095"))
+        sd = round(3.4 * min(sx, sy), 2)
+        kids.append(circle("sun", round((cw - sd) / 2.0, 2), round((ch - sd) / 2.0, 2), sd, fill="#FFFFFF"))
+    elif c == "DE":
+        bg = "#FFCE00"
+        sh = round(h / 3.0, 2)
+        kids.append(rect("s0", 0, 0, w, sh, fill="#111111"))
+        kids.append(rect("s1", 0, sh, w, round(sh + 0.1, 2), fill="#DD0000"))
+    elif c == "KR":
+        bg = "#FFFFFF"
+        td = round(5.4 * min(sx, sy), 2)
+        tx = round((w - td) / 2.0, 2)
+        ty = round((h - td) / 2.0, 2)
+        kids.append(circle("t_red", tx, ty, td, fill="#CD2E3A"))
+        kids.append(rect("t_blue", tx, round(h / 2.0, 2), td, round(td / 2.0, 2), fill="#0047A0", r=round(td / 4.0, 2)))
+        kids.append(vec("bars", 0, 0,
+                        f"M{2.4*sx:.1f} {3.2*sy:.1f} L{4.6*sx:.1f} {1.8*sy:.1f} "
+                        f"M{13.4*sx:.1f} {1.8*sy:.1f} L{15.6*sx:.1f} {3.2*sy:.1f} "
+                        f"M{2.4*sx:.1f} {9.8*sy:.1f} L{4.6*sx:.1f} {11.2*sy:.1f} "
+                        f"M{13.4*sx:.1f} {11.2*sy:.1f} L{15.6*sx:.1f} {9.8*sy:.1f}",
+                        stroke="#111111", sw=1.1))
+    elif c in ("GB", "UK"):
+        bg = "#012169"
+        kids.append(vec("dw", 0, 0, f"M0 0 L{w} {h} M{w} 0 L0 {h}", stroke="#FFFFFF", sw=2.1))
+        kids.append(vec("dr", 0, 0, f"M0 0 L{w} {h} M{w} 0 L0 {h}", stroke="#C8102E", sw=0.85))
+        kids.append(rect("cw_h", 0, round((h - 3.4 * sy) / 2.0, 2), w, round(3.4 * sy, 2), fill="#FFFFFF"))
+        kids.append(rect("cw_v", round((w - 3.4 * sx) / 2.0, 2), 0, round(3.4 * sx, 2), h, fill="#FFFFFF"))
+        kids.append(rect("cr_h", 0, round((h - 2.0 * sy) / 2.0, 2), w, round(2.0 * sy, 2), fill="#C8102E"))
+        kids.append(rect("cr_v", round((w - 2.0 * sx) / 2.0, 2), 0, round(2.0 * sx, 2), h, fill="#C8102E"))
+    else:
+        bg = t["subtle"]
+        gd = round(8.5 * min(sx, sy), 2)
+        gx = round((w - gd) / 2.0, 2)
+        gy = round((h - gd) / 2.0, 2)
+        kids.append(circle("gl", gx, gy, gd, fill="none", stroke=t["sec"], sw=1.0))
+        kids.append(vec("gl_eq", 0, 0, f"M{gx} {h/2:.1f} H{gx+gd:.1f}", stroke=t["sec"], sw=0.85))
+
+    kids.append(rect("border", 0, 0, w, h, fill="none", stroke=border, sw=0.8, r=r))
+    return rect(name, x, y, w, h, fill=bg, r=r, clip=True, children=kids)
+
+
 def region_badge(name, code, x, y, t, active=False):
-    bg = t["accent_soft"] if active else t["subtle"]
+    return flag_badge(name, code, x, y + 2.5, t, w=18, h=13)
+
+
+def flag_filter_pill(name, code, label, x, y, active, t):
+    """Region filter pill with optional 15x11 vector mini-flag (zero emoji)."""
+    bg = t["accent_soft"] if active else t["card"]
     fg = t["accent"] if active else t["sec"]
-    bd = t["accent_b"] if active else None
-    return rect(name, x, y, 24, 18, fill=bg, stroke=bd, r=4, children=[
-        txt("code", code, 0, 2, size=10, color=fg, weight=600, family=FONT_UI, w=24, align="center")
-    ])
+    bd = t["accent"] if active else t["card_b"]
+    sw = 1.25 if active else 1.0
+    wt = 600 if active else 400
+    if not code:
+        tw = visual_width(label, 11.5)
+        bw = tw + 18
+        return rect(name, x, y, bw, 26, fill=bg, stroke=bd, sw=sw, r=13, children=[
+            txt("lbl", label, 0, 5, size=11.5, color=fg, weight=wt, w=bw, align="center"),
+        ]), bw
+    tw = visual_width(label, 11.5)
+    bw = 27 + tw + 9
+    return rect(name, x, y, bw, 26, fill=bg, stroke=bd, sw=sw, r=13, children=[
+        flag_badge("fl", code, 8, 7.5, t, w=15, h=11),
+        txt("lbl", label, 27, 5, size=11.5, color=fg, weight=wt),
+    ]), bw
 
 
 def status_pill(name, label, x, y, bg, fg, border=None, size=11, px=8, h=22, r=6, family=FONT_UI, weight=500):
@@ -405,8 +514,13 @@ def ic_sun_moon(t, x, y):
     c = t["sec"]
     if t["name"] == "dark":
         return ic_box("ic_sun", x, y, [
-            circle("core", 5, 5, 6, stroke=c, sw=1.3),
-            vec("rays", 0, 0, "M8 1.8 V3.2 M8 12.8 V14.2 M1.8 8 H3.2 M12.8 8 H14.2 M3.6 3.6 L4.6 4.6 M11.4 11.4 L12.4 12.4 M12.4 3.6 L11.4 4.6 M4.6 11.4 L3.6 12.4", stroke=c, sw=1.25),
+            circle("core_fill", 4.6, 4.6, 6.8, fill=c, opacity=0.14),
+            circle("core_stroke", 4.6, 4.6, 6.8, fill="none", stroke=c, sw=1.35),
+            vec("rays", 0, 0,
+                "M8 1.55 V2.85 M8 13.15 V14.45 M1.55 8 H2.85 M13.15 8 H14.45 "
+                "M3.44 3.44 L4.36 4.36 M11.64 11.64 L12.56 12.56 "
+                "M12.56 3.44 L11.64 4.36 M4.36 11.64 L3.44 12.56",
+                stroke=c, sw=1.35),
         ])
     return ic_box("ic_moon", x, y, [
         vec("m_fill", 0, 0, "M8.4 2.2 A3.95 3.95 0 0 0 13.8 7.6 A5.6 5.6 0 1 1 8.4 2.2 Z",
@@ -688,12 +802,12 @@ def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
         ]))
         return rect("Sidebar_56px", 0, 0, sb_w, H, fill=t["sidebar"], children=kids)
 
-    # Expanded 172px Sidebar with Flagship 68px Top Brand Header (36x36 cat at x=10 + right-aligned cclash / v0.1.0)
+    # Expanded 172px Sidebar with Flagship 68px Top Brand Header (36x36 cat at x=10 + right-aligned cclash / v0.1.1)
     kids = [
         vline("sidebar_div", sb_w - 1, 0, H, t["div"]),
         ic_brand_cclash(10, 16, t, box_size=36),
         txt("brand_title", "cclash", 48, 14, size=16.5, color=t["text"], weight=700, w=58, align="right"),
-        txt("brand_ver", "v0.1.0", 48, 36, size=11, color=t["muted"], family=FONT_UI, w=58, align="right"),
+        txt("brand_ver", "v0.1.1", 48, 36, size=11, color=t["muted"], family=FONT_UI, w=58, align="right"),
     ]
 
     def nav_row(label, icon_fn, y):
@@ -760,16 +874,16 @@ def build_titlebar(t, cw=CONTENT_W, sb_w=SB_W, right_extra=None):
         ic_sun_moon(t, 6, 5)
     ]))
 
-    # Win11 caption buttons: 46x36 each (Minimize, Maximize, Close)
+    # Win11 caption buttons: 46x36 each (Minimize, Maximize, Close — unified 10dp optical box, sw=1.25)
     kids.extend([
         rect("win_min", cap_x, 0, 46, TITLE_H, fill="none", children=[
-            vec("m", 18, 18, "M0 0 H10", stroke=t["sec"], sw=1.15)
+            vec("m", 18, 18, "M0 0 H10", stroke=t["sec"], sw=1.25)
         ]),
         rect("win_max", cap_x + 46, 0, 46, TITLE_H, fill="none", children=[
-            rect("sq", 18, 13, 10, 10, fill="none", stroke=t["sec"], sw=1.15, r=1.2)
+            rect("sq", 18, 13, 10, 10, fill="none", stroke=t["sec"], sw=1.25, r=1.6)
         ]),
         rect("win_close", cap_x + 92, 0, 46, TITLE_H, fill="none", children=[
-            vec("x", 18.5, 13.5, "M0 0 L9 9 M9 0 L0 9", stroke=t["sec"], sw=1.2)
+            vec("x", 18.5, 13.5, "M0 0 L9 9 M9 0 L0 9", stroke=t["sec"], sw=1.25)
         ]),
     ])
 
@@ -920,12 +1034,12 @@ def build_overview_content(t, tun_on=False, active_group="节点选择",
     ])
 
     groups = [
-        ("节点选择", "JP", "日本东京 01", "38 ms", t["ok"], None),
-        ("自动最快", "HK", "香港 IEPL 02", "24 ms", t["ok"], "自动"),
-        ("AI 服务", "US", "美国圣何塞 01", "142 ms", t["warn"], None),
-        ("流媒体", "SG", "新加坡 BGP 03", "56 ms", t["ok"], None),
-        ("GitHub", "JP", "日本大阪 02", "45 ms", t["ok"], None),
-        ("电报消息", "SG", "新加坡 BGP 01", "52 ms", t["ok"], None),
+        ("节点选择", "JP", "日本东京 01", "38 ms", t["ok"], None, False),
+        ("自动选择", "HK", "香港 IEPL 02", "24 ms", t["ok"], "自动", False),
+        ("固定地区", "US", "美国圣何塞 01", "142 ms", t["warn"], "托管", False),
+        ("AI 服务", "US", "固定地区", "142 ms", t["warn"], None, True),
+        ("流媒体", "SG", "新加坡 BGP 03", "56 ms", t["ok"], None, False),
+        ("GitHub", "JP", "日本大阪 02", "45 ms", t["ok"], None, False),
     ]
 
     grid_y = sec_y + 40
@@ -934,7 +1048,7 @@ def build_overview_content(t, tun_on=False, active_group="节点选择",
     gap_x = 14
     gap_y = 14
 
-    for idx, (gname, code, nname, ms, mcol, tag) in enumerate(groups):
+    for idx, (gname, code, nname, ms, mcol, tag, inline_flag) in enumerate(groups):
         row = idx // 3
         col = idx % 3
         cx = 24 + col * (card_w + gap_x)
@@ -944,14 +1058,26 @@ def build_overview_content(t, tun_on=False, active_group="节点选择",
         ckids = [
             txt("gname", gname, 14, 12, size=13, color=t["text"], weight=600),
             txt("ms", ms, card_w - 68, 13, size=11.5, color=mcol, weight=600, family=FONT_UI, w=54, align="right"),
-            region_badge("reg", code, 14, 39, t, active=is_act),
-            txt("nname", nname, 45, 40, size=12, color=t["sec"], weight=500 if is_act else 400),
             ic_chevron_right(card_w - 26, 40, t["accent"] if is_act else t["muted"]),
         ]
+        if inline_flag:
+            ref_txt = f"{nname} ·"
+            ref_w = visual_width(ref_txt, 12)
+            ckids.append(txt("nname", ref_txt, 14, 40, size=12, color=t["sec"], weight=400))
+            ckids.append(flag_badge("reg", code, 14 + ref_w + 6, 41.5, t, w=18, h=13))
+        else:
+            ckids.append(flag_badge("reg", code, 14, 41.5, t, w=18, h=13))
+            ckids.append(txt("nname", nname, 39, 40, size=12, color=t["sec"], weight=500 if is_act else 400))
         if tag:
             tw = visual_width(gname, 13)
-            ckids.append(rect("auto_tag", 14 + tw + 8, 13, 34, 18, fill=t["subtle"], r=4, children=[
-                txt("t", tag, 0, 2, size=10, color=t["sec"], weight=500, w=34, align="center")
+            is_managed = (tag == "托管")
+            ckids.append(rect("auto_tag", 14 + tw + 8, 13, 34, 18,
+                              fill=t["accent_soft"] if is_managed else t["subtle"],
+                              stroke=t["accent_b"] if is_managed else None,
+                              r=4, children=[
+                txt("t", tag, 0, 2, size=10,
+                    color=t["accent"] if is_managed else t["sec"],
+                    weight=600 if is_managed else 500, w=34, align="center")
             ]))
 
         kids.append(rect(f"pg_{idx}", cx, cy, card_w, card_h,
@@ -1042,22 +1168,28 @@ def build_nodes_page(frame_name, x, t, sidebar_collapsed=False):
     # Left 184px Policy Group Rail (pure group selector — zero redundant lightning icons!)
     rail_h = BODY_H - 40
     rail_groups = [
-        ("节点选择", "日本东京 01", "38 ms", t["ok"], True),
-        ("自动最快", "香港 IEPL 02", "24 ms", t["ok"], False),
-        ("AI 服务", "美国圣何塞 01", "142 ms", t["warn"], False),
-        ("流媒体", "新加坡 BGP 03", "56 ms", t["ok"], False),
-        ("GitHub", "日本大阪 02", "45 ms", t["ok"], False),
-        ("电报消息", "新加坡 BGP 01", "52 ms", t["ok"], False),
-        ("兜底策略", "日本东京 01", "38 ms", t["ok"], False),
+        ("节点选择", "日本东京 01", "38 ms", t["ok"], True, None),
+        ("自动选择", "香港 IEPL 02", "24 ms", t["ok"], False, None),
+        ("固定地区", "美国圣何塞 01", "142 ms", t["warn"], False, "托管"),
+        ("AI 服务", "固定地区 · 美国", "142 ms", t["warn"], False, None),
+        ("流媒体", "新加坡 BGP 03", "56 ms", t["ok"], False, None),
+        ("GitHub", "日本大阪 02", "45 ms", t["ok"], False, None),
+        ("电报消息", "新加坡 BGP 01", "52 ms", t["ok"], False, None),
     ]
     rail_kids = [vline("rail_div", 183, 0, rail_h, t["div"])]
     ry = 12
-    for gname, node_name, ms, mcol, sel in rail_groups:
+    for gname, node_name, ms, mcol, sel, badge_lbl in rail_groups:
         rkids = [
             txt("gn", gname, 12, 9, size=12.5, color=t["text"] if sel else t["sec"], weight=600 if sel else 500),
-            txt("ms", ms, 104, 10, size=11, color=mcol, weight=600, family=FONT_UI, w=48, align="right"),
+            txt("ms", ms, 108, 10, size=11, color=mcol, weight=600, family=FONT_UI, w=44, align="right"),
             txt("nn", node_name, 12, 29, size=11, color=t["accent"] if sel else t["muted"]),
         ]
+        if badge_lbl:
+            gw = visual_width(gname, 12.5)
+            rkids.append(rect("mtag", 12 + gw + 5, 9, 30, 16,
+                              fill=t["accent_soft"], stroke=t["accent_b"], r=4, children=[
+                txt("t", badge_lbl, 0, 1.5, size=9.5, color=t["accent"], weight=600, w=30, align="center")
+            ]))
         if sel:
             rkids.insert(0, rect("ind", 0, 11, 3, 28, fill=t["accent"], r=1.5))
         rail_kids.append(rect(f"rail_{gname}", 12, ry, 162, 50,
@@ -1070,20 +1202,14 @@ def build_nodes_page(frame_name, x, t, sidebar_collapsed=False):
     rc_w = cw - 184
     rc_kids = []
     filters = [
-        ("全部 38", True), ("香港 10", False), ("日本 8", False),
-        ("新加坡 6", False), ("台湾 2", False), ("美国 8", False), ("德国 4", False),
+        (None, "全部 38", True), ("HK", "香港 10", False), ("JP", "日本 8", False),
+        ("SG", "新加坡 6", False), ("TW", "台湾 2", False), ("US", "美国 8", False), ("DE", "德国 4", False),
     ]
     fx = 16
-    for label, active in filters:
-        pill, pw = status_pill(
-            f"flt_{label[:2]}", label, fx, 12,
-            bg=t["accent_soft"] if active else t["card"],
-            fg=t["accent"] if active else t["sec"],
-            border=t["accent_b"] if active else t["card_b"],
-            size=11.5, px=10, h=26, r=13, weight=600 if active else 400,
-        )
+    for fcode, label, active in filters:
+        pill, pw = flag_filter_pill(f"flt_{fcode or 'ALL'}", fcode, label, fx, 12, active, t)
         rc_kids.append(pill)
-        fx += pw + 8
+        fx += pw + 6
 
     nodes = [
         ("HK", "香港 IEPL 01", "Trojan · UDP", "22 ms", t["ok"], False),
@@ -1131,8 +1257,8 @@ def build_nodes_page(frame_name, x, t, sidebar_collapsed=False):
         is_testing = (sidebar_collapsed and idx == 1)  # 香港 IEPL 02 single-node testing state!
 
         nkids = [
-            region_badge("reg", code, 10, 9, t, active=sel),
-            txt("nm", nname, 40, 10, size=11.8 if sidebar_collapsed else 12,
+            flag_badge("reg", code, 10, 11.5, t, w=18, h=13),
+            txt("nm", nname, 34, 10, size=11.8 if sidebar_collapsed else 12,
                 color=t["muted"] if is_to else t["text"], weight=600 if sel else 500),
             txt("pr", proto, 10, 32, size=9.8 if sidebar_collapsed else 10, color=t["muted"], family=FONT_UI),
         ]
@@ -1169,6 +1295,153 @@ def artboard_03_nodes_light(x):
 
 def artboard_20_nodes_collapsed_light(x):
     return build_nodes_page("CCL-20_Nodes_CollapsedRail_Light", x, LIGHT, sidebar_collapsed=True)
+
+
+# ---------------------------------------------------------------------------
+# Artboard 26: Nodes — Dual-Entry Sticky Region Lock & Cross-Sub Pool (Dark)
+# ---------------------------------------------------------------------------
+
+def artboard_26_nodes_region_lock_dark(x):
+    t = DARK
+    cw = CONTENT_W
+
+    mode_seg, _ = segmented_control("nodes_mode", 24, 6, ["规则", "全局", "直连"], 0, t, h=28, item_w=48)
+    rx_test = cw - 24 - 74
+    rx_hide = rx_test - 8 - 28
+    rx_sort = rx_hide - 8 - 70
+    search_w = 176
+    rx_search = rx_sort - 8 - search_w
+
+    toolbar = rect("Nodes_Toolbar_40px", 0, 0, cw, 40, fill=t["canvas"], children=[
+        hline("tb_div", 0, 39, cw, t["div"]),
+        mode_seg,
+        rect("search_box", rx_search, 6, search_w, 28,
+             fill=t["card"], stroke=t["card_b"], r=7, children=[
+            ic_search(8, 6, t["muted"]),
+            txt("ph", "搜索节点...", 28, 6, size=11.5, color=t["muted"]),
+        ]),
+        rect("sort_pill", rx_sort, 6, 70, 28,
+             fill=t["card"], stroke=t["card_b"], r=7, children=[
+            ic_sort_up(8, 6, t["sec"]),
+            txt("lbl", "延迟", 28, 6, size=11.5, color=t["text"], weight=500),
+        ]),
+        rect("hide_btn", rx_hide, 6, 28, 28,
+             fill=t["card"], stroke=t["card_b"], r=7, children=[
+            ic_eye_off(6, 6, t["sec"])
+        ]),
+        rect("test_btn", rx_test, 6, 74, 28,
+             fill=t["accent_soft"], stroke=t["accent_b"], r=7, children=[
+            ic_bolt(9, 6, t["accent"]),
+            txt("lbl", "测速", 29, 6, size=11.5, color=t["accent"], weight=600),
+        ]),
+    ])
+
+    rail_h = BODY_H - 40
+    rail_groups = [
+        ("节点选择", "JP", "已锁日本 · 东京 01", "38 ms", t["ok"], False, None),
+        ("自动选择", None, "香港 IEPL 02", "24 ms", t["ok"], False, None),
+        ("固定地区", "US", "美国 · 跨订阅", "142 ms", t["warn"], True, "托管"),
+        ("AI 服务", None, "固定地区 · 美国", "142 ms", t["warn"], False, None),
+        ("流媒体", None, "新加坡 BGP 03", "56 ms", t["ok"], False, None),
+        ("GitHub", None, "日本大阪 02", "45 ms", t["ok"], False, None),
+        ("电报消息", None, "新加坡 BGP 01", "52 ms", t["ok"], False, None),
+    ]
+    rail_kids = [vline("rail_div", 183, 0, rail_h, t["div"])]
+    ry = 12
+    for gname, fcode, sub_txt, ms, mcol, sel, badge_lbl in rail_groups:
+        rkids = [
+            txt("gn", gname, 12, 9, size=12.5, color=t["text"] if sel else t["sec"], weight=600 if sel else 500),
+            txt("ms", ms, 108, 10, size=11, color=mcol, weight=600, family=FONT_UI, w=44, align="right"),
+        ]
+        if fcode:
+            rkids.append(flag_badge("rf", fcode, 12, 31, t, w=14, h=10))
+            rkids.append(txt("nn", sub_txt, 30, 29, size=10.5, color=t["accent"] if sel else t["sec"]))
+        else:
+            rkids.append(txt("nn", sub_txt, 12, 29, size=11, color=t["accent"] if sel else t["muted"]))
+        if badge_lbl:
+            gw = visual_width(gname, 12.5)
+            rkids.append(rect("mtag", 12 + gw + 5, 9, 30, 16,
+                              fill=t["accent_soft"], stroke=t["accent_b"], r=4, children=[
+                txt("t", badge_lbl, 0, 1.5, size=9.5, color=t["accent"], weight=600, w=30, align="center")
+            ]))
+        if sel:
+            rkids.insert(0, rect("ind", 0, 11, 3, 28, fill=t["accent"], r=1.5))
+        rail_kids.append(rect(f"rail_{gname}", 12, ry, 162, 50,
+                              fill=t["nav_active"] if sel else "none", r=8, children=rkids))
+        ry += 56
+
+    rail = rect("Policy_Group_Rail_184px", 0, 40, 184, rail_h, fill=t["sidebar"], children=rail_kids)
+
+    # Right Canvas: Region Lock Bar + 6 Pooled US Nodes (4 primary + 2 backup sub)
+    rc_w = cw - 184  # 684
+    rc_kids = [
+        txt("lock_lbl", "锁定地区", 16, 17, size=11.5, color=t["sec"], weight=600),
+    ]
+    lock_regions = [
+        ("US", "美国 6", True),
+        ("JP", "日本 8", False),
+        ("SG", "新加坡 6", False),
+        ("TW", "台湾 2", False),
+        ("DE", "德国 4", False),
+        ("HK", "香港 10", False),
+    ]
+    fx = 70
+    for fcode, flbl, is_act in lock_regions:
+        pill, pw = flag_filter_pill(f"lock_{fcode}", fcode, flbl, fx, 12, is_act, t)
+        rc_kids.append(pill)
+        fx += pw + 5
+
+    guard_txt = "跨订阅守护 · 2 订阅"
+    gw_p = visual_width(guard_txt, 10.5) + 14
+    rc_kids.append(rect("guard_status", rc_w - 16 - gw_p, 14, gw_p, 22,
+                        fill=t["ok_bg"], stroke=t["ok_b"], r=6, children=[
+        txt("lbl", guard_txt, 0, 4, size=10.5, color=t["ok"], weight=600, w=gw_p, align="center")
+    ]))
+
+    us_nodes = [
+        ("US", "美国圣何塞 01", "VLESS · UDP", "142 ms", t["warn"], True, None),
+        ("US", "美国西雅图 02", "Trojan · UDP", "156 ms", t["warn"], False, None),
+        ("US", "美国洛杉矶 01", "Hysteria2 · UDP", "168 ms", t["warn"], False, None),
+        ("US", "美国芝加哥 04", "VLESS · UDP", "215 ms", t["warn"], False, None),
+        ("US", "美国达拉斯 01", "VLESS · UDP", "174 ms", t["warn"], False, "备用订阅"),
+        ("US", "美国硅谷 02", "Hysteria2 · UDP", "149 ms", t["warn"], False, "备用订阅"),
+    ]
+    cols = 3
+    nw, nh = 208, 56
+    ngap_x, ngap_y = 10, 10
+    start_y = 52
+
+    for idx, (code, nname, proto, ms, mcol, sel, sub_tag) in enumerate(us_nodes):
+        row = idx // cols
+        col = idx % cols
+        nx = 16 + col * (nw + ngap_x)
+        ny = start_y + row * (nh + ngap_y)
+        nkids = [
+            flag_badge("reg", code, 10, 12, t, w=18, h=13),
+            txt("nm", nname, 34, 10.5, size=12, color=t["text"], weight=600 if sel else 500),
+            txt("pr", proto, 10, 34, size=10, color=t["muted"], family=FONT_UI),
+            rect("btn_ping_node", nw - 54 - 8, 29, 54, 20, fill=t["subtle"], r=5, children=[
+                txt("ms", ms, 0, 2.5, size=10.5, color=mcol, weight=600, family=FONT_UI, w=54, align="center")
+            ]),
+        ]
+        if sub_tag:
+            pw_t = visual_width(proto, 10)
+            nkids.append(rect("sub_badge", 10 + pw_t + 6, 32, 46, 16,
+                              fill=t["accent_soft"], stroke=t["accent_b"], r=4, children=[
+                txt("t", sub_tag, 0, 1.5, size=9.5, color=t["accent"], weight=600, w=46, align="center")
+            ]))
+        if sel:
+            nkids.append(circle("sel_dot", nw - 16, 13.5, 6, fill=t["accent"]))
+
+        rc_kids.append(rect(f"us_node_{idx}", nx, ny, nw, nh,
+                            fill=t["accent_soft"] if sel else t["card"],
+                            stroke=t["accent"] if sel else t["card_b"],
+                            sw=1.4 if sel else 1.0, r=9, children=nkids))
+
+    right_canvas = rect("Node_Lock_Canvas", 184, 40, rc_w, rail_h, fill=t["canvas"], children=rc_kids)
+    return build_window("CCL-26_Nodes_RegionLock_Dark", x, t, active_nav="节点", title="节点",
+                        content_children=[toolbar, rail, right_canvas],
+                        sidebar_collapsed=False, show_edge_toggle=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1444,8 +1717,8 @@ def artboard_05_connections_dark(x):
         if sel:
             rkids.insert(0, rect("sel_bar", 0, 0, 3, row_h, fill=t["accent"]))
         if code:
-            rkids.append(region_badge("rg", code, col_x[3], 10, t, active=sel))
-            rkids.append(txt("nd", node, col_x[3] + 30, 11, size=11.5, color=t["text"] if sel else t["sec"]))
+            rkids.append(flag_badge("rg", code, col_x[3], 12.5, t, w=18, h=13))
+            rkids.append(txt("nd", node, col_x[3] + 24, 11, size=11.5, color=t["text"] if sel else t["sec"]))
         else:
             dpill, _ = status_pill("dir", "直连", col_x[3], 9, t["ok_bg"], t["ok"], t["ok_b"],
                                    size=10.5, px=8, h=20, r=5, family=FONT_UI, weight=600)
@@ -1572,8 +1845,8 @@ def artboard_06_diagnostics_light(x):
                 txt("k", label, 16, 9, size=12, color=t["sec"], weight=500),
             ]
             if reg_code:
-                rkids.append(region_badge("rg", reg_code, 160, 8, t))
-                rkids.append(txt("v", detail, 190, 9, size=12, color=t["text"], weight=600))
+                rkids.append(flag_badge("rg", reg_code, 160, 10.5, t, w=18, h=13))
+                rkids.append(txt("v", detail, 184, 9, size=12, color=t["text"], weight=600))
             else:
                 rkids.append(txt("v", detail, 160, 9, size=12, color=t["text"],
                                  family=FONT_UI))
@@ -1681,8 +1954,8 @@ def hourly_schedule_ctrl(prefix, col_w, hours_str, enabled, t, row_h=34, right_p
 def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=None):
     col_x = 152          # centered inside CONTENT_W=868: 152..692 (38px clear of expanded outline at x=730)
     col_w = 540          # clamp(avail_w, 460px, 560px)
-    row_h = 34 if scroll_view == "mid" else (36 if scroll_view == "bottom" else 33)
-    hdr_block = 24 if scroll_view == "bottom" else 22
+    row_h = 34 if scroll_view == "mid" else (36 if scroll_view in ("bottom", "routing") else 33)
+    hdr_block = 24 if scroll_view in ("bottom", "routing") else 22
     sec_gap = 14
 
     def setting_row(name, y, label, right_nodes, show_div=True):
@@ -1694,17 +1967,17 @@ def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=No
             rkids.insert(0, hline("div", 16, 0, col_w - 32, t["div"]))
         return rect(name, 0, y, col_w, row_h, fill="none", children=rkids)
 
-    def compact_seg(name, sx, sy, items, active_idx, h=24, opacity=None):
-        pad = 2
+    def compact_seg(name, sx, sy, items, active_idx, h=24, opacity=None, pad=3):
         kids = []
         cx = pad
+        ty = round((h - pad * 2 - 14) / 2.0, 1)
         for i, (opt, iw) in enumerate(items):
             is_act = (i == active_idx)
             kids.append(rect(f"s_{i}", cx, pad, iw, h - pad * 2,
                              fill=t["card"] if is_act else "none",
                              stroke=t["card_b"] if is_act else None,
                              r=4.5, children=[
-                txt("t", opt, 0, 3, size=10.5, color=t["text"] if is_act else t["sec"],
+                txt("t", opt, 0, ty, size=10.5, color=t["text"] if is_act else t["sec"],
                     weight=600 if is_act else 400, w=iw, align="center")
             ]))
             cx += iw
@@ -1773,20 +2046,20 @@ def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=No
         ctl_y = round((row_h - 24) / 2.0, 1)
         sw_y = round((row_h - 16) / 2.0, 1)
 
-        # 1) 外观 (4 rows — uniform 156px right-control column)
-        mode_seg, _ = compact_seg("app_mode", col_w - 16 - 156, ctl_y, [("跟随系统", 54), ("浅色", 49), ("深色", 49)], 1)
+        # 1) 外观 (4 rows — uniform 186px right-control column: 3x60px + 2x3px pad)
+        mode_seg, _ = compact_seg("app_mode", col_w - 16 - 186, ctl_y, [("跟随系统", 60), ("浅色", 60), ("深色", 60)], 1)
         g1, h1 = build_section_group("Appearance", cy, "外观", [
             ("row_mode", "外观模式", [mode_seg]),
             ("row_preset", "主题配色", [
-                rect("dd_preset", col_w - 16 - 156, ctl_y, 156, 24, fill=t["canvas"], stroke=t["card_b"], r=5.5, children=[
+                rect("dd_preset", col_w - 16 - 186, ctl_y, 186, 24, fill=t["canvas"], stroke=t["card_b"], r=5.5, children=[
                     txt("val", "Fluent Light", 10, 4, size=11, color=t["text"], weight=500),
-                    ic_chevron_down(134, 4, t["muted"]),
+                    ic_chevron_down(164, 4, t["muted"]),
                 ])
             ]),
             ("row_lang", "界面语言", [
-                rect("dd_lang", col_w - 16 - 156, ctl_y, 156, 24, fill=t["canvas"], stroke=t["card_b"], r=5.5, children=[
+                rect("dd_lang", col_w - 16 - 186, ctl_y, 186, 24, fill=t["canvas"], stroke=t["card_b"], r=5.5, children=[
                     txt("val", "简体中文", 10, 4, size=11, color=t["text"]),
-                    ic_chevron_down(134, 4, t["muted"]),
+                    ic_chevron_down(164, 4, t["muted"]),
                 ])
             ]),
             ("row_term_zh", "中文术语", [toggle_switch("sw_term_zh", col_w - 16 - 30, sw_y, True, t)]),
@@ -1844,24 +2117,24 @@ def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=No
         kids.extend(g4)
         cy += h4 + sec_gap
 
-        proc_seg, _ = compact_seg("proc_match_seg", col_w - 16 - 156, ctl_y, [("智能", 50), ("始终", 51), ("关闭", 51)], 0)
+        proc_seg, _ = compact_seg("proc_match_seg", col_w - 16 - 186, ctl_y, [("智能", 60), ("始终", 60), ("关闭", 60)], 0)
         g5, h5 = build_section_group("Transport", cy, "传输", [
             ("row_ipv6", "IPv6", [toggle_switch("sw_ipv6", col_w - 16 - 30, sw_y, False, t)]),
             ("row_tcp_conc", "TCP 并发", [toggle_switch("sw_tcp_conc", col_w - 16 - 30, sw_y, True, t)]),
             ("row_sniffer", "域名嗅探", [toggle_switch("sw_sniffer", col_w - 16 - 30, sw_y, True, t)]),
             ("row_proc", "进程匹配", [proc_seg]),
             ("row_fp", "TLS 指纹", [
-                rect("dd_fp", col_w - 16 - 156, ctl_y, 156, 24, fill=t["canvas"], stroke=t["card_b"], r=5.5, children=[
+                rect("dd_fp", col_w - 16 - 186, ctl_y, 186, 24, fill=t["canvas"], stroke=t["card_b"], r=5.5, children=[
                     txt("val", "Chrome", 10, 4, size=11, color=t["text"], weight=500),
-                    ic_chevron_down(134, 4, t["muted"]),
+                    ic_chevron_down(164, 4, t["muted"]),
                 ])
             ]),
         ])
         kids.extend(g5)
         cy += h5 + sec_gap
 
-        tun_seg, _ = compact_seg("tun_stack", col_w - 16 - 168, ctl_y, [("Mixed", 54), ("System", 56), ("gVisor", 54)], 0)
-        scope_seg, _ = compact_seg("tun_scope_seg", col_w - 16 - 68 - 8 - 156, ctl_y, [("全部", 46), ("白名单", 53), ("黑名单", 53)], 1)
+        tun_seg, _ = compact_seg("tun_stack", col_w - 16 - 186, ctl_y, [("Mixed", 60), ("System", 60), ("gVisor", 60)], 0)
+        scope_seg, _ = compact_seg("tun_scope_seg", col_w - 16 - 68 - 8 - 186, ctl_y, [("全部", 60), ("白名单", 60), ("黑名单", 60)], 1)
         g6, _ = build_section_group("TUN", cy, "TUN", [
             ("row_stack", "网络栈", [tun_seg]),
             ("row_scope", "作用范围", [
@@ -1883,6 +2156,68 @@ def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=No
         kids.append(rect("Scroll_Track", CONTENT_W - 8, 12, 3.5, BODY_H - 24, fill=t["subtle"], r=2, opacity=0.5))
         kids.append(rect("Scroll_Thumb", CONTENT_W - 8, 200, 3.5, 196, fill=t["muted"], r=2, opacity=0.65))
         kids.append(build_collapsed_piano_11(active_idx=4, visible_indices={3, 4, 5}))
+
+    elif scroll_view == "routing":
+        # 7) 订阅 (2) + 8) 路由 (6) + 9) 同步 (3) = 11 rows -> 12..508 <= 604!
+        cy = 12
+        ctl_y = round((row_h - 24) / 2.0, 1)
+        sw_y = round((row_h - 16) / 2.0, 1)
+
+        g7_sub, h7_sub = build_section_group("Subscription", cy, "订阅", [
+            ("row_sub_auto", "定时刷新", hourly_schedule_ctrl("sub_ref", col_w, "24", False, t, row_h=row_h)),
+            ("row_sub_fail", "用尽自动切备用", [toggle_switch("sw_sub_fail", col_w - 16 - 30, sw_y, True, t)]),
+        ])
+        kids.extend(g7_sub)
+        cy += h7_sub + sec_gap
+
+        sticky_scope, _ = compact_seg("sticky_scope", col_w - 16 - 186, ctl_y,
+                                      [("关闭", 60), ("当前订阅", 60), ("跨订阅", 60)], 2)
+        sticky_sw, _ = compact_seg("sticky_switch", col_w - 16 - 186, ctl_y,
+                                   [("故障才切", 90), ("择优自动", 90)], 0)
+        sticky_empty, _ = compact_seg("sticky_empty", col_w - 16 - 186, ctl_y,
+                                      [("严格阻断", 90), ("回退他区", 90)], 0)
+        g8_rt, h8_rt = build_section_group("Routing", cy, "路由", [
+            ("row_canary", "防断网保护", [toggle_switch("sw_canary", col_w - 16 - 30, sw_y, True, t)]),
+            ("row_sticky_scope", "固定地区", [sticky_scope]),
+            ("row_sticky_sw", "地区内切换", [sticky_sw]),
+            ("row_sticky_empty", "同区无可用时", [sticky_empty]),
+            ("row_disc", "切换时断开旧连接", [toggle_switch("sw_disc", col_w - 16 - 30, sw_y, True, t)]),
+            ("row_hide_to", "隐藏超时节点", [toggle_switch("sw_hide_to", col_w - 16 - 30, sw_y, False, t)]),
+        ])
+        kids.extend(g8_rt)
+        cy += h8_rt + sec_gap
+
+        def sync_scope_chip_r(cname, sx, label, selected):
+            tw = visual_width(label, 11)
+            cw_c = 22 + tw + 8
+            bg = t["accent_soft"] if selected else t["subtle"]
+            bd = t["accent_b"] if selected else t["card_b"]
+            fg = t["accent"] if selected else t["sec"]
+            ic = ic_check_sm(6, 6, t["accent"]) if selected else ic_plus_sm(6, 6, t["muted"])
+            return rect(cname, sx, ctl_y, cw_c, 24, fill=bg, stroke=bd, r=6, children=[
+                ic,
+                txt("lbl", label, 20, 4.5, size=11, color=fg, weight=600 if selected else 400),
+            ]), cw_c
+
+        scope_defs_r = [("订阅", True), ("规则", True), ("DNS", True), ("本机设置", False)]
+        scope_ws_r = [22 + visual_width(lbl, 11) + 8 for lbl, _ in scope_defs_r]
+        scx_r = col_w - 16 - (sum(scope_ws_r) + 6 * (len(scope_defs_r) - 1))
+        sync_chips_r = []
+        for idx, (lbl, sel) in enumerate(scope_defs_r):
+            cnode, cw_c = sync_scope_chip_r(f"rt_scope_{idx}", scx_r, lbl, sel)
+            sync_chips_r.append(cnode)
+            scx_r += cw_c + 6
+
+        g9_sync_r, _ = build_section_group("Sync", cy, "同步", [
+            ("row_sync_scope", "同步内容", sync_chips_r),
+            ("row_sync_chg", "变更同步", [toggle_switch("sw_sync_chg", col_w - 16 - 30, sw_y, False, t)]),
+            ("row_sync_sched", "定时同步", hourly_schedule_ctrl("sync_sched", col_w, "6", False, t, row_h=row_h)),
+        ])
+        kids.extend(g9_sync_r)
+
+        kids.append(rect("Scroll_Track", CONTENT_W - 8, 12, 3.5, BODY_H - 24, fill=t["subtle"], r=2, opacity=0.5))
+        kids.append(rect("Scroll_Thumb", CONTENT_W - 8, 290, 3.5, 196, fill=t["muted"], r=2, opacity=0.65))
+        kids.append(build_collapsed_piano_11(active_idx=7, visible_indices={6, 7, 8}))
 
     else:
         # 9) 同步 (3) + 10) 更新 (4) + 11) 内核 (6) = 13 rows -> 10..578 <= 604!
@@ -1922,7 +2257,7 @@ def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=No
 
         g10_upd, h10_upd = build_section_group("Update", cy, "更新", [
             ("row_app_ver", "软件版本", [
-                txt("ver", "cclash v0.1.0", col_w - 16 - 68 - 10 - 96, 10.5, size=11, color=t["sec"], family=FONT_UI, w=96, align="right"),
+                txt("ver", "cclash v0.1.1", col_w - 16 - 68 - 10 - 96, 10.5, size=11, color=t["sec"], family=FONT_UI, w=96, align="right"),
                 btn_sm("btn_chk", col_w - 16 - 68, "检查更新", w=68, accent=True),
             ]),
             ("row_app_auto", "自动检查更新", hourly_schedule_ctrl("app_upd", col_w, "24", False, t, row_h=row_h)),
@@ -2002,6 +2337,10 @@ def artboard_18_settings_network_light(x):
 
 def artboard_15_settings_piano_dark(x):
     return build_settings_page("CCL-15_Settings_PianoNav_Dark", x, DARK, scroll_view="bottom")
+
+
+def artboard_27_settings_routing_light(x):
+    return build_settings_page("CCL-27_Settings_Routing_Light", x, LIGHT, scroll_view="routing")
 
 
 # ---------------------------------------------------------------------------
@@ -2626,7 +2965,7 @@ def artboard_09_logs_dark(x):
         ("15:24:03", "INFO", "[TCP] 127.0.0.1:53918 --> github.com:443 match DomainSuffix(github.com) -> GitHub[日本大阪 02]", False),
         ("15:24:05", "INFO", "[TCP] 127.0.0.1:53924 --> szshort.weixin.qq.com:80 match Geosite(cn) -> DIRECT", False),
         ("15:24:08", "WARN", "[Proxy] dial 日本东京 04 (tls://jp04.nebula.edge:443) timeout after 3000ms", False),
-        ("15:24:08", "INFO", "[URLTest] 自动最快 switched active proxy 日本东京 04 -> 香港 IEPL 02 (24ms)", True),
+        ("15:24:08", "INFO", "[URLTest] 自动选择 switched active proxy 日本东京 04 -> 香港 IEPL 02 (24ms)", True),
         ("15:24:10", "INFO", "[TCP] 127.0.0.1:53931 --> copilot-proxy.githubusercontent.com:443 match DomainKeyword(github) -> GitHub", False),
         ("15:24:11", "INFO", "[UDP] 198.18.0.1:61402 --> 149.154.167.91:443 match GeoIP(telegram) -> 电报消息[新加坡 BGP 01]", False),
         ("15:24:12", "INFO", "[DNS] resolve static.crates.io AAAA -> 2a04:4e42:400::647 (22ms, FakeIP 198.18.0.42)", False),
@@ -3171,11 +3510,11 @@ def artboard_14_overview_quota_alert_dark(x):
 
     groups = [
         ("节点选择", "JP", "日本东京 01", "超时", t["danger"], None),
-        ("自动最快", "HK", "香港 IEPL 02", "超时", t["danger"], "自动"),
-        ("AI 服务", "US", "美国圣何塞 01", "超时", t["danger"], None),
+        ("自动选择", "HK", "香港 IEPL 02", "超时", t["danger"], "自动"),
+        ("固定地区", "US", "美国圣何塞 01", "超时", t["danger"], "托管"),
+        ("AI 服务", "US", "固定地区 · 美国", "超时", t["danger"], None),
         ("流媒体", "SG", "新加坡 BGP 03", "超时", t["danger"], None),
         ("GitHub", "JP", "日本大阪 02", "超时", t["danger"], None),
-        ("电报消息", "SG", "新加坡 BGP 01", "超时", t["danger"], None),
     ]
     grid_y = sec_y + 40
     card_w = 264
@@ -3190,14 +3529,20 @@ def artboard_14_overview_quota_alert_dark(x):
         ckids = [
             txt("gname", gname, 14, 12, size=13, color=t["text"], weight=600),
             txt("ms", ms, card_w - 68, 13, size=11.5, color=mcol, weight=600, family=FONT_UI, w=54, align="right"),
-            region_badge("reg", code, 14, 39, t, active=False),
-            txt("nname", nname, 45, 40, size=12, color=t["muted"]),
+            flag_badge("reg", code, 14, 41.5, t, w=18, h=13),
+            txt("nname", nname, 39, 40, size=12, color=t["muted"]),
             ic_chevron_right(card_w - 26, 40, t["muted"]),
         ]
         if tag:
             tw = visual_width(gname, 13)
-            ckids.append(rect("auto_tag", 14 + tw + 8, 13, 34, 18, fill=t["subtle"], r=4, children=[
-                txt("t", tag, 0, 2, size=10, color=t["sec"], weight=500, w=34, align="center")
+            is_managed = (tag == "托管")
+            ckids.append(rect("auto_tag", 14 + tw + 8, 13, 34, 18,
+                              fill=t["accent_soft"] if is_managed else t["subtle"],
+                              stroke=t["accent_b"] if is_managed else None,
+                              r=4, children=[
+                txt("t", tag, 0, 2, size=10,
+                    color=t["accent"] if is_managed else t["sec"],
+                    weight=600 if is_managed else 500, w=34, align="center")
             ]))
         kids.append(rect(f"pg_{idx}", cx, cy, card_w, card_h,
                          fill=t["card"], stroke=t["card_b"], r=11, children=ckids))
@@ -3233,13 +3578,13 @@ def build_oobe_titlebar(t, show_back=False):
             ic_sun_moon(t, 6, 5)
         ]),
         rect("win_min", cap_x, 0, 46, TITLE_H, fill="none", children=[
-            vec("m", 18, 18, "M0 0 H10", stroke=t["sec"], sw=1.15)
+            vec("m", 18, 18, "M0 0 H10", stroke=t["sec"], sw=1.25)
         ]),
         rect("win_max", cap_x + 46, 0, 46, TITLE_H, fill="none", children=[
-            rect("sq", 18, 13, 10, 10, fill="none", stroke=t["sec"], sw=1.15, r=1.2)
+            rect("sq", 18, 13, 10, 10, fill="none", stroke=t["sec"], sw=1.25, r=1.6)
         ]),
         rect("win_close", cap_x + 92, 0, 46, TITLE_H, fill="none", children=[
-            vec("x", 18.5, 13.5, "M0 0 L9 9 M9 0 L0 9", stroke=t["sec"], sw=1.2)
+            vec("x", 18.5, 13.5, "M0 0 L9 9 M9 0 L0 9", stroke=t["sec"], sw=1.25)
         ]),
     ])
     return rect("OOBE_Titlebar_36px", 0, 0, W, TITLE_H, fill=t["titlebar"], children=kids)
@@ -3611,10 +3956,10 @@ def artboard_23_setup_installer_light(x):
                 ic_sun_moon(t, 6, 5)
             ]),
             rect("win_min", cap_x, 0, 46, 36, fill="none", children=[
-                vec("m", 18, 18, "M0 0 H10", stroke=t["sec"], sw=1.15)
+                vec("m", 18, 18, "M0 0 H10", stroke=t["sec"], sw=1.25)
             ]),
             rect("win_close", cap_x + 46, 0, 46, 36, fill="none", children=[
-                vec("x1", 18, 13, "M0 0 L10 10 M10 0 L0 10", stroke=t["sec"], sw=1.15)
+                vec("x", 18.5, 13.5, "M0 0 L9 9 M9 0 L0 9", stroke=t["sec"], sw=1.25)
             ]),
         ])
 
@@ -3638,7 +3983,7 @@ def artboard_23_setup_installer_light(x):
         # Hero header row (y=56, px=28)
         ic_brand_cclash(28, 56, t, box_size=44),
         txt("hero_name", "cclash", 86, 56, size=18, color=t["text"], weight=700),
-        txt("hero_sub", "v0.1.0 · 包含内置 Mihomo 内核", 86, 82, size=12, color=t["sec"]),
+        txt("hero_sub", "v0.1.1 · 包含内置 Mihomo 内核", 86, 82, size=12, color=t["sec"]),
         # Install directory section (y=120, inner width 464px at x=28..492)
         txt("lbl_dir", "安装位置", 28, 120, size=12, color=t["sec"], weight=600),
         txt("lbl_space", "所需空间 84 MB", 28 + 464 - 140, 120, size=11.5, color=t["muted"],
@@ -3726,8 +4071,9 @@ def main():
             artboard_14_overview_quota_alert_dark(6720),
             artboard_03_nodes_light(7840),
             artboard_20_nodes_collapsed_light(8960),
-            artboard_04_profiles_light(10080),
-            artboard_23_setup_installer_light(11200),
+            artboard_26_nodes_region_lock_dark(10080),
+            artboard_04_profiles_light(11200),
+            artboard_23_setup_installer_light(12320),
         )),
         ("02 · 运维管理（连接 · 诊断 · DNS · 同步 · 设置 · 日志 · TUN）", (
             artboard_05_connections_dark(0),
@@ -3736,10 +4082,11 @@ def main():
             artboard_21_sync_page_light(3360),
             artboard_07_settings_light(4480),
             artboard_18_settings_network_light(5600),
-            artboard_15_settings_piano_dark(6720),
-            artboard_09_logs_dark(7840),
-            artboard_10_tun_scope_modal_dark(8960),
-            artboard_25_sync_webdav_float_dark(10080),
+            artboard_27_settings_routing_light(6720),
+            artboard_15_settings_piano_dark(7840),
+            artboard_09_logs_dark(8960),
+            artboard_10_tun_scope_modal_dark(10080),
+            artboard_25_sync_webdav_float_dark(11200),
         )),
         ("03 · 规则系统（自定义规则 · 内置规则 · 订阅规则）", (
             artboard_08_rules_light(0),

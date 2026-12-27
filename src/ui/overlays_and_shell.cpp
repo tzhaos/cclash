@@ -1,4 +1,5 @@
 #include "cclash/domain/text.hpp"
+#include "cclash/engine/control_ops.hpp"
 #include "cclash/ui/i18n.hpp"
 #include "cclash/ui/workbench_vm.hpp"
 
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <memory>
 #include <string>
@@ -403,7 +405,7 @@ cgui::AnyElement render_workbench_impl(
                                        .weight(FontWeight::Bold)
                                        .color(p.text)
                                        .no_wrap())
-                            .child(text("v0.1.0")
+                            .child(text(std::format("v{}", ops::CCLASH_VERSION))
                                        .size(px(11.0f))
                                        .color(p.muted)
                                        .no_wrap()));
@@ -594,7 +596,7 @@ cgui::AnyElement render_workbench_impl(
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([](const ClickEvent&, Window& w, App&) { w.minimize(); })
-                                  .child(cicon(CIcon::WinMin, p.sec, 11.0f)))
+                                  .child(cicon(CIcon::WinMin, p.sec, 16.0f)))
                        .child(div()
                                   .id("tb-win-max")
                                   .flex()
@@ -605,7 +607,7 @@ cgui::AnyElement render_workbench_impl(
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([](const ClickEvent&, Window& w, App&) { w.toggle_maximize(); })
-                                  .child(cicon(CIcon::WinMax, p.sec, 11.0f)))
+                                  .child(cicon(CIcon::WinMax, p.sec, 16.0f)))
                        .child(div()
                                   .id("tb-win-close")
                                   .flex()
@@ -619,7 +621,7 @@ cgui::AnyElement render_workbench_impl(
                                       if (cb) cb();
                                       else w.close();
                                   })
-                                  .child(cicon(CIcon::WinClose, p.sec, 11.0f))));
+                                  .child(cicon(CIcon::WinClose, p.sec, 16.0f))));
 
     // 40px Exclusive Main-Content Page Header
     auto page_header =

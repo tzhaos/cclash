@@ -279,9 +279,23 @@ struct SessionController::Impl {
         project_groups(vm, proxies_snap, settings, active_profile_yaml_cache);
     }
 
+    static std::string format_external_profile_meta(const DiscoveredExternalProfile& item, bool already_exists) {
+        if (already_exists) {
+            return std::string(tr("已存在", "Already exists"));
+        }
+        if (item.is_expired) {
+            return std::format("{} {} · {}", item.node_count, tr("节点", "nodes"), tr("已过期", "Expired"));
+        }
+        if (item.is_exhausted) {
+            return std::format("{} {} · {}", item.node_count, tr("节点", "nodes"), tr("流量已用尽", "Exhausted"));
+        }
+        return std::format("{} {}", item.node_count, tr("节点", "nodes"));
+    }
+
     void project_external_profiles_locked() {
         vm.external_profiles.clear();
         vm.external_profiles.reserve(discovered_external_cache.size());
+        const auto defaults = compute_default_external_selection(discovered_external_cache);
         for (std::size_t i = 0; i < discovered_external_cache.size(); ++i) {
             const auto& item = discovered_external_cache[i];
             UiExternalProfileItem row;
@@ -289,10 +303,8 @@ struct SessionController::Impl {
             row.source_app = item.source_app;
             row.name = item.name;
             row.already_exists = item.already_exists;
-            row.selected = !item.already_exists;
-            row.meta_text = item.already_exists
-                                ? std::string(tr("已存在", "Already exists"))
-                                : std::format("{} {}", item.node_count, tr("节点", "nodes"));
+            row.selected = (i < defaults.size()) ? defaults[i] : false;
+            row.meta_text = format_external_profile_meta(item, item.already_exists);
             vm.external_profiles.push_back(std::move(row));
         }
     }
@@ -301,9 +313,7 @@ struct SessionController::Impl {
         for (std::size_t i = 0; i < vm.external_profiles.size() && i < discovered_external_cache.size(); ++i) {
             auto& row = vm.external_profiles[i];
             const auto& item = discovered_external_cache[i];
-            row.meta_text = row.already_exists
-                                ? std::string(tr("已存在", "Already exists"))
-                                : std::format("{} {}", item.node_count, tr("节点", "nodes"));
+            row.meta_text = format_external_profile_meta(item, row.already_exists);
         }
     }
 
@@ -742,6 +752,20 @@ struct SessionController::Impl {
                 }
             }
 
+            if (st_copy.region_lock_scope != RegionLockScope::Off && !st_copy.primary_locked_region.empty()) {
+                if (auto api = ClashApiClient::create(info.controller_addr, info.secret)) {
+                    if (auto ps = api->get_proxies()) {
+                        for (const auto& g : ps->groups) {
+                            if (g.hidden || g.group_type.kind != ProxyGroupTypeKind::Selector) continue;
+                            if (std::find(g.all.begin(), g.all.end(), "__cclash_primary_lock__") != g.all.end()) {
+                                (void)api->select_proxy(g.name, "__cclash_primary_lock__");
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
             schedule_ui_sync();
             refresh_proxies_async();
             start_ws_streams(info);
@@ -811,6 +835,17 @@ struct SessionController::Impl {
                 }
                 start_core_async(false);
                 return;
+            }
+            if (st_copy.region_lock_scope != RegionLockScope::Off && !st_copy.primary_locked_region.empty()) {
+                if (auto ps = api->get_proxies()) {
+                    for (const auto& g : ps->groups) {
+                        if (g.hidden || g.group_type.kind != ProxyGroupTypeKind::Selector) continue;
+                        if (std::find(g.all.begin(), g.all.end(), "__cclash_primary_lock__") != g.all.end()) {
+                            (void)api->select_proxy(g.name, "__cclash_primary_lock__");
+                            break;
+                        }
+                    }
+                }
             }
             if (!options.isolated) {
                 (void)save_last_known_good_yaml(dir, synthesized);
@@ -2286,6 +2321,7 @@ struct SessionController::Impl {
                 ProfileStore store(dir);
                 std::size_t imported_count = 0;
                 std::optional<std::string> first_id;
+                std::optional<std::string> preferred_active_id;
                 std::string last_name;
                 std::vector<std::size_t> succeeded_indices;
 
@@ -2301,6 +2337,9 @@ struct SessionController::Impl {
                     if (saved) {
                         ++imported_count;
                         if (!first_id) first_id = saved->id;
+                        if (item.is_active_in_source && (!preferred_active_id || !item.is_unusable())) {
+                            preferred_active_id = saved->id;
+                        }
                         last_name = saved->name;
                         succeeded_indices.push_back(selected_indices[k]);
                     }
@@ -2319,8 +2358,8 @@ struct SessionController::Impl {
                         vm.modal = UiModalState{};
                     }
                     onboarding_imported_name = last_name;
-                    if (!settings.active_profile_id && first_id) {
-                        settings.active_profile_id = *first_id;
+                    if (!settings.active_profile_id && (preferred_active_id || first_id)) {
+                        settings.active_profile_id = preferred_active_id ? *preferred_active_id : *first_id;
                         need_start_core = true;
                     }
                     for (std::size_t idx : succeeded_indices) {
@@ -3813,6 +3852,75 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 settings.sticky_guard_mode = mode;
                 vm.settings.sticky_guard_mode = mode;
+                persist_settings_locked();
+            }
+            schedule_ui_sync();
+            hot_reload_core_async(false);
+        };
+
+        cbs.on_set_region_lock_scope = [this](RegionLockScope scope) {
+            {
+                std::lock_guard lk(mu);
+                settings.region_lock_scope = scope;
+                vm.settings.region_lock_scope = scope;
+                settings.sticky_guard_mode = (scope == RegionLockScope::Off)
+                                                 ? StickyGuardMode::Off
+                                                 : StickyGuardMode::SameRegionFallback;
+                vm.settings.sticky_guard_mode = settings.sticky_guard_mode;
+                if (scope == RegionLockScope::Off) {
+                    settings.primary_locked_region.clear();
+                    vm.settings.primary_locked_region.clear();
+                }
+                persist_settings_locked();
+                rebuild_vm_static_locked();
+            }
+            schedule_ui_sync();
+            hot_reload_core_async(false);
+        };
+
+        cbs.on_set_region_lock_switch = [this](RegionLockSwitchMode mode) {
+            {
+                std::lock_guard lk(mu);
+                settings.region_lock_switch = mode;
+                vm.settings.region_lock_switch = mode;
+                persist_settings_locked();
+            }
+            schedule_ui_sync();
+            hot_reload_core_async(false);
+        };
+
+        cbs.on_set_region_lock_exhausted = [this](RegionLockExhaustedPolicy policy) {
+            {
+                std::lock_guard lk(mu);
+                settings.region_lock_exhausted = policy;
+                vm.settings.region_lock_exhausted = policy;
+                persist_settings_locked();
+            }
+            schedule_ui_sync();
+            hot_reload_core_async(false);
+        };
+
+        cbs.on_set_sticky_target_region = [this](std::string reg) {
+            {
+                std::lock_guard lk(mu);
+                settings.sticky_target_region = trim_copy(reg);
+                vm.settings.sticky_target_region = settings.sticky_target_region;
+                persist_settings_locked();
+            }
+            schedule_ui_sync();
+            hot_reload_core_async(false);
+        };
+
+        cbs.on_toggle_primary_region_lock = [this](std::string reg) {
+            const std::string target = trim_copy(reg);
+            {
+                std::lock_guard lk(mu);
+                if (iequals(settings.primary_locked_region, target) || target.empty()) {
+                    settings.primary_locked_region.clear();
+                } else {
+                    settings.primary_locked_region = target;
+                }
+                vm.settings.primary_locked_region = settings.primary_locked_region;
                 persist_settings_locked();
             }
             schedule_ui_sync();

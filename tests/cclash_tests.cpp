@@ -438,10 +438,23 @@ rules:
 } // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::cout << std::unitbuf;
+
+    std::error_code ec;
     std::filesystem::path renders_dir =
-        R"(f:\Workspace\.codex-runs\20261227-0508-w20c-cclash-final-v39\renders)";
+        std::filesystem::temp_directory_path(ec) / "cclash_headless_renders";
+    if (ec || renders_dir.empty()) {
+        renders_dir = std::filesystem::current_path(ec) / "cclash_headless_renders";
+    }
     if (argc >= 2 && argv[1][0] != '\0') {
         renders_dir = std::filesystem::path(argv[1]);
+    }
+    std::filesystem::create_directories(renders_dir, ec);
+    if (ec) {
+        std::cerr << "[FAIL] cclash_tests: failed to create renders dir '"
+                  << renders_dir.string() << "': " << ec.message() << "\n";
+        return 1;
     }
 
     int rc = 0;

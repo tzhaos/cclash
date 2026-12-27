@@ -427,13 +427,13 @@ cgui::AnyElement render_settings_view(
     const std::vector<std::string> lang_opts{std::string{"简体中文"}, std::string{"English"}, std::string{tr("跟随系统")}};
     const std::size_t lang_idx = language_to_dropdown_idx(st.language);
 
-    // 1) 外观 (4 rows — uniform right-control column width for stacked rectangular controls)
-    const float appear_ctrl_w = is_zh() ? 156.0f : 174.0f;
-    const float appear_seg_item_w = (appear_ctrl_w - 6.0f) / 3.0f;
+    // 1) 外观 (4 rows — uniform 186px right-control column width across Settings)
+    const float std_ctrl_w = is_zh() ? 186.0f : 198.0f;
+    const float std_seg3_item_w = (std_ctrl_w - 6.0f) / 3.0f;
     std::vector<std::pair<std::string_view, AnyElement>> rows_appear;
     rows_appear.emplace_back(
         tr("外观模式"),
-        cclash_segmented(window, "set-appear-mode", appear_opts, static_cast<std::size_t>(st.appearance_mode), p, 26.0f, appear_seg_item_w,
+        cclash_segmented(window, "set-appear-mode", appear_opts, static_cast<std::size_t>(st.appearance_mode), p, 26.0f, std_seg3_item_w,
                          [cb = cbs.on_select_appearance_mode](std::size_t idx) {
                              if (cb) cb(static_cast<domain::AppearanceMode>(idx));
                          }));
@@ -441,7 +441,7 @@ cgui::AnyElement render_settings_view(
         tr("主题配色"),
         into_any_element(
             div()
-                .w(px(appear_ctrl_w))
+                .w(px(std_ctrl_w))
                 .child(Select{"set-theme-preset", preset_names, preset_idx}
                            .small()
                            .h(px(26.0f))
@@ -456,7 +456,7 @@ cgui::AnyElement render_settings_view(
         tr("界面语言"),
         into_any_element(
             div()
-                .w(px(appear_ctrl_w))
+                .w(px(std_ctrl_w))
                 .child(Select{"set-lang", lang_opts, lang_idx}
                            .small()
                            .h(px(26.0f))
@@ -591,7 +591,7 @@ cgui::AnyElement render_settings_view(
         cclash_toggle(window, "set-sniffer", st.sniffer_enabled, p, p.accent, cbs.on_set_sniffer_enabled));
     rows_transport.emplace_back(
         tr("进程匹配"),
-        cclash_segmented(window, "set-find-proc", find_proc_opts, static_cast<std::size_t>(st.find_process_mode), p, 26.0f, 50.0f,
+        cclash_segmented(window, "set-find-proc", find_proc_opts, static_cast<std::size_t>(st.find_process_mode), p, 26.0f, std_seg3_item_w,
                          [cb = cbs.on_set_find_process_mode](std::size_t idx) {
                              if (cb) cb(static_cast<domain::FindProcessMode>(idx));
                          }));
@@ -599,7 +599,7 @@ cgui::AnyElement render_settings_view(
         tr("TLS 指纹"),
         into_any_element(
             div()
-                .w(px(156.0f))
+                .w(px(std_ctrl_w))
                 .child(Select{"set-tls-fp", fp_opts, fp_idx}
                            .small()
                            .h(px(26.0f))
@@ -616,7 +616,7 @@ cgui::AnyElement render_settings_view(
     std::vector<std::pair<std::string_view, AnyElement>> rows_tun;
     rows_tun.emplace_back(
         tr("网络栈"),
-        cclash_segmented(window, "set-tun-stack", stack_opts, static_cast<std::size_t>(st.tun_stack), p, 24.0f, 56.0f,
+        cclash_segmented(window, "set-tun-stack", stack_opts, static_cast<std::size_t>(st.tun_stack), p, 26.0f, std_seg3_item_w,
                          [cb = cbs.on_set_tun_stack](std::size_t idx) {
                              if (cb) cb(static_cast<domain::TunStack>(idx));
                          }));
@@ -690,18 +690,41 @@ cgui::AnyElement render_settings_view(
         cclash_toggle(window, "set-auto-failover", st.auto_failover_backup, p, p.accent, cbs.on_set_auto_failover_backup));
     auto sec_7 = make_section(tr("订阅"), std::move(rows_sub));
 
-    // 8) 路由 (4 rows)
-    const std::array<std::string_view, 3> sticky_opts{tr("关"), tr("同区备选"), tr("固定节点")};
+    // 8) 路由 (6 rows — CCL-27 Multi-Level Fixed Region Lock, uniform 186px right control column)
+    const std::array<std::string_view, 3> rlock_scope_opts{tr("关闭", "Off"), tr("当前订阅"), tr("跨订阅", "Cross-Sub")};
+    const std::array<std::string_view, 2> rlock_switch_opts{tr("故障才切", "Failover"), tr("择优自动", "Auto Best")};
+    const std::array<std::string_view, 2> rlock_exhaust_opts{tr("严格阻断", "Strict Block"), tr("回退他区", "Fallback")};
+    const float std_seg2_item_w = (std_ctrl_w - 6.0f) * 0.5f;
+    const bool rlock_active = (st.region_lock_scope != domain::RegionLockScope::Off);
+
     std::vector<std::pair<std::string_view, AnyElement>> rows_route;
     rows_route.emplace_back(
         tr("防断网保护"),
         cclash_toggle(window, "set-canary", st.preflight_canary_enabled, p, p.accent, cbs.on_set_preflight_canary));
     rows_route.emplace_back(
-        tr("固定出口地区"),
-        cclash_segmented(window, "set-sticky-mode", sticky_opts, static_cast<std::size_t>(st.sticky_guard_mode), p, 24.0f, is_zh() ? 60.0f : 76.0f,
-                         [cb = cbs.on_set_sticky_guard_mode](std::size_t idx) {
-                             if (cb) cb(static_cast<domain::StickyGuardMode>(idx));
+        tr("固定地区", "Region Lock"),
+        cclash_segmented(window, "set-rlock-scope", rlock_scope_opts, static_cast<std::size_t>(st.region_lock_scope), p, 26.0f, std_seg3_item_w,
+                         [cb = cbs.on_set_region_lock_scope](std::size_t idx) {
+                             if (cb) cb(static_cast<domain::RegionLockScope>(idx));
                          }));
+    rows_route.emplace_back(
+        tr("地区内切换", "In-Region Switch"),
+        into_any_element(
+            div()
+                .opacity(rlock_active ? 1.0f : 0.45f)
+                .child(cclash_segmented(window, "set-rlock-switch", rlock_switch_opts, static_cast<std::size_t>(st.region_lock_switch), p, 26.0f, std_seg2_item_w,
+                                        [rlock_active, cb = cbs.on_set_region_lock_switch](std::size_t idx) {
+                                            if (rlock_active && cb) cb(static_cast<domain::RegionLockSwitchMode>(idx));
+                                        }))));
+    rows_route.emplace_back(
+        tr("同区无可用时", "When Exhausted"),
+        into_any_element(
+            div()
+                .opacity(rlock_active ? 1.0f : 0.45f)
+                .child(cclash_segmented(window, "set-rlock-exhaust", rlock_exhaust_opts, static_cast<std::size_t>(st.region_lock_exhausted), p, 26.0f, std_seg2_item_w,
+                                        [rlock_active, cb = cbs.on_set_region_lock_exhausted](std::size_t idx) {
+                                            if (rlock_active && cb) cb(static_cast<domain::RegionLockExhaustedPolicy>(idx));
+                                        }))));
     rows_route.emplace_back(
         tr("切换时断开旧连接"),
         cclash_toggle(window, "set-disc-sw", st.disconnect_on_switch, p, p.accent, cbs.on_set_disconnect_on_switch));
@@ -892,7 +915,7 @@ cgui::AnyElement render_settings_view(
                                 .child(std::move(inner_col));
 
     // Cumulative Y offsets of the 11 sections for Piano-Key Outline active sync + click jump
-    constexpr std::array<int, 11> kSecRows{4, 5, 3, 4, 5, 5, 2, 4, 3, 4, 6};
+    constexpr std::array<int, 11> kSecRows{4, 5, 3, 4, 5, 5, 2, 6, 3, 4, 6};
     std::array<float, 11> sec_y{};
     {
         float acc = 0.0f;

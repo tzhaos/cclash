@@ -188,6 +188,22 @@ enum class RepairActionKind : uint8_t {
     DisableProxyTemporarily = 5,
 };
 
+enum class RegionLockScope : uint8_t {
+    Off = 0,
+    CurrentSub = 1,
+    CrossSub = 2,
+};
+
+enum class RegionLockSwitchMode : uint8_t {
+    FailoverOnly = 0,
+    AutoFastest = 1,
+};
+
+enum class RegionLockExhaustedPolicy : uint8_t {
+    StrictBlock = 0,
+    FallbackOther = 1,
+};
+
 // Constexpr canonical string conversions (100% compatible with persisted JSON & Mihomo API)
 [[nodiscard]] constexpr const char* to_api_str(ProxyMode mode) noexcept {
     switch (mode) {
@@ -353,6 +369,50 @@ enum class RepairActionKind : uint8_t {
     if (iequals(s, "off")) return StickyGuardMode::Off;
     if (iequals(s, "strict_pin") || iequals(s, "strict")) return StickyGuardMode::StrictPin;
     return StickyGuardMode::SameRegionFallback;
+}
+
+[[nodiscard]] constexpr const char* to_api_str(RegionLockScope scope) noexcept {
+    switch (scope) {
+        case RegionLockScope::Off: return "off";
+        case RegionLockScope::CurrentSub: return "current_sub";
+        case RegionLockScope::CrossSub: return "cross_sub";
+    }
+    return "current_sub";
+}
+
+[[nodiscard]] constexpr RegionLockScope parse_region_lock_scope(std::string_view raw) noexcept {
+    const auto s = trim_sv(raw);
+    if (iequals(s, "off")) return RegionLockScope::Off;
+    if (iequals(s, "cross_sub") || iequals(s, "cross")) return RegionLockScope::CrossSub;
+    return RegionLockScope::CurrentSub;
+}
+
+[[nodiscard]] constexpr const char* to_api_str(RegionLockSwitchMode mode) noexcept {
+    switch (mode) {
+        case RegionLockSwitchMode::FailoverOnly: return "failover";
+        case RegionLockSwitchMode::AutoFastest: return "auto_fastest";
+    }
+    return "failover";
+}
+
+[[nodiscard]] constexpr RegionLockSwitchMode parse_region_lock_switch(std::string_view raw) noexcept {
+    const auto s = trim_sv(raw);
+    if (iequals(s, "auto_fastest") || iequals(s, "auto")) return RegionLockSwitchMode::AutoFastest;
+    return RegionLockSwitchMode::FailoverOnly;
+}
+
+[[nodiscard]] constexpr const char* to_api_str(RegionLockExhaustedPolicy policy) noexcept {
+    switch (policy) {
+        case RegionLockExhaustedPolicy::StrictBlock: return "strict_block";
+        case RegionLockExhaustedPolicy::FallbackOther: return "fallback_other";
+    }
+    return "strict_block";
+}
+
+[[nodiscard]] constexpr RegionLockExhaustedPolicy parse_region_lock_exhausted(std::string_view raw) noexcept {
+    const auto s = trim_sv(raw);
+    if (iequals(s, "fallback_other") || iequals(s, "fallback")) return RegionLockExhaustedPolicy::FallbackOther;
+    return RegionLockExhaustedPolicy::StrictBlock;
 }
 
 [[nodiscard]] constexpr const char* to_api_str(Language lang) noexcept {
@@ -679,6 +739,11 @@ struct ClashSettings {
     bool preflight_canary_enabled = true;
     bool multi_sub_fusion_enabled = false;
     StickyGuardMode sticky_guard_mode = StickyGuardMode::SameRegionFallback;
+    RegionLockScope region_lock_scope = RegionLockScope::CurrentSub;
+    RegionLockSwitchMode region_lock_switch = RegionLockSwitchMode::FailoverOnly;
+    RegionLockExhaustedPolicy region_lock_exhausted = RegionLockExhaustedPolicy::StrictBlock;
+    std::string sticky_target_region;
+    std::string primary_locked_region;
     std::string sticky_allowed_regions = "US,JP,SG,TW,KR,DE,GB";
     uint32_t smart_switch_tolerance_ms = 120;
     // Explicit default-OFF subscription automation & backup failover switches

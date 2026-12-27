@@ -119,7 +119,7 @@ cgui::AnyElement render_onboarding_oobe(
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([](const ClickEvent&, Window& w, App&) { w.minimize(); })
-                                  .child(cicon(CIcon::WinMin, p.sec, 11.0f)))
+                                  .child(cicon(CIcon::WinMin, p.sec, 16.0f)))
                        .child(div()
                                   .id("oobe-win-max")
                                   .flex()
@@ -130,7 +130,7 @@ cgui::AnyElement render_onboarding_oobe(
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([](const ClickEvent&, Window& w, App&) { w.toggle_maximize(); })
-                                  .child(cicon(CIcon::WinMax, p.sec, 11.0f)))
+                                  .child(cicon(CIcon::WinMax, p.sec, 16.0f)))
                        .child(div()
                                   .id("oobe-win-close")
                                   .flex()
@@ -144,7 +144,7 @@ cgui::AnyElement render_onboarding_oobe(
                                       if (cb) cb();
                                       else w.close();
                                   })
-                                  .child(cicon(CIcon::WinClose, p.sec, 11.0f))));
+                                  .child(cicon(CIcon::WinClose, p.sec, 16.0f))));
 
     // 2) Left Hero Zone Authentic 180x136 Layered Win11 Artwork + 24px Bold Headline + 13px Subtitle
     static constexpr std::string_view kFlowArrowSvg =

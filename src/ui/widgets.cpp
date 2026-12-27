@@ -305,28 +305,44 @@ cgui::Hsla status_color(UiCheckStatus st, const UiPalette& p) noexcept {
     return p.muted;
 }
 
-cgui::AnyElement region_badge(std::string_view code, const UiPalette& p, bool active) {
+cgui::AnyElement region_flag(std::string_view code, const UiPalette& p, float w, float h) {
     using namespace cgui;
-    const Hsla bg = active ? p.accent_soft : p.subtle;
-    const Hsla fg = active ? p.accent : p.sec;
-    auto el = div()
-                  .flex()
-                  .items_center()
-                  .justify_center()
-                  .w(px(24.0f))
-                  .h(px(18.0f))
-                  .flex_shrink_0()
-                  .rounded(px(4.0f))
-                  .bg(bg);
-    if (active) {
-        el.border_1().border_color(p.accent_b);
+    const std::string_view svg = flag_svg(code);
+    const float radius = (w >= 17.0f) ? 2.5f : 2.0f;
+    const Hsla border_col = p.is_dark ? white().with_alpha(0.18f) : hex(0x0F172A).with_alpha(0.14f);
+    if (!svg.empty()) {
+        return into_any_element(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(w))
+                .h(px(h))
+                .flex_shrink_0()
+                .rounded(px(radius))
+                .overflow_hidden()
+                .border_1()
+                .border_color(border_col)
+                .child(svg_image(svg).w(px(w)).h(px(h))));
     }
-    el.child(text(code)
-                 .size(px(10.0f))
-                 .weight(FontWeight::SemiBold)
-                 .color(fg)
-                 .no_wrap());
-    return into_any_element(std::move(el));
+    return into_any_element(
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(w))
+            .h(px(h))
+            .flex_shrink_0()
+            .rounded(px(radius))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(border_col)
+            .child(cicon(CIcon::Globe, p.muted, std::max(8.0f, std::min(w, h) - 2.0f))));
+}
+
+cgui::AnyElement region_badge(std::string_view code, const UiPalette& p, bool active) {
+    (void)active;
+    return region_flag(code, p, 18.0f, 13.0f);
 }
 
 cgui::AnyElement status_pill(

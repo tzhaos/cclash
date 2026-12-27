@@ -194,7 +194,7 @@ std::expected<PreparedWinHttp, HttpError> open_and_send_winhttp(const HttpReques
         path_and_query.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     }
 
-    std::wstring user_agent = L"cclash/0.1.0";
+    std::wstring user_agent = L"cclash/0.1.1";
     for (const auto& [k, v] : req.headers) {
         if (domain::iequals(k, "User-Agent")) {
             user_agent = utf8_to_wide(v);

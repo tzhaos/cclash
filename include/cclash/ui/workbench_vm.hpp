@@ -2,9 +2,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "cclash/domain/types.hpp"
@@ -46,6 +48,7 @@ struct UiNodeCard {
     std::int32_t delay_ms = 0; // >0 = ms, -1 = timeout, 0 = untested
     bool selected = false;
     bool udp = true;
+    bool is_backup_sub = false;
 };
 
 struct UiGroupItem {
@@ -56,6 +59,7 @@ struct UiGroupItem {
     std::string now_region_code;
     std::int32_t now_delay_ms = 0;
     bool is_auto = false;
+    bool is_managed = false;
     std::vector<UiNodeCard> nodes;
 };
 
@@ -268,9 +272,14 @@ struct UiSettingsState {
     std::uint32_t subscription_update_interval_hours = 24;
     bool auto_failover_backup = false;
 
-    // 8. 路由 (Routing guards)
+    // 8. 路由 (Routing guards & multi-level fixed region lock)
     bool preflight_canary_enabled = true;
     domain::StickyGuardMode sticky_guard_mode = domain::StickyGuardMode::SameRegionFallback;
+    domain::RegionLockScope region_lock_scope = domain::RegionLockScope::CurrentSub;
+    domain::RegionLockSwitchMode region_lock_switch = domain::RegionLockSwitchMode::FailoverOnly;
+    domain::RegionLockExhaustedPolicy region_lock_exhausted = domain::RegionLockExhaustedPolicy::StrictBlock;
+    std::string sticky_target_region;
+    std::string primary_locked_region;
     bool disconnect_on_switch = true;
     bool hide_timeout_nodes = false;
 
@@ -292,7 +301,7 @@ struct UiSettingsState {
     std::string webdav_username;
 
     std::string geo_version = "2026-12";
-    std::string app_version = "cclash v0.1.0";
+    std::string app_version = "cclash v0.1.1";
     std::string kernel_version = "1.19.36";
     domain::UpdateLifecycle update_state = domain::update_state::Idle{};
     std::string global_yaml_override;
@@ -401,6 +410,8 @@ struct WorkbenchVm {
     bool speedtest_running = false;
     std::vector<std::string> testing_nodes;
     std::vector<UiGroupItem> groups;
+    std::vector<std::pair<std::string, std::size_t>> sticky_regions; // (region_code, node_count)
+    std::uint32_t region_lock_sub_count = 1;
 
     // Profiles & Explicit-Consent External Clash Importer (strictly unscanned by default)
     bool profiles_grid_view = false;
@@ -427,7 +438,7 @@ struct WorkbenchVm {
     std::string rules_search;
     std::vector<UiRulePackCard> rule_packs;
     std::vector<UiCustomRuleRow> custom_rules;
-    std::vector<UiRuleRow> subscription_rules;
+    std::shared_ptr<const std::vector<UiRuleRow>> subscription_rules;
 
     // TUN Scope
     std::vector<domain::TunScopeEntry> tun_scope_entries;
@@ -609,6 +620,11 @@ struct WorkbenchCallbacks {
     std::function<void(bool)> on_set_auto_failover_backup;
     std::function<void(bool)> on_set_preflight_canary;
     std::function<void(domain::StickyGuardMode)> on_set_sticky_guard_mode;
+    std::function<void(domain::RegionLockScope)> on_set_region_lock_scope;
+    std::function<void(domain::RegionLockSwitchMode)> on_set_region_lock_switch;
+    std::function<void(domain::RegionLockExhaustedPolicy)> on_set_region_lock_exhausted;
+    std::function<void(std::string)> on_set_sticky_target_region;
+    std::function<void(std::string)> on_toggle_primary_region_lock;
     std::function<void(bool)> on_set_auto_check_app_update;
     std::function<void(std::uint32_t)> on_set_app_update_interval;
     std::function<void(bool)> on_set_auto_update_geodata;

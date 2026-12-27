@@ -58,10 +58,10 @@ constexpr std::array<std::string_view, 11> kLanMeshFakeIpFilters = {
 };
 
 constexpr std::string_view kStickyGroupName = "固定地区";
-constexpr std::string_view kCrossFailoverName = "跨订阅容灾";
-constexpr std::string_view kSmartFailoverName = "智能容灾";
+constexpr std::string_view kCrossFailoverName = "跨订阅自动";
 constexpr std::string_view kPrimaryPoolName = "__cclash_primary_pool";
 constexpr std::string_view kBackupPoolName = "__cclash_backup_pool";
+constexpr std::string_view kPrimaryLockGroupName = "__cclash_primary_lock__";
 
 bool is_controlled_top_key(std::string_view key) noexcept {
     for (auto k : kControlledTopKeys) {
@@ -1410,7 +1410,6 @@ std::string synthesize_runtime_yaml(
         primary_real_nodes.clear();
     }
 
-    size_t participating_subs = primary_real_nodes.empty() ? 0 : 1;
     if (settings.multi_sub_fusion_enabled && !extra_sources.empty()) {
         const bool skip_unusable_extras = primary_is_healthy || has_healthy_extra;
         for (const auto& src : extra_sources) {
@@ -1425,7 +1424,6 @@ std::string synthesize_runtime_yaml(
                 const YAML::Node src_proxies = find_map_ci(src_root, "proxies");
                 if (!src_proxies || !src_proxies.IsSequence()) continue;
                 const std::string pfx = short_sub_prefix(src.name);
-                bool added_any = false;
                 for (const auto& sp : src_proxies) {
                     if (!sp.IsMap() || is_junk_proxy_node(sp)) continue;
                     YAML::Node cloned = YAML::Clone(sp);
@@ -1444,9 +1442,7 @@ std::string synthesize_runtime_yaml(
                     } else {
                         primary_real_nodes.push_back(unique_name);
                     }
-                    added_any = true;
                 }
-                if (added_any) ++participating_subs;
             } catch (const YAML::Exception&) {
             }
         }
@@ -1468,7 +1464,7 @@ std::string synthesize_runtime_yaml(
         return false;
     };
 
-    // 7. Synthesize Failover Pool (跨订阅容灾 or 智能容灾)
+    // 7. Synthesize Multi-Sub Failover Pool (`跨订阅自动` ONLY in multi-sub fusion; NO single-sub `智能容灾`)
     std::string synthesized_failover_name;
     if (settings.multi_sub_fusion_enabled && !primary_real_nodes.empty() && !backup_real_nodes.empty()) {
         synthesized_failover_name = std::string(kCrossFailoverName);
@@ -1516,105 +1512,169 @@ std::string synthesize_runtime_yaml(
             fb["lazy"] = true;
             proxy_groups.push_back(fb);
         }
-    } else if (all_real_nodes.size() >= 2) {
-        synthesized_failover_name = std::string(
-            (settings.multi_sub_fusion_enabled && participating_subs >= 2) ? kCrossFailoverName : kSmartFailoverName);
-        if (!has_group(synthesized_failover_name)) {
-            YAML::Node ut(YAML::NodeType::Map);
-            ut["name"] = synthesized_failover_name;
-            ut["type"] = "url-test";
-            YAML::Node seq(YAML::NodeType::Sequence);
-            for (const auto& n : all_real_nodes) seq.push_back(n);
-            ut["proxies"] = seq;
-            ut["url"] = delay_url;
-            ut["interval"] = 300;
-            ut["tolerance"] = static_cast<int>(tolerance_ms);
-            ut["max-failed-times"] = 3;
-            ut["lazy"] = true;
-            proxy_groups.push_back(ut);
-        }
     }
 
-    // Prepend synthesized failover group into the primary select group's proxies list
-    if (!synthesized_failover_name.empty()) {
+    auto prepend_to_primary_select = [&](std::string_view member_name) {
+        if (member_name.empty()) return;
         for (size_t i = 0; i < proxy_groups.size(); ++i) {
             YAML::Node grp = proxy_groups[i];
             if (!grp.IsMap()) continue;
             const std::string gtype = domain::to_lower_ascii(node_scalar_str(find_map_ci(grp, "type")));
             const std::string gname = node_scalar_str(find_map_ci(grp, "name"));
-            if (gtype != "select" || gname == kStickyGroupName || gname == "GLOBAL") continue;
+            if (gtype != "select" || gname == kStickyGroupName || gname == "GLOBAL" || gname.starts_with("__cclash_")) {
+                continue;
+            }
             const YAML::Node existing = find_map_ci(grp, "proxies");
             if (!existing || !existing.IsSequence()) continue;
             bool already = false;
             for (const auto& m : existing) {
-                if (m.IsScalar() && m.Scalar() == synthesized_failover_name) {
+                if (m.IsScalar() && m.Scalar() == member_name) {
                     already = true;
                     break;
                 }
             }
             if (!already) {
                 YAML::Node updated(YAML::NodeType::Sequence);
-                updated.push_back(synthesized_failover_name);
+                updated.push_back(std::string(member_name));
                 for (const auto& m : existing) updated.push_back(m);
                 remove_map_ci(grp, "proxies");
                 grp["proxies"] = updated;
             }
             break;
         }
-    }
+    };
 
-    // 8. Synthesize 固定地区 group when sticky_guard_mode != Off
-    if (settings.sticky_guard_mode != domain::StickyGuardMode::Off &&
-        !all_real_nodes.empty() &&
-        !has_group(kStickyGroupName)) {
-        const auto allowed = parse_allowed_region_codes(settings.sticky_allowed_regions);
-        auto is_forbidden = [](std::string_view badge) noexcept {
-            return badge == "HK" || badge == "CN" || badge == "MO" || badge == "RU";
+    prepend_to_primary_select(synthesized_failover_name);
+
+    // 8. Multi-Level Fixed Region Lock:
+    //    - Entry 1: Managed `固定地区` group (CurrentSub vs CrossSub, FailoverOnly vs AutoFastest, StrictBlock vs FallbackOther)
+    //    - Entry 2: Hidden `__cclash_primary_lock__` prepended into primary selector when `primary_locked_region` is set
+    auto normalize_region_key = [](std::string_view raw) -> std::string {
+        std::string s = domain::trim_copy(raw);
+        for (char& ch : s) {
+            if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+        }
+        if (s == "UK") return "GB";
+        return s;
+    };
+
+    auto effective_scope = settings.region_lock_scope;
+    if (effective_scope != domain::RegionLockScope::Off &&
+        !all_real_nodes.empty()) {
+        std::vector<std::string> candidate_nodes;
+        if (effective_scope == domain::RegionLockScope::CrossSub) {
+            candidate_nodes.reserve(primary_real_nodes.size() + backup_real_nodes.size());
+            candidate_nodes.insert(candidate_nodes.end(), primary_real_nodes.begin(), primary_real_nodes.end());
+            candidate_nodes.insert(candidate_nodes.end(), backup_real_nodes.begin(), backup_real_nodes.end());
+        } else {
+            candidate_nodes = primary_real_nodes.empty() ? all_real_nodes : primary_real_nodes;
+        }
+
+        auto collect_region_nodes = [&](std::string_view target_reg_norm) {
+            std::vector<std::string> matched;
+            for (const auto& n : candidate_nodes) {
+                const std::string nr = normalize_region_key(domain::classify_region(n));
+                if (!nr.empty() && nr == target_reg_norm) {
+                    matched.push_back(n);
+                }
+            }
+            return matched;
         };
 
-        std::vector<std::string> sticky_nodes;
-        sticky_nodes.reserve(all_real_nodes.size());
-
-        // Group same-region nodes together in allowed order, Primary sub before Backup sub
-        for (const auto& reg : allowed) {
-            if (is_forbidden(reg)) continue;
-            for (const auto& n : primary_real_nodes) {
-                std::string b = domain::classify_region(n);
-                if (b == "GB") b = "UK";
-                if (b == reg && !is_forbidden(b)) sticky_nodes.push_back(n);
+        auto build_region_lock_group = [&](std::string_view group_name,
+                                           bool hidden,
+                                           std::string_view target_reg_norm,
+                                           const std::vector<std::string>& matched_nodes) {
+            YAML::Node sg(YAML::NodeType::Map);
+            sg["name"] = std::string(group_name);
+            if (hidden) sg["hidden"] = true;
+            YAML::Node seq(YAML::NodeType::Sequence);
+            for (const auto& n : matched_nodes) seq.push_back(n);
+            if (settings.region_lock_exhausted == domain::RegionLockExhaustedPolicy::StrictBlock) {
+                seq.push_back("REJECT");
+            } else {
+                for (const auto& n : candidate_nodes) {
+                    const std::string nr = normalize_region_key(domain::classify_region(n));
+                    if (nr == target_reg_norm) continue;
+                    if (nr == "CN" || nr == "RU") continue;
+                    seq.push_back(n);
+                }
+                if (seq.size() == 0) {
+                    seq.push_back("DIRECT");
+                }
             }
-            for (const auto& n : backup_real_nodes) {
-                std::string b = domain::classify_region(n);
-                if (b == "GB") b = "UK";
-                if (b == reg && !is_forbidden(b)) sticky_nodes.push_back(n);
+            sg["proxies"] = seq;
+            if (settings.region_lock_switch == domain::RegionLockSwitchMode::AutoFastest) {
+                sg["type"] = "url-test";
+                sg["tolerance"] = static_cast<int>(tolerance_ms);
+            } else {
+                sg["type"] = "fallback";
             }
-        }
-        // Fallback so mihomo -t never sees an empty proxies list
-        if (sticky_nodes.empty()) {
-            for (const auto& n : all_real_nodes) {
-                const std::string b = domain::classify_region(n);
-                if (b != "CN" && b != "RU") sticky_nodes.push_back(n);
-            }
-        }
-        if (sticky_nodes.empty()) {
-            sticky_nodes = all_real_nodes;
-        }
-
-        YAML::Node sg(YAML::NodeType::Map);
-        sg["name"] = std::string(kStickyGroupName);
-        YAML::Node seq(YAML::NodeType::Sequence);
-        for (const auto& n : sticky_nodes) seq.push_back(n);
-        sg["proxies"] = seq;
-        if (settings.sticky_guard_mode == domain::StickyGuardMode::SameRegionFallback) {
-            sg["type"] = "fallback";
             sg["url"] = delay_url;
             sg["interval"] = 300;
             sg["max-failed-times"] = 3;
             sg["lazy"] = true;
-        } else {
-            sg["type"] = "select";
+            return sg;
+        };
+
+        // Entry 1: `固定地区`
+        if (!has_group(kStickyGroupName)) {
+            std::string target_reg;
+            std::vector<std::string> matched;
+
+            if (!domain::trim_sv(settings.sticky_target_region).empty()) {
+                const std::string want = normalize_region_key(settings.sticky_target_region);
+                auto m = collect_region_nodes(want);
+                if (!m.empty()) {
+                    target_reg = want;
+                    matched = std::move(m);
+                }
+            }
+            if (matched.empty()) {
+                const auto allowed = parse_allowed_region_codes(settings.sticky_allowed_regions);
+                for (const auto& reg : allowed) {
+                    const std::string r = normalize_region_key(reg);
+                    if (r == "CN" || r == "RU") continue;
+                    auto m = collect_region_nodes(r);
+                    if (!m.empty()) {
+                        target_reg = r;
+                        matched = std::move(m);
+                        break;
+                    }
+                }
+            }
+            if (matched.empty()) {
+                for (const auto& n : candidate_nodes) {
+                    const std::string r = normalize_region_key(domain::classify_region(n));
+                    if (!r.empty() && r != "CN" && r != "RU") {
+                        target_reg = r;
+                        matched = collect_region_nodes(r);
+                        break;
+                    }
+                }
+            }
+            if (matched.empty() && !candidate_nodes.empty()) {
+                const std::string r = normalize_region_key(domain::classify_region(candidate_nodes.front()));
+                if (!r.empty()) {
+                    target_reg = r;
+                    matched = collect_region_nodes(r);
+                } else {
+                    matched = candidate_nodes;
+                }
+            }
+
+            proxy_groups.push_back(build_region_lock_group(kStickyGroupName, false, target_reg, matched));
         }
-        proxy_groups.push_back(sg);
+
+        // Entry 2: Quick Region Lock on Primary Selector (`__cclash_primary_lock__`)
+        if (!domain::trim_sv(settings.primary_locked_region).empty() && !has_group(kPrimaryLockGroupName)) {
+            const std::string want = normalize_region_key(settings.primary_locked_region);
+            auto matched = collect_region_nodes(want);
+            if (!matched.empty()) {
+                proxy_groups.push_back(build_region_lock_group(kPrimaryLockGroupName, true, want, matched));
+                prepend_to_primary_select(kPrimaryLockGroupName);
+            }
+        }
     }
 
     // 9. Resolve available proxy groups AFTER override & fusion/sticky group synthesis

@@ -693,7 +693,9 @@ cgui::AnyElement render_overview_view(
                             .gap(px(8.0f))
                             .min_w(px(0.0f))
                             .child(text(grp_disp).size(px(13.0f)).weight(FontWeight::SemiBold).color(p.text).ellipsis());
-        if (g.is_auto) {
+        if (g.is_managed) {
+            top_left.child(status_pill(tr("托管", "Managed"), p.accent_soft, p.accent, p.accent_b, p, false, 18.0f, 6.0f, 4.0f, 10.0f));
+        } else if (g.is_auto) {
             top_left.child(div()
                                .flex()
                                .items_center()
@@ -922,10 +924,63 @@ cgui::AnyElement render_nodes_view(
                     .track_scroll(handles.nodes_rail_scroll);
 
     const UiGroupItem* active_grp = vm.groups.empty() ? nullptr : &vm.groups.front();
+    std::string primary_selector_name;
+    for (const auto& g : vm.groups) {
+        if (!g.is_auto && !g.is_managed) {
+            primary_selector_name = g.name;
+            break;
+        }
+    }
+    const bool primary_lock_on =
+        (vm.settings.region_lock_scope != domain::RegionLockScope::Off) &&
+        !vm.settings.primary_locked_region.empty();
+
     for (std::size_t i = 0; i < vm.groups.size(); ++i) {
         const auto& g = vm.groups[i];
         const bool sel = (g.name == vm.selected_group) || (vm.selected_group.empty() && i == 0);
         if (sel) active_grp = &g;
+        const bool is_primary_locked = primary_lock_on && (g.name == primary_selector_name);
+
+        auto rail_title = div()
+                              .flex()
+                              .flex_row()
+                              .items_center()
+                              .gap(px(5.0f))
+                              .min_w(px(0.0f))
+                              .child(text(g.display_name.empty() ? std::string_view{g.name} : std::string_view{g.display_name})
+                                         .size(px(12.5f))
+                                         .weight(sel ? FontWeight::SemiBold : FontWeight::Medium)
+                                         .color(sel ? p.text : p.sec)
+                                         .ellipsis());
+        if (g.is_managed) {
+            rail_title.child(status_pill(tr("托管", "Managed"), p.accent_soft, p.accent, p.accent_b, p, false, 16.0f, 5.0f, 4.0f, 9.5f));
+        } else if (g.is_auto) {
+            rail_title.child(status_pill(tr("自动"), p.subtle, p.sec, std::nullopt, p, false, 16.0f, 5.0f, 4.0f, 9.5f));
+        }
+
+        AnyElement rail_sub;
+        if (is_primary_locked) {
+            const std::string_view lock_reg_lbl = region_label_zh(vm.settings.primary_locked_region);
+            const std::string sub_txt =
+                is_zh()
+                    ? ("已锁" + std::string{lock_reg_lbl} + " · " + g.now_node)
+                    : ("Locked " + std::string{lock_reg_lbl} + " · " + g.now_node);
+            rail_sub = into_any_element(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0f))
+                    .min_w(px(0.0f))
+                    .child(region_flag(vm.settings.primary_locked_region, p, 14.0f, 10.0f))
+                    .child(text(sub_txt).size(px(11.0f)).color(p.accent).ellipsis()));
+        } else {
+            rail_sub = into_any_element(
+                text(g.now_node)
+                    .size(px(11.0f))
+                    .color(sel ? p.accent : p.muted)
+                    .ellipsis());
+        }
 
         auto item = div()
                         .id(ElementId::indexed("nodes-rail-g", i))
@@ -951,20 +1006,13 @@ cgui::AnyElement render_nodes_view(
                                    .items_center()
                                    .justify_between()
                                    .gap(px(4.0f))
-                                   .child(text(g.display_name.empty() ? std::string_view{g.name} : std::string_view{g.display_name})
-                                              .size(px(12.5f))
-                                              .weight(sel ? FontWeight::SemiBold : FontWeight::Medium)
-                                              .color(sel ? p.text : p.sec)
-                                              .ellipsis())
+                                   .child(std::move(rail_title))
                                    .child(text(format_delay(g.now_delay_ms))
                                               .size(px(11.0f))
                                               .weight(FontWeight::SemiBold)
                                               .color(latency_color(g.now_delay_ms, p))
                                               .no_wrap()))
-                        .child(text(g.now_node)
-                                   .size(px(11.0f))
-                                   .color(sel ? p.accent : p.muted)
-                                   .ellipsis());
+                        .child(std::move(rail_sub));
         if (sel) {
             item.child(div()
                            .absolute()
@@ -978,8 +1026,9 @@ cgui::AnyElement render_nodes_view(
         rail.child(std::move(item));
     }
 
-    // Right Node Canvas: region filter pills + responsive node cards
+    // Right Node Canvas: region filter/lock pills + responsive node cards
     std::vector<UiNodeCard> all_nodes = active_grp ? active_grp->nodes : std::vector<UiNodeCard>{};
+    const bool is_sticky_group = active_grp && (active_grp->name == "固定地区");
 
     std::vector<std::string> reg_order;
     ankerl::unordered_dense::map<std::string, std::size_t> reg_counts;
@@ -990,42 +1039,162 @@ cgui::AnyElement render_nodes_view(
         ++it->second;
     }
 
-    auto pills_row = div().flex().flex_row().flex_wrap().items_center().w_full().flex_shrink_0().gap(px(8.0f));
-    auto make_flt_pill = [&](std::string_view id, std::string label, std::string code, bool act) {
-        return div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(26.0f))
-            .px(px(10.0f))
-            .rounded(px(13.0f))
-            .bg(act ? p.accent_soft : p.card)
-            .border_1()
-            .border_color(act ? p.accent_b : p.card_b)
-            .cursor_pointer()
-            .on_click([code = std::move(code), cb = cbs.on_set_region_filter](const ClickEvent&, Window&, App&) {
-                if (cb) cb(code);
-            })
-            .child(text(std::move(label))
-                       .size(px(11.5f))
-                       .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
-                       .color(act ? p.accent : p.sec)
-                       .no_wrap());
-    };
+    auto pills_left = div().flex().flex_row().flex_wrap().items_center().flex_1().min_w(px(0.0f)).gap(px(8.0f));
+    auto pills_row = div()
+                         .flex()
+                         .flex_row()
+                         .items_center()
+                         .justify_between()
+                         .w_full()
+                         .flex_shrink_0()
+                         .gap(px(10.0f));
 
-    pills_row.child(make_flt_pill(
-        "nodes-flt-all",
-        std::string{tr("全部")} + " " + std::to_string(all_nodes.size()),
-        {},
-        vm.region_filter.empty()));
-    for (const auto& code : reg_order) {
-        std::string lbl = std::string{region_label_zh(code)} + " " + std::to_string(reg_counts[code]);
-        pills_row.child(make_flt_pill(
-            "nodes-flt-" + code,
-            std::move(lbl),
-            code,
-            vm.region_filter == code));
+    if (is_sticky_group) {
+        pills_left.child(text(tr("锁定地区", "Lock Region"))
+                             .size(px(11.5f))
+                             .weight(FontWeight::SemiBold)
+                             .color(p.sec)
+                             .no_wrap());
+        std::vector<std::pair<std::string, std::size_t>> sticky_opts = vm.sticky_regions;
+        if (sticky_opts.empty()) {
+            for (const auto& code : reg_order) {
+                sticky_opts.emplace_back(code, reg_counts[code]);
+            }
+        }
+        const std::string active_sticky =
+            !vm.settings.sticky_target_region.empty()
+                ? vm.settings.sticky_target_region
+                : (!active_grp->now_region_code.empty()
+                       ? active_grp->now_region_code
+                       : (!sticky_opts.empty() ? sticky_opts.front().first : std::string{}));
+
+        for (const auto& [code, cnt] : sticky_opts) {
+            const bool act = domain::iequals(active_sticky, code);
+            const std::string lbl = std::string{region_label_zh(code)} + " " + std::to_string(cnt);
+            pills_left.child(
+                div()
+                    .id("nodes-sticky-" + code)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0f))
+                    .h(px(26.0f))
+                    .px(px(9.0f))
+                    .rounded(px(13.0f))
+                    .bg(act ? p.accent_soft : p.card)
+                    .border_1()
+                    .border_color(act ? p.accent_b : p.card_b)
+                    .cursor_pointer()
+                    .on_click([code, cb = cbs.on_set_sticky_target_region](const ClickEvent&, Window&, App&) {
+                        if (cb) cb(code);
+                    })
+                    .child(region_flag(code, p, 15.0f, 11.0f))
+                    .child(text(lbl)
+                               .size(px(11.5f))
+                               .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
+                               .color(act ? p.accent : p.sec)
+                               .no_wrap()));
+        }
+
+        const bool cross_on = (vm.settings.region_lock_scope == domain::RegionLockScope::CrossSub);
+        const std::string scope_lbl =
+            cross_on
+                ? (is_zh()
+                       ? ("跨订阅守护 · " + std::to_string(std::max<std::uint32_t>(1u, vm.region_lock_sub_count)) + " 订阅")
+                       : ("Cross-Sub · " + std::to_string(std::max<std::uint32_t>(1u, vm.region_lock_sub_count)) + " subs"))
+                : std::string{tr("当前订阅守护", "Current Sub Guard")};
+        pills_row
+            .child(std::move(pills_left))
+            .child(status_pill(scope_lbl, p.accent_soft, p.accent, p.accent_b, p, false, 24.0f, 9.0f, 6.0f, 11.0f));
+    } else {
+        auto make_flt_pill = [&](std::string_view id, std::string label, std::string code, bool act) {
+            const bool has_flag = !code.empty();
+            auto pill = div()
+                            .id(id)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(5.0f))
+                            .h(px(26.0f))
+                            .px(px(has_flag ? 9.0f : 10.0f))
+                            .rounded(px(13.0f))
+                            .bg(act ? p.accent_soft : p.card)
+                            .border_1()
+                            .border_color(act ? p.accent_b : p.card_b)
+                            .cursor_pointer();
+            if (has_flag) {
+                pill.child(region_flag(code, p, 15.0f, 11.0f));
+            }
+            pill.on_click([code = std::move(code), cb = cbs.on_set_region_filter](const ClickEvent&, Window&, App&) {
+                if (cb) cb(code);
+            });
+            pill.child(text(std::move(label))
+                           .size(px(11.5f))
+                           .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
+                           .color(act ? p.accent : p.sec)
+                           .no_wrap());
+            return pill;
+        };
+
+        pills_left.child(make_flt_pill(
+            "nodes-flt-all",
+            std::string{tr("全部")} + " " + std::to_string(all_nodes.size()),
+            {},
+            vm.region_filter.empty()));
+        for (const auto& code : reg_order) {
+            std::string lbl = std::string{region_label_zh(code)} + " " + std::to_string(reg_counts[code]);
+            pills_left.child(make_flt_pill(
+                "nodes-flt-" + code,
+                std::move(lbl),
+                code,
+                vm.region_filter == code));
+        }
+
+        pills_row.child(std::move(pills_left));
+
+        const bool can_quick_lock =
+            active_grp &&
+            !active_grp->is_auto &&
+            !active_grp->is_managed &&
+            (vm.settings.region_lock_scope != domain::RegionLockScope::Off) &&
+            (!vm.region_filter.empty() || !vm.settings.primary_locked_region.empty());
+        if (can_quick_lock) {
+            const std::string target_reg =
+                !vm.region_filter.empty() ? vm.region_filter : vm.settings.primary_locked_region;
+            const bool is_locked = domain::iequals(vm.settings.primary_locked_region, target_reg);
+            const std::string_view rlbl = region_label_zh(target_reg);
+            const std::string btn_lbl =
+                is_zh()
+                    ? (std::string(is_locked ? "已锁" : "锁定") + std::string{rlbl})
+                    : (std::string(is_locked ? "Locked " : "Lock ") + std::string{rlbl});
+            pills_row.child(
+                div()
+                    .id("nodes-quick-lock")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.0f))
+                    .h(px(26.0f))
+                    .px(px(10.0f))
+                    .flex_shrink_0()
+                    .rounded(px(7.0f))
+                    .bg(is_locked ? p.accent_soft : p.card)
+                    .border_1()
+                    .border_color(is_locked ? p.accent_b : p.card_b)
+                    .cursor_pointer()
+                    .on_click([target_reg, cb = cbs.on_toggle_primary_region_lock](const ClickEvent&, Window&, App&) {
+                        if (cb) cb(target_reg);
+                    })
+                    .child(cicon(CIcon::ShieldCheck, is_locked ? p.accent : p.sec, 12.5f))
+                    .child(text(btn_lbl)
+                               .size(px(11.5f))
+                               .weight(is_locked ? FontWeight::SemiBold : FontWeight::Medium)
+                               .color(is_locked ? p.accent : p.text)
+                               .no_wrap()));
+        }
     }
 
     // Filter + Sort nodes
@@ -1167,7 +1336,16 @@ cgui::AnyElement render_nodes_view(
                                       .size(px(10.0f))
                                       .color(p.muted)
                                       .ellipsis())
-                           .child(std::move(delay_pill)));
+                           .child(div()
+                                      .flex()
+                                      .flex_row()
+                                      .items_center()
+                                      .gap(px(4.0f))
+                                      .flex_shrink_0()
+                                      .when(n.is_backup_sub, [&](auto& d) {
+                                          d.child(status_pill(tr("备用订阅", "Backup Sub"), p.subtle, p.sec, p.card_b, p, false, 18.0f, 5.0f, 4.0f, 9.5f));
+                                      })
+                                      .child(std::move(delay_pill))));
         node_cards.push_back(into_any_element(std::move(card)));
     }
     auto grid = responsive_grid(node_cols, px(12.0f), std::move(node_cards));

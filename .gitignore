@@ -5,7 +5,6 @@
 /assets/core/
 /design/exports*/
 /design/captures/
-/design/*android*
 /design/.*-*/
 /design/__pycache__/
 __pycache__/

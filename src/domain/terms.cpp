@@ -68,12 +68,13 @@ constexpr std::array<TermPair, 12> kGeoTags = {{
     {"category-ai-!cn", "国际 AI 站点"},
 }};
 
-constexpr std::array<TermPair, 17> kGroupNamesEn = {{
+constexpr std::array<TermPair, 18> kGroupNamesEn = {{
     {"节点选择", "Proxy"},
     {"自动最快", "Auto Best"},
     {"自动选择", "Auto Select"},
     {"故障转移", "Fallback"},
     {"固定地区", "Sticky Region"},
+    {"跨订阅自动", "Multi-Sub Auto"},
     {"跨订阅容灾", "Multi-Sub Failover"},
     {"智能容灾", "Smart Fallback"},
     {"AI 服务", "AI"},

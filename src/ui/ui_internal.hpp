@@ -48,9 +48,17 @@ struct HandlesState {
     cgui::ScrollHandle nodes_grid_scroll{};
     cgui::ScrollHandle profiles_scroll{};
     cgui::ScrollHandle connections_scroll{};
-    cgui::ScrollHandle rules_scroll{};
+    cgui::ScrollHandle rules_custom_scroll{};
+    cgui::ScrollHandle rules_builtin_scroll{};
+    cgui::ScrollHandle rules_sub_scroll{};
     cgui::ScrollHandle rule_cat_rail_scroll{};
     cgui::ScrollHandle logs_scroll{};
+
+    // Cached filtered subscription rule indices (avoids O(N) scan/copy per scroll frame)
+    const std::vector<UiRuleRow>* sub_rules_cache_src = nullptr;
+    std::string sub_rules_cache_query;
+    bool sub_rules_cache_loc = false;
+    std::shared_ptr<const std::vector<std::size_t>> sub_rules_cache_indices;
     cgui::ScrollHandle diag_scroll{};
     cgui::ScrollHandle settings_scroll{};
     cgui::ScrollHandle tun_scope_scroll{};
@@ -142,6 +150,7 @@ struct UiPalette {
 
 // palette_and_icons.cpp
 [[nodiscard]] std::string_view cicon_svg(CIcon ic) noexcept;
+[[nodiscard]] std::string_view flag_svg(std::string_view code) noexcept;
 [[nodiscard]] cgui::SvgDocumentElement cicon(CIcon ic, cgui::Hsla color, float size_px);
 [[nodiscard]] cgui::AnyElement brand_badge(cgui::Hsla accent_bg, cgui::Hsla on_accent, float size_px = 36.0f);
 [[nodiscard]] UiPalette make_palette(const cgui::kit::Theme& t) noexcept;
@@ -160,6 +169,7 @@ void sync_port_and_url_focus_commit(
 [[nodiscard]] cgui::Hsla latency_color(std::int32_t ms, const UiPalette& p) noexcept;
 [[nodiscard]] std::string format_delay(std::int32_t ms);
 [[nodiscard]] cgui::Hsla status_color(UiCheckStatus st, const UiPalette& p) noexcept;
+[[nodiscard]] cgui::AnyElement region_flag(std::string_view code, const UiPalette& p, float w = 18.0f, float h = 13.0f);
 [[nodiscard]] cgui::AnyElement region_badge(std::string_view code, const UiPalette& p, bool active);
 [[nodiscard]] cgui::AnyElement status_pill(
     std::string_view label,

@@ -711,7 +711,7 @@ void test_mcp_protocol_and_single_instance() {
     EXPECT_TRUE(init.has_value());
     EXPECT_EQ(init->at_or_null("result").at_or_null("protocolVersion").as_string(), "2024-11-05");
     EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("name").as_string(), "cclash");
-    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.1.0");
+    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.1.1");
 
     auto notif = handle_mcp_request(Value::object({
         {"jsonrpc", "2.0"}, {"method", "notifications/initialized"},
@@ -1447,6 +1447,9 @@ proxies:
 
     ClashSettings settings;
     settings.multi_sub_fusion_enabled = true;
+    settings.region_lock_scope = RegionLockScope::CrossSub;
+    settings.region_lock_switch = RegionLockSwitchMode::FailoverOnly;
+    settings.region_lock_exhausted = RegionLockExhaustedPolicy::FallbackOther;
     settings.sticky_guard_mode = StickyGuardMode::SameRegionFallback;
     settings.sticky_allowed_regions = "US,JP,SG";
     settings.smart_switch_tolerance_ms = 120;
@@ -1455,40 +1458,70 @@ proxies:
         {"p_backup", "Sakura", SubFusionRole::Backup, sub_backup, false},
     }};
 
-    // 0. Default auto_failover_backup == false: Backup subscription MUST NOT be leaked into active pools!
+    // 0. Default auto_failover_backup == false: Backup subscription MUST NOT be leaked into active pools,
+    //    and single-sub mode MUST NOT synthesize `智能容灾`!
     EXPECT_EQ(settings.auto_failover_backup, false);
     const std::string no_backup_out = synthesize_runtime_yaml(sub_primary, settings, "127.0.0.1:41203", "sec", extras);
     EXPECT_TRUE(no_backup_out.find("[Sakura]") == std::string::npos);
     EXPECT_TRUE(no_backup_out.find("__cclash_backup_pool") == std::string::npos);
+    EXPECT_TRUE(no_backup_out.find("name: 智能容灾") == std::string::npos);
 
-    // 1. Enable auto_failover_backup == true: Multi-Sub Fusion groups present (pure emoji-free names!)
+    // 1. Enable auto_failover_backup == true: Multi-Sub Fusion groups present (`跨订阅自动`, pure emoji-free names!)
     settings.auto_failover_backup = true;
     const std::string out = synthesize_runtime_yaml(sub_primary, settings, "127.0.0.1:41203", "sec", extras);
 
     EXPECT_TRUE(out.find("name: __cclash_primary_pool") != std::string::npos);
     EXPECT_TRUE(out.find("name: __cclash_backup_pool") != std::string::npos);
-    EXPECT_TRUE(out.find("name: 跨订阅容灾") != std::string::npos);
+    EXPECT_TRUE(out.find("name: 跨订阅自动") != std::string::npos);
+    EXPECT_TRUE(out.find("name: 智能容灾") == std::string::npos);
     EXPECT_TRUE(out.find("⚡") == std::string::npos);
     EXPECT_TRUE(out.find("🔒") == std::string::npos);
     EXPECT_TRUE(out.find("tolerance: 120") != std::string::npos);
     EXPECT_TRUE(out.find("[Sakura] US Seattle 01") != std::string::npos);
 
-    // 2. Sticky Guard group present, excludes HK, keeps US/JP/SG, and ai_cli routes to 固定地区!
+    // 2. Sticky Guard group present (CrossSub + FailoverOnly + FallbackOther), US first then other regions, and ai_cli routes to 固定地区!
     const auto sticky_pos = out.find("name: 固定地区");
     EXPECT_TRUE(sticky_pos != std::string::npos);
     const auto sticky_end = out.find("rules:", sticky_pos);
     const std::string sticky_block = out.substr(sticky_pos, sticky_end - sticky_pos);
     EXPECT_TRUE(sticky_block.find("type: fallback") != std::string::npos);
-    EXPECT_TRUE(sticky_block.find("HK IEPL 01") == std::string::npos);
-    EXPECT_TRUE(sticky_block.find("HK BGP 01") == std::string::npos);
     const auto p_us1 = sticky_block.find("US SanJose 01");
     const auto p_us2 = sticky_block.find("[Sakura] US Seattle 01");
     const auto p_jp = sticky_block.find("JP Tokyo 01");
     const auto p_sg = sticky_block.find("[Sakura] SG Edge 01");
     EXPECT_TRUE(p_us1 != std::string::npos && p_us2 != std::string::npos &&
                 p_jp != std::string::npos && p_sg != std::string::npos);
-    EXPECT_TRUE(p_us1 < p_us2 && p_us2 < p_jp && p_jp < p_sg);
+    EXPECT_TRUE(p_us1 < p_us2 && p_us2 < p_jp);
     EXPECT_TRUE(out.find("GEOSITE,openai,固定地区") != std::string::npos);
+
+    // 2b. CurrentSub + AutoFastest + StrictBlock (`REJECT` tail, zero cross-sub backup & zero other-region leak!)
+    //     + sticky_target_region = "JP" + primary_locked_region = "US" (`__cclash_primary_lock__` hidden & prepended)
+    ClashSettings strict_st = settings;
+    strict_st.region_lock_scope = RegionLockScope::CurrentSub;
+    strict_st.region_lock_switch = RegionLockSwitchMode::AutoFastest;
+    strict_st.region_lock_exhausted = RegionLockExhaustedPolicy::StrictBlock;
+    strict_st.sticky_target_region = "JP";
+    strict_st.primary_locked_region = "US";
+    const std::string strict_out = synthesize_runtime_yaml(sub_primary, strict_st, "127.0.0.1:41203", "sec", extras);
+    {
+        const auto sp = strict_out.find("name: 固定地区");
+        EXPECT_TRUE(sp != std::string::npos);
+        const auto pl_pos = strict_out.find("name: __cclash_primary_lock__", sp);
+        EXPECT_TRUE(pl_pos != std::string::npos);
+        const std::string sblock = strict_out.substr(sp, pl_pos - sp);
+        EXPECT_TRUE(sblock.find("type: url-test") != std::string::npos);
+        EXPECT_TRUE(sblock.find("JP Tokyo 01") != std::string::npos);
+        EXPECT_TRUE(sblock.find("REJECT") != std::string::npos);
+        EXPECT_TRUE(sblock.find("US SanJose 01") == std::string::npos);
+        EXPECT_TRUE(sblock.find("[Sakura]") == std::string::npos);
+
+        const std::string plblock = strict_out.substr(pl_pos, strict_out.find("rules:", pl_pos) - pl_pos);
+        EXPECT_TRUE(plblock.find("hidden: true") != std::string::npos);
+        EXPECT_TRUE(plblock.find("type: url-test") != std::string::npos);
+        EXPECT_TRUE(plblock.find("US SanJose 01") != std::string::npos);
+        EXPECT_TRUE(plblock.find("REJECT") != std::string::npos);
+        EXPECT_TRUE(plblock.find("JP Tokyo 01") == std::string::npos);
+    }
 
     // 3. Exhausted/Expired primary subscription automatic demotion in favor of healthy Backup!
     const std::string demoted_out =
@@ -1506,6 +1539,12 @@ proxies:
         auto chk = ClashCoreManager::test_config(core->path, dir.path, cfg);
         if (!chk) std::cerr << "[mihomo -t v3 fusion]: " << chk.error() << "\n";
         EXPECT_TRUE(chk.has_value());
+
+        const auto cfg2 = dir.path / L"runtime_strict.yaml";
+        EXPECT_TRUE(write_atomic_string(cfg2, strict_out).has_value());
+        auto chk2 = ClashCoreManager::test_config(core->path, dir.path, cfg2);
+        if (!chk2) std::cerr << "[mihomo -t v3 strict region lock]: " << chk2.error() << "\n";
+        EXPECT_TRUE(chk2.has_value());
     }
     ++g_passed;
 }
@@ -1580,6 +1619,7 @@ void test_v4_terms_localizer_and_dpapi_secrets() {
     EXPECT_EQ(display_group_name("节点选择", false), "Proxy");
     EXPECT_EQ(display_group_name("自动最快", false), "Auto Best");
     EXPECT_EQ(display_group_name("固定地区", false), "Sticky Region");
+    EXPECT_EQ(display_group_name("跨订阅自动", false), "Multi-Sub Auto");
     EXPECT_EQ(display_group_name("跨订阅容灾", false), "Multi-Sub Failover");
     EXPECT_EQ(display_group_name("兜底策略", false), "Final");
     EXPECT_EQ(display_group_name("节点选择", true), "节点选择");
@@ -2285,6 +2325,82 @@ items:
         EXPECT_EQ(found[0].source_app, "Custom Folder");
         EXPECT_EQ(found[0].name, "my_airport");
         EXPECT_EQ(found[0].node_count, 2U);
+    }
+
+    // 7. v0.1.1: CFW `subInfo` expiry detection + Verge `current` priority + stale-client default deselection
+    {
+        TempDir d_verge("imp_v011_verge");
+        std::error_code ec;
+        std::filesystem::create_directories(d_verge.path / L"profiles", ec);
+        EXPECT_TRUE(write_atomic_string(d_verge.path / L"profiles" / L"loc0.yaml", valid_yaml_1).has_value());
+        EXPECT_TRUE(write_atomic_string(d_verge.path / L"profiles" / L"rem1.yaml", valid_yaml_2).has_value());
+        const std::string verge_idx = R"(
+current: rem1
+items:
+  - uid: loc0
+    type: local
+    name: Local Scratch
+    file: loc0.yaml
+    updated: 1790000000
+  - uid: rem1
+    type: remote
+    name: Active Remote Sub
+    file: rem1.yaml
+    url: https://active.example.com/sub
+    updated: 1790000100
+    extra:
+      upload: 100
+      download: 200
+      total: 10000
+      expire: 2100000000
+)";
+        EXPECT_TRUE(write_atomic_string(d_verge.path / L"profiles.yaml", verge_idx).has_value());
+        auto verge_found = scan_external_clash_directory(d_verge.path, {}, "Clash Verge Rev");
+        EXPECT_EQ(verge_found.size(), 2U);
+        EXPECT_EQ(verge_found[0].name, "Active Remote Sub"); // `current: rem1` sorted first!
+        EXPECT_TRUE(verge_found[0].is_active_in_source);
+        EXPECT_TRUE(!verge_found[0].is_unusable());
+        EXPECT_TRUE(!verge_found[1].is_active_in_source);
+
+        TempDir d_cfw("imp_v011_cfw");
+        EXPECT_TRUE(write_atomic_string(d_cfw.path / L"1650000000.yml", valid_yaml_2).has_value());
+        EXPECT_TRUE(write_atomic_string(d_cfw.path / L"1650000100.yml", valid_yaml_1).has_value());
+        const std::string cfw_idx = R"(
+index: 1650000000.yml
+files:
+  - time: 1650000000.yml
+    name: Old Expired CFW
+    url: https://old-expired.example.com/sub
+    subInfo:
+      upload: 50
+      download: 150
+      total: 5000
+      expire: 1660000000
+  - time: 1650000100.yml
+    name: Old Stale CFW
+    url: https://old-stale.example.com/sub
+)";
+        EXPECT_TRUE(write_atomic_string(d_cfw.path / L"list.yml", cfw_idx).has_value());
+        auto cfw_found = scan_external_clash_directory(d_cfw.path, {}, "Clash for Windows");
+        EXPECT_EQ(cfw_found.size(), 2U);
+        // Healthy Old Stale CFW sorted ahead of expired Old Expired CFW
+        EXPECT_EQ(cfw_found[0].name, "Old Stale CFW");
+        EXPECT_TRUE(!cfw_found[0].is_expired);
+        EXPECT_EQ(cfw_found[1].name, "Old Expired CFW");
+        EXPECT_TRUE(cfw_found[1].userinfo.has_value() && cfw_found[1].userinfo->expire_unix == 1660000000LL);
+        EXPECT_TRUE(cfw_found[1].is_expired);
+        EXPECT_TRUE(cfw_found[1].is_unusable());
+        EXPECT_TRUE(cfw_found[1].is_active_in_source);
+
+        // Combine Verge (fresh 1790000100) + CFW (stale 1650000100 >30d older, plus expired)
+        std::vector<DiscoveredExternalProfile> combined = verge_found;
+        combined.insert(combined.end(), cfw_found.begin(), cfw_found.end());
+        const auto defaults = compute_default_external_selection(combined);
+        EXPECT_EQ(defaults.size(), 4U);
+        EXPECT_TRUE(defaults[0]);  // Fresh healthy Verge Active Remote Sub -> selected
+        EXPECT_TRUE(defaults[1]);  // Fresh healthy Verge Local Scratch -> selected
+        EXPECT_TRUE(!defaults[2]); // Stale CFW (>30d older than freshest client) -> deselected
+        EXPECT_TRUE(!defaults[3]); // Expired CFW -> deselected
     }
     ++g_passed;
 }

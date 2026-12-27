@@ -36,7 +36,7 @@ std::string_view cicon_svg(CIcon ic) noexcept {
         case CIcon::Settings:
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/></svg>)svg";
         case CIcon::Sun:
-            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.8 V3.2 M8 12.8 V14.2 M1.8 8 H3.2 M12.8 8 H14.2 M3.6 3.6 L4.6 4.6 M11.4 11.4 L12.4 12.4 M12.4 3.6 L11.4 4.6 M4.6 11.4 L3.6 12.4"/></svg>)svg";
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3.4" fill="#FFFFFF" fill-opacity="0.14" stroke="none"/><circle cx="8" cy="8" r="3.4"/><path d="M8 1.55 V2.85 M8 13.15 V14.45 M1.55 8 H2.85 M13.15 8 H14.45 M3.44 3.44 L4.36 4.36 M11.64 11.64 L12.56 12.56 M12.56 3.44 L11.64 4.36 M4.36 11.64 L3.44 12.56"/></svg>)svg";
         case CIcon::Moon:
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8.4 2.2 A3.95 3.95 0 0 0 13.8 7.6 A5.6 5.6 0 1 1 8.4 2.2 Z" fill="#FFFFFF" fill-opacity="0.14" stroke="none"/><path d="M8.4 2.2 A3.95 3.95 0 0 0 13.8 7.6 A5.6 5.6 0 1 1 8.4 2.2 Z"/></svg>)svg";
         case CIcon::Bolt:
@@ -94,11 +94,11 @@ std::string_view cicon_svg(CIcon ic) noexcept {
         case CIcon::Direct:
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8 H13 M9.5 4.5 L13 8 L9.5 11.5"/></svg>)svg";
         case CIcon::WinMin:
-            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#FFFFFF" stroke-width="1.15" stroke-linecap="round"><path d="M1 6 H11"/></svg>)svg";
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.25" stroke-linecap="round"><path d="M3 8 H13"/></svg>)svg";
         case CIcon::WinMax:
-            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#FFFFFF" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"><rect x="1.5" y="1.5" width="9" height="9" rx="1.2"/></svg>)svg";
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="10" rx="1.6"/></svg>)svg";
         case CIcon::WinClose:
-            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round"><path d="M1.8 1.8 L10.2 10.2 M10.2 1.8 L1.8 10.2"/></svg>)svg";
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.25" stroke-linecap="round"><path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5"/></svg>)svg";
         case CIcon::ArrowRightLong:
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 14" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 7 H30 M24 2.5 L30 7 L24 11.5"/></svg>)svg";
         case CIcon::ArrowRightSm:
@@ -117,6 +117,94 @@ std::string_view cicon_svg(CIcon ic) noexcept {
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 11.8 H3.9 C2.6 11.8 1.7 10.8 1.7 9.5 C1.7 8.3 2.5 7.4 3.7 7.3 C4.1 5.1 5.9 3.6 8.1 3.6 C10.5 3.6 12.3 5.3 12.5 7.6 C13.5 7.8 14.3 8.7 14.3 9.8 C14.3 10.9 13.4 11.8 12.2 11.8 H11.4 M8 12.4 V7.4 M6.1 9.2 L8 7.3 L9.9 9.2"/></svg>)svg";
         case CIcon::RestoreHistory:
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 8 A4.6 4.6 0 1 0 4.8 4.7 L3.2 6.2 M3.2 3.5 V6.2 H5.9"/></svg>)svg";
+    }
+    return {};
+}
+
+std::string_view flag_svg(std::string_view code) noexcept {
+    if (code == "HK") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#DE2910"/><circle cx="9" cy="4.0" r="1.5" fill="#FFFFFF"/><circle cx="11.4" cy="5.7" r="1.5" fill="#FFFFFF"/><circle cx="10.5" cy="8.5" r="1.5" fill="#FFFFFF"/><circle cx="7.5" cy="8.5" r="1.5" fill="#FFFFFF"/><circle cx="6.6" cy="5.7" r="1.5" fill="#FFFFFF"/><circle cx="9" cy="6.5" r="0.9" fill="#DE2910"/></svg>)svg";
+    }
+    if (code == "JP") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#FFFFFF"/><circle cx="9" cy="6.5" r="3.4" fill="#BC002D"/></svg>)svg";
+    }
+    if (code == "US") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#FFFFFF"/><rect y="0" width="18" height="1.86" fill="#B22234"/><rect y="3.71" width="18" height="1.86" fill="#B22234"/><rect y="7.43" width="18" height="1.86" fill="#B22234"/><rect y="11.14" width="18" height="1.86" fill="#B22234"/><rect width="8" height="7.43" fill="#3C3B6E"/><circle cx="2.0" cy="2.0" r="0.6" fill="#FFFFFF"/><circle cx="4.0" cy="2.0" r="0.6" fill="#FFFFFF"/><circle cx="6.0" cy="2.0" r="0.6" fill="#FFFFFF"/><circle cx="3.0" cy="3.7" r="0.6" fill="#FFFFFF"/><circle cx="5.0" cy="3.7" r="0.6" fill="#FFFFFF"/><circle cx="2.0" cy="5.4" r="0.6" fill="#FFFFFF"/><circle cx="4.0" cy="5.4" r="0.6" fill="#FFFFFF"/><circle cx="6.0" cy="5.4" r="0.6" fill="#FFFFFF"/></svg>)svg";
+    }
+    if (code == "SG") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="6.5" fill="#EF3340"/><rect y="6.5" width="18" height="6.5" fill="#FFFFFF"/><circle cx="4.5" cy="3.3" r="2.1" fill="#FFFFFF"/><circle cx="5.3" cy="3.3" r="1.75" fill="#EF3340"/><circle cx="6.5" cy="2.3" r="0.45" fill="#FFFFFF"/><circle cx="7.6" cy="3.1" r="0.45" fill="#FFFFFF"/><circle cx="7.1" cy="4.3" r="0.45" fill="#FFFFFF"/><circle cx="5.9" cy="4.3" r="0.45" fill="#FFFFFF"/><circle cx="5.5" cy="3.1" r="0.45" fill="#FFFFFF"/></svg>)svg";
+    }
+    if (code == "TW") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#FE0000"/><rect width="9" height="6.5" fill="#000095"/><circle cx="4.5" cy="3.25" r="2.0" fill="#FFFFFF"/><circle cx="4.5" cy="3.25" r="1.2" fill="#000095"/><circle cx="4.5" cy="3.25" r="0.9" fill="#FFFFFF"/></svg>)svg";
+    }
+    if (code == "DE") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="4.34" fill="#18181B"/><rect y="4.34" width="18" height="4.33" fill="#DD0000"/><rect y="8.67" width="18" height="4.33" fill="#FFCE00"/></svg>)svg";
+    }
+    if (code == "KR") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#FFFFFF"/><circle cx="9" cy="6.5" r="3.1" fill="#CD2E3A"/><path d="M5.9 6.5 A3.1 3.1 0 0 0 12.1 6.5 A1.55 1.55 0 0 1 9 6.5 A1.55 1.55 0 0 0 5.9 6.5 Z" fill="#0047A0"/><path d="M2.2 3.8 L4.4 2.0 M2.9 4.6 L5.1 2.8 M12.9 2.0 L15.1 3.8 M13.6 9.2 L15.8 11.0 M2.2 9.2 L4.4 11.0" stroke="#18181B" stroke-width="0.9" stroke-linecap="round"/></svg>)svg";
+    }
+    if (code == "GB" || code == "UK") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#012169"/><path d="M0 0 L18 13 M18 0 L0 13" stroke="#FFFFFF" stroke-width="2.4"/><path d="M0 0 L18 13 M18 0 L0 13" stroke="#C8102E" stroke-width="1.1"/><path d="M9 0 V13 M0 6.5 H18" stroke="#FFFFFF" stroke-width="3.6"/><path d="M9 0 V13 M0 6.5 H18" stroke="#C8102E" stroke-width="2.1"/></svg>)svg";
+    }
+    if (code == "FR") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="6" height="13" fill="#002395"/><rect x="6" width="6" height="13" fill="#FFFFFF"/><rect x="12" width="6" height="13" fill="#ED2939"/></svg>)svg";
+    }
+    if (code == "NL") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="4.34" fill="#AE1C28"/><rect y="4.34" width="18" height="4.33" fill="#FFFFFF"/><rect y="8.67" width="18" height="4.33" fill="#21468B"/></svg>)svg";
+    }
+    if (code == "CA") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="4.5" height="13" fill="#D80621"/><rect x="4.5" width="9" height="13" fill="#FFFFFF"/><rect x="13.5" width="4.5" height="13" fill="#D80621"/><path d="M9 2.6 L10.0 5.0 L12.0 4.6 L11.0 6.8 L12.2 7.5 L10.2 8.2 L9.5 9.2 V10.5 H8.5 V9.2 L7.8 8.2 L5.8 7.5 L7.0 6.8 L6.0 4.6 L8.0 5.0 Z" fill="#D80621"/></svg>)svg";
+    }
+    if (code == "AU") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#00008B"/><path d="M0 0 L9 6.5 M9 0 L0 6.5" stroke="#FFFFFF" stroke-width="1.3"/><path d="M4.5 0 V6.5 M0 3.25 H9" stroke="#FFFFFF" stroke-width="2.0"/><path d="M4.5 0 V6.5 M0 3.25 H9" stroke="#FF0000" stroke-width="1.1"/><circle cx="4.5" cy="9.8" r="1.2" fill="#FFFFFF"/><circle cx="13.5" cy="3.5" r="0.7" fill="#FFFFFF"/><circle cx="15.2" cy="5.8" r="0.65" fill="#FFFFFF"/><circle cx="12.2" cy="6.6" r="0.65" fill="#FFFFFF"/><circle cx="13.8" cy="9.8" r="0.8" fill="#FFFFFF"/></svg>)svg";
+    }
+    if (code == "IN") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="4.34" fill="#FF9933"/><rect y="4.34" width="18" height="4.33" fill="#FFFFFF"/><rect y="8.67" width="18" height="4.33" fill="#138808"/><circle cx="9" cy="6.5" r="1.5" fill="none" stroke="#000080" stroke-width="0.75"/></svg>)svg";
+    }
+    if (code == "RU") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="4.34" fill="#FFFFFF"/><rect y="4.34" width="18" height="4.33" fill="#0039A6"/><rect y="8.67" width="18" height="4.33" fill="#D52B1E"/></svg>)svg";
+    }
+    if (code == "TR") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#E30A17"/><circle cx="7.2" cy="6.5" r="2.9" fill="#FFFFFF"/><circle cx="8.1" cy="6.5" r="2.3" fill="#E30A17"/><circle cx="11.3" cy="6.5" r="1.0" fill="#FFFFFF"/></svg>)svg";
+    }
+    if (code == "CH") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#D52B1E"/><rect x="7.6" y="2.6" width="2.8" height="7.8" fill="#FFFFFF"/><rect x="5.1" y="5.1" width="7.8" height="2.8" fill="#FFFFFF"/></svg>)svg";
+    }
+    if (code == "SE") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#006AA7"/><rect x="5.2" width="2.6" height="13" fill="#FECC02"/><rect y="5.2" width="18" height="2.6" fill="#FECC02"/></svg>)svg";
+    }
+    if (code == "IT") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="6" height="13" fill="#009246"/><rect x="6" width="6" height="13" fill="#FFFFFF"/><rect x="12" width="6" height="13" fill="#CE2B37"/></svg>)svg";
+    }
+    if (code == "ES") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="3.25" fill="#AA151B"/><rect y="3.25" width="18" height="6.5" fill="#F1BF00"/><rect y="9.75" width="18" height="3.25" fill="#AA151B"/><rect x="4.0" y="4.8" width="2.4" height="3.4" rx="0.5" fill="#AA151B"/></svg>)svg";
+    }
+    if (code == "BR") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#009C3B"/><polygon points="9,1.5 16.2,6.5 9,11.5 1.8,6.5" fill="#FFDF00"/><circle cx="9" cy="6.5" r="2.6" fill="#002776"/><path d="M6.6 6.1 Q9 5.3 11.4 7.0" fill="none" stroke="#FFFFFF" stroke-width="0.7"/></svg>)svg";
+    }
+    if (code == "MY") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#FFFFFF"/><rect y="0" width="18" height="1.86" fill="#CC0001"/><rect y="3.71" width="18" height="1.86" fill="#CC0001"/><rect y="7.43" width="18" height="1.86" fill="#CC0001"/><rect y="11.14" width="18" height="1.86" fill="#CC0001"/><rect width="8.6" height="7.43" fill="#010066"/><circle cx="3.8" cy="3.7" r="2.0" fill="#FFCC00"/><circle cx="4.5" cy="3.7" r="1.65" fill="#010066"/><circle cx="6.2" cy="3.7" r="0.95" fill="#FFCC00"/></svg>)svg";
+    }
+    if (code == "TH") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="2.2" fill="#A51931"/><rect y="2.2" width="18" height="2.1" fill="#F4F5F8"/><rect y="4.3" width="18" height="4.4" fill="#2D2A4A"/><rect y="8.7" width="18" height="2.1" fill="#F4F5F8"/><rect y="10.8" width="18" height="2.2" fill="#A51931"/></svg>)svg";
+    }
+    if (code == "VN") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#DA251D"/><polygon points="9,2.8 9.9,5.5 12.7,5.5 10.4,7.2 11.3,9.9 9,8.2 6.7,9.9 7.6,7.2 5.3,5.5 8.1,5.5" fill="#FFFF00"/></svg>)svg";
+    }
+    if (code == "PH") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="6.5" fill="#0038A8"/><rect y="6.5" width="18" height="6.5" fill="#CE1126"/><polygon points="0,0 7.6,6.5 0,13" fill="#FFFFFF"/><circle cx="2.7" cy="6.5" r="1.4" fill="#FCD116"/></svg>)svg";
+    }
+    if (code == "ID") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="6.5" fill="#CE1126"/><rect y="6.5" width="18" height="6.5" fill="#FFFFFF"/></svg>)svg";
+    }
+    if (code == "AR") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="4.34" fill="#74ACDF"/><rect y="4.34" width="18" height="4.33" fill="#FFFFFF"/><rect y="8.67" width="18" height="4.33" fill="#74ACDF"/><circle cx="9" cy="6.5" r="1.45" fill="#F6B40E"/></svg>)svg";
+    }
+    if (code == "CN") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#DE2910"/><polygon points="3.8,2.1 4.4,3.8 6.1,3.8 4.7,4.8 5.2,6.5 3.8,5.5 2.4,6.5 2.9,4.8 1.5,3.8 3.2,3.8" fill="#FFDE00"/><circle cx="7.0" cy="2.0" r="0.55" fill="#FFDE00"/><circle cx="8.0" cy="3.2" r="0.55" fill="#FFDE00"/><circle cx="8.0" cy="4.9" r="0.55" fill="#FFDE00"/><circle cx="7.0" cy="6.1" r="0.55" fill="#FFDE00"/></svg>)svg";
+    }
+    if (code == "MO") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#00785E"/><circle cx="9" cy="7.2" r="2.2" fill="#FFFFFF"/><circle cx="9" cy="3.6" r="0.7" fill="#FFDE00"/><circle cx="6.8" cy="4.3" r="0.5" fill="#FFDE00"/><circle cx="11.2" cy="4.3" r="0.5" fill="#FFDE00"/><rect x="5.4" y="9.8" width="7.2" height="0.9" rx="0.45" fill="#FFFFFF"/></svg>)svg";
     }
     return {};
 }

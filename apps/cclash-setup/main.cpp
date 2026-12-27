@@ -50,11 +50,11 @@ constexpr std::string_view kCheckSvg =
 constexpr std::string_view kMoonSvg =
     R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8.4 2.2 A3.95 3.95 0 0 0 13.8 7.6 A5.6 5.6 0 1 1 8.4 2.2 Z" fill="#FFFFFF" fill-opacity="0.14" stroke="none"/><path d="M8.4 2.2 A3.95 3.95 0 0 0 13.8 7.6 A5.6 5.6 0 1 1 8.4 2.2 Z"/></svg>)svg";
 constexpr std::string_view kSunSvg =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.8 V3.2 M8 12.8 V14.2 M1.8 8 H3.2 M12.8 8 H14.2 M3.6 3.6 L4.6 4.6 M11.4 11.4 L12.4 12.4 M12.4 3.6 L11.4 4.6 M4.6 11.4 L3.6 12.4"/></svg>)svg";
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3.4" fill="#FFFFFF" fill-opacity="0.14" stroke="none"/><circle cx="8" cy="8" r="3.4"/><path d="M8 1.55 V2.85 M8 13.15 V14.45 M1.55 8 H2.85 M13.15 8 H14.45 M3.44 3.44 L4.36 4.36 M11.64 11.64 L12.56 12.56 M12.56 3.44 L11.64 4.36 M4.36 11.64 L3.44 12.56"/></svg>)svg";
 constexpr std::string_view kWinMinSvg =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#FFFFFF" stroke-width="1.15" stroke-linecap="round"><path d="M1 6 H11"/></svg>)svg";
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.25" stroke-linecap="round"><path d="M3 8 H13"/></svg>)svg";
 constexpr std::string_view kWinCloseSvg =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#FFFFFF" stroke-width="1.2" stroke-linecap="round"><path d="M1.8 1.8 L10.2 10.2 M10.2 1.8 L1.8 10.2"/></svg>)svg";
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.25" stroke-linecap="round"><path d="M3.5 3.5 L12.5 12.5 M12.5 3.5 L3.5 12.5"/></svg>)svg";
 constexpr std::string_view kAlertSvg =
     R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8 V8.6 M8 10.9 V11.3"/></svg>)svg";
 
@@ -442,7 +442,7 @@ public:
                                       .cursor_pointer()
                                       .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                       .on_click([](const ClickEvent&, Window& w, App&) { w.minimize(); })
-                                      .child(svg_icon_doc(kWinMinSvg).w(px(11.0f)).h(px(11.0f)).text_color(p.sec)))
+                                      .child(svg_icon_doc(kWinMinSvg).w(px(16.0f)).h(px(16.0f)).text_color(p.sec)))
                            .child(div()
                                       .id("setup-win-close")
                                       .flex()
@@ -460,7 +460,7 @@ public:
                                           }
                                           w.close();
                                       })
-                                      .child(svg_icon_doc(kWinCloseSvg).w(px(11.0f)).h(px(11.0f)).text_color(p.sec))));
+                                      .child(svg_icon_doc(kWinCloseSvg).w(px(16.0f)).h(px(16.0f)).text_color(p.sec))));
 
         auto body = div()
                         .flex()

@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <ctime>
 #include <format>
+#include <memory>
+#include <mutex>
 #include <utility>
 
 #include "cclash/domain/rules.hpp"
@@ -27,6 +30,73 @@ int64_t current_unix_secs() noexcept {
     return std::chrono::duration_cast<std::chrono::seconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+std::uint64_t fnv1a_64_sv(std::string_view sv) noexcept {
+    std::uint64_t h = 14695981039346656037ull;
+    for (const unsigned char b : sv) {
+        h ^= b;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+std::shared_ptr<const std::vector<UiRuleRow>> cached_subscription_rules(
+    std::string_view profile_id,
+    std::string_view yaml_body,
+    bool loc_zh) {
+    static const auto kEmpty = std::make_shared<const std::vector<UiRuleRow>>();
+    if (yaml_body.empty()) return kEmpty;
+
+    static std::mutex g_mu;
+    static std::string g_id;
+    static std::size_t g_size = 0;
+    static std::uint64_t g_hash = 0;
+    static bool g_loc = false;
+    static std::shared_ptr<const std::vector<UiRuleRow>> g_rows;
+
+    const std::uint64_t h = fnv1a_64_sv(yaml_body);
+    {
+        std::lock_guard lk(g_mu);
+        if (g_rows && g_id == profile_id && g_size == yaml_body.size() && g_hash == h && g_loc == loc_zh) {
+            return g_rows;
+        }
+    }
+
+    const auto native_rules = extract_subscription_native_rules(yaml_body);
+    auto built = std::make_shared<std::vector<UiRuleRow>>();
+    built->reserve(native_rules.size());
+    for (std::size_t i = 0; i < native_rules.size(); ++i) {
+        const auto& nr = native_rules[i];
+        built->push_back(UiRuleRow{
+            static_cast<std::uint32_t>(i + 1),
+            nr.rule_type,
+            std::string(display_rule_type(nr.rule_type, loc_zh)),
+            nr.payload,
+            display_rule_payload(nr.rule_type, nr.payload, loc_zh),
+            nr.proxy,
+            display_policy_name(nr.proxy, loc_zh),
+        });
+    }
+    std::shared_ptr<const std::vector<UiRuleRow>> result = std::move(built);
+    {
+        std::lock_guard lk(g_mu);
+        g_id.assign(profile_id);
+        g_size = yaml_body.size();
+        g_hash = h;
+        g_loc = loc_zh;
+        g_rows = result;
+    }
+    return result;
+}
+
+std::string normalize_region_upper(std::string_view raw) {
+    std::string s = trim_copy(raw);
+    for (char& ch : s) {
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    if (s == "UK") return "GB";
+    return s;
 }
 
 const CoreRunningInfo* running_info_of(const KernelLifecycle& st) noexcept {
@@ -535,22 +605,16 @@ void project_static_state(WorkbenchVm& vm, const StaticProjectionInput& in) {
         });
     }
 
-    vm.subscription_rules.clear();
-    if (!in.active_profile_yaml.empty()) {
-        const auto native_rules = extract_subscription_native_rules(in.active_profile_yaml);
-        vm.subscription_rules.reserve(native_rules.size());
-        for (std::size_t i = 0; i < native_rules.size(); ++i) {
-            const auto& nr = native_rules[i];
-            vm.subscription_rules.push_back(UiRuleRow{
-                static_cast<std::uint32_t>(i + 1),
-                nr.rule_type,
-                std::string(display_rule_type(nr.rule_type, loc_zh)),
-                nr.payload,
-                display_rule_payload(nr.rule_type, nr.payload, loc_zh),
-                nr.proxy,
-                display_policy_name(nr.proxy, loc_zh),
-            });
+    vm.subscription_rules = cached_subscription_rules(vm.active_profile_id, in.active_profile_yaml, loc_zh);
+
+    if (s.region_lock_scope == RegionLockScope::CrossSub && s.multi_sub_fusion_enabled) {
+        std::uint32_t cnt = 0;
+        for (const auto& p : in.profiles) {
+            if (p.fusion_role != SubFusionRole::Excluded) ++cnt;
         }
+        vm.region_lock_sub_count = std::max<std::uint32_t>(1u, cnt);
+    } else {
+        vm.region_lock_sub_count = 1u;
     }
 
     project_rule_packs_and_tun_scope(vm, s, in.active_profile_yaml);
@@ -603,9 +667,14 @@ void project_static_state(WorkbenchVm& vm, const StaticProjectionInput& in) {
     vm.settings.subscription_update_interval_hours = s.subscription_update_interval_hours;
     vm.settings.auto_failover_backup = s.auto_failover_backup;
 
-    // 8. Routing Guards
+    // 8. Routing Guards & Multi-Level Region Lock
     vm.settings.preflight_canary_enabled = s.preflight_canary_enabled;
     vm.settings.sticky_guard_mode = s.sticky_guard_mode;
+    vm.settings.region_lock_scope = s.region_lock_scope;
+    vm.settings.region_lock_switch = s.region_lock_switch;
+    vm.settings.region_lock_exhausted = s.region_lock_exhausted;
+    vm.settings.sticky_target_region = s.sticky_target_region;
+    vm.settings.primary_locked_region = s.primary_locked_region;
     vm.settings.disconnect_on_switch = s.auto_close_old_connections;
     vm.settings.hide_timeout_nodes = s.hide_unavailable_nodes;
 
@@ -659,32 +728,48 @@ void project_groups(
     const ClashSettings& settings,
     std::string_view active_profile_yaml) {
     const bool zh = is_zh();
+
+    ankerl::unordered_dense::set<std::string> backup_nodes;
+    std::string primary_lock_now;
+    for (const auto& g : snap.groups) {
+        if (g.name == "__cclash_backup_pool") {
+            for (const auto& m : g.all) backup_nodes.insert(m);
+        } else if (g.name == "__cclash_primary_lock__") {
+            primary_lock_now = g.now;
+        }
+    }
+
     vm.groups.clear();
     for (const auto& g : snap.groups) {
-        if (g.hidden) continue;
+        if (g.hidden || g.name.starts_with("__cclash_")) continue;
         UiGroupItem ug;
         ug.name = g.name;
         ug.display_name = display_group_name(g.name, zh);
         ug.type = g.group_type.as_display_str();
+        ug.is_managed = (g.name == "固定地区" || g.name == "跨订阅自动" || g.name == "跨订阅容灾");
         ug.is_auto = (g.group_type.kind == ProxyGroupTypeKind::UrlTest ||
                       g.group_type.kind == ProxyGroupTypeKind::Fallback ||
                       g.group_type.kind == ProxyGroupTypeKind::LoadBalance);
 
-        const auto now_san = sanitize_display_name(g.now);
-        ug.now_node = now_san.display_name.empty() ? g.now : now_san.display_name;
-        ug.now_region_code = now_san.region_badge.empty() ? classify_region(g.now) : now_san.region_badge;
-        if (auto it = snap.nodes.find(g.now); it != snap.nodes.end() && it->second.delay_ms) {
+        const std::string resolved_now =
+            (g.now == "__cclash_primary_lock__" && !primary_lock_now.empty()) ? primary_lock_now : g.now;
+        const auto now_san = sanitize_display_name(resolved_now);
+        ug.now_node = now_san.display_name.empty() ? resolved_now : now_san.display_name;
+        ug.now_region_code = now_san.region_badge.empty() ? classify_region(resolved_now) : now_san.region_badge;
+        if (auto it = snap.nodes.find(resolved_now); it != snap.nodes.end() && it->second.delay_ms) {
             ug.now_delay_ms = static_cast<std::int32_t>(*it->second.delay_ms);
         }
 
         ug.nodes.reserve(g.all.size());
         for (const auto& member : g.all) {
+            if (member == "__cclash_primary_lock__" || member.starts_with("__cclash_")) continue;
             UiNodeCard card;
             card.name = member;
             const auto sn = sanitize_display_name(member);
             card.display_name = sn.display_name.empty() ? member : sn.display_name;
             card.region_code = sn.region_badge.empty() ? classify_region(member) : sn.region_badge;
-            card.selected = (member == g.now);
+            card.selected = (member == resolved_now);
+            card.is_backup_sub = backup_nodes.contains(member);
             if (auto it = snap.nodes.find(member); it != snap.nodes.end()) {
                 card.udp = it->second.udp;
                 card.protocol = it->second.node_type + (it->second.udp ? " · UDP" : "");
@@ -699,6 +784,32 @@ void project_groups(
             ug.nodes.push_back(std::move(card));
         }
         vm.groups.push_back(std::move(ug));
+    }
+
+    {
+        ankerl::unordered_dense::set<std::string> seen_real_nodes;
+        std::vector<std::string> reg_order;
+        ankerl::unordered_dense::map<std::string, std::size_t> reg_counts;
+        for (const auto& g : vm.groups) {
+            if (g.is_managed) continue;
+            for (const auto& n : g.nodes) {
+                if (n.region_code.empty()) continue;
+                if (settings.region_lock_scope == RegionLockScope::CurrentSub && n.is_backup_sub) continue;
+                if (!seen_real_nodes.insert(n.name).second) continue;
+                const std::string rc = normalize_region_upper(n.region_code);
+                if (rc.empty() || rc == "CN" || rc == "RU") continue;
+                auto [it, inserted] = reg_counts.try_emplace(rc, 0u);
+                if (inserted) reg_order.push_back(rc);
+                ++it->second;
+            }
+        }
+        vm.sticky_regions.clear();
+        vm.sticky_regions.reserve(reg_order.size());
+        for (const auto& rc : reg_order) {
+            vm.sticky_regions.emplace_back(rc, reg_counts[rc]);
+        }
+        std::stable_sort(vm.sticky_regions.begin(), vm.sticky_regions.end(),
+                         [](const auto& a, const auto& b) { return a.second > b.second; });
     }
 
     const bool sel_ok = std::any_of(vm.groups.begin(), vm.groups.end(), [&](const UiGroupItem& g) {

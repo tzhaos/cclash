@@ -837,7 +837,7 @@ cgui::AnyElement render_rules_view(
                 .py(px(16.0f))
                 .opacity(vm.custom_rules_enabled ? 1.0f : 0.55f)
                 .overflow_y_scroll()
-                .track_scroll(handles.rules_scroll)
+                .track_scroll(handles.rules_custom_scroll)
                 .child(std::move(card)));
     } else if (vm.rules_tab == domain::RulesTab::Builtin) {
         // Stage 2: Built-in Rules (CCL-08 & CCL-11 — 128px 11-Category Rail + 4-Mode Grid/List)
@@ -960,7 +960,7 @@ cgui::AnyElement render_rules_view(
                                 .py(px(14.0f))
                                 .opacity(vm.builtin_rules_enabled ? 1.0f : 0.55f)
                                 .overflow_y_scroll()
-                                .track_scroll(handles.rules_scroll);
+                                .track_scroll(handles.rules_builtin_scroll);
 
         if (!is_list) {
             // Cards View (Compact = CCL-08, Detailed = Expanded White-Box Cards)
@@ -1228,32 +1228,44 @@ cgui::AnyElement render_rules_view(
                 .child(std::move(cat_rail))
                 .child(std::move(right_canvas)));
     } else {
-        // Stage 3: Subscription Rules (CCL-13)
-        std::vector<UiRuleRow> filtered;
-        filtered.reserve(vm.subscription_rules.size());
-        for (const auto& r : vm.subscription_rules) {
-            const std::string disp_type = !r.display_rule_type.empty()
-                                              ? r.display_rule_type
-                                              : std::string(domain::display_rule_type(r.rule_type, loc));
-            const std::string disp_payload = !r.display_payload.empty()
-                                                 ? r.display_payload
-                                                 : domain::display_rule_payload(r.rule_type, r.payload, loc);
-            const std::string disp_pol = !r.display_policy.empty()
-                                             ? r.display_policy
-                                             : domain::display_policy_name(r.policy, loc);
-            if (!q.empty()) {
-                const bool match =
-                    domain::matches_bilingual_term(r.rule_type, disp_type, q) ||
-                    domain::matches_bilingual_term(r.payload, disp_payload, q) ||
-                    domain::matches_bilingual_term(r.policy, disp_pol, q);
-                if (!match) continue;
+        // Stage 3: Subscription Rules (CCL-13 — O(1) shared_ptr render, zero per-frame O(N) copy)
+        static const auto kEmptyRules = std::make_shared<const std::vector<UiRuleRow>>();
+        const auto src_rules = vm.subscription_rules ? vm.subscription_rules : kEmptyRules;
+
+        std::shared_ptr<const std::vector<std::size_t>> filtered_indices;
+        if (!q.empty()) {
+            if (handles.sub_rules_cache_src != src_rules.get() ||
+                handles.sub_rules_cache_query != q ||
+                handles.sub_rules_cache_loc != loc ||
+                !handles.sub_rules_cache_indices) {
+                auto idx_vec = std::make_shared<std::vector<std::size_t>>();
+                idx_vec->reserve(std::min<std::size_t>(src_rules->size(), 256u));
+                for (std::size_t i = 0; i < src_rules->size(); ++i) {
+                    const auto& r = (*src_rules)[i];
+                    const std::string_view dt = !r.display_rule_type.empty()
+                                                    ? std::string_view{r.display_rule_type}
+                                                    : domain::display_rule_type(r.rule_type, loc);
+                    const std::string dp = !r.display_payload.empty()
+                                               ? r.display_payload
+                                               : domain::display_rule_payload(r.rule_type, r.payload, loc);
+                    const std::string dpol = !r.display_policy.empty()
+                                                 ? r.display_policy
+                                                 : domain::display_policy_name(r.policy, loc);
+                    if (domain::matches_bilingual_term(r.rule_type, dt, q) ||
+                        domain::matches_bilingual_term(r.payload, dp, q) ||
+                        domain::matches_bilingual_term(r.policy, dpol, q)) {
+                        idx_vec->push_back(i);
+                    }
+                }
+                handles.sub_rules_cache_src = src_rules.get();
+                handles.sub_rules_cache_query = q;
+                handles.sub_rules_cache_loc = loc;
+                handles.sub_rules_cache_indices = std::move(idx_vec);
             }
-            UiRuleRow copy = r;
-            copy.display_rule_type = disp_type;
-            copy.display_payload = disp_payload;
-            copy.display_policy = disp_pol;
-            filtered.push_back(std::move(copy));
+            filtered_indices = handles.sub_rules_cache_indices;
         }
+
+        const std::size_t row_count = filtered_indices ? filtered_indices->size() : src_rules->size();
 
         auto hdr = div()
                        .flex()
@@ -1277,13 +1289,24 @@ cgui::AnyElement render_rules_view(
 
         auto vlist =
             uniform_list(
-                filtered.size(),
+                row_count,
                 px(42.0f),
-                [filtered, p](std::size_t first, std::size_t end) {
+                [src_rules, filtered_indices, p, loc](std::size_t first, std::size_t end) {
                     std::vector<AnyElement> out;
                     out.reserve(end - first);
                     for (std::size_t i = first; i < end; ++i) {
-                        const auto& r = filtered[i];
+                        const std::size_t row_idx = filtered_indices ? (*filtered_indices)[i] : i;
+                        if (row_idx >= src_rules->size()) continue;
+                        const auto& r = (*src_rules)[row_idx];
+                        const std::string disp_type = !r.display_rule_type.empty()
+                                                          ? r.display_rule_type
+                                                          : std::string(domain::display_rule_type(r.rule_type, loc));
+                        const std::string disp_payload = !r.display_payload.empty()
+                                                             ? r.display_payload
+                                                             : domain::display_rule_payload(r.rule_type, r.payload, loc);
+                        const std::string disp_pol = !r.display_policy.empty()
+                                                         ? r.display_policy
+                                                         : domain::display_policy_name(r.policy, loc);
                         Hsla bg = p.accent_soft, fg = p.accent, bd = p.accent_b;
                         if (domain::iequals(r.policy, "DIRECT")) {
                             bg = p.ok_bg; fg = p.ok; bd = p.ok_b;
@@ -1307,21 +1330,21 @@ cgui::AnyElement render_rules_view(
                                         .size(px(11.0f))
                                         .color(p.muted)))
                                 .child(div().w(px(148.0f)).flex_shrink_0().child(
-                                    text(r.display_rule_type)
+                                    text(disp_type)
                                         .size(px(12.0f))
                                         .weight(FontWeight::SemiBold)
                                         .color(p.sec)))
                                 .child(div().flex_1().min_w(px(160.0f)).pr(px(10.0f)).child(
-                                    text(r.display_payload)
+                                    text(disp_payload)
                                         .size(px(12.0f))
                                         .color(is_match ? p.muted : p.text)
                                         .ellipsis()))
                                 .child(div().w(px(150.0f)).flex().flex_row().items_center().flex_shrink_0().child(
-                                    status_pill(r.display_policy, bg, fg, bd, p, false, 22.0f, 9.0f, 6.0f, 11.0f)))));
+                                    status_pill(disp_pol, bg, fg, bd, p, false, 22.0f, 9.0f, 6.0f, 11.0f)))));
                     }
                     return out;
                 })
-                .track_scroll(handles.rules_scroll)
+                .track_scroll(handles.rules_sub_scroll)
                 .scrollbar_color(p.muted.with_alpha(0.35f))
                 .flex_1()
                 .w_full()

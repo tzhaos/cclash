@@ -22,9 +22,22 @@ struct DiscoveredExternalProfile {
     std::optional<domain::SubscriptionUserInfo> userinfo;
     uint32_t update_interval_hours = 24;
     bool already_exists = false;
+    int64_t updated_at_unix = 0;
+    bool is_active_in_source = false;
+    bool is_expired = false;
+    bool is_exhausted = false;
+
+    [[nodiscard]] constexpr bool is_unusable() const noexcept {
+        return is_expired || is_exhausted;
+    }
 
     [[nodiscard]] bool operator==(const DiscoveredExternalProfile&) const = default;
 };
+
+// Computes default pre-selection checkboxes for discovered external profiles:
+// deselects already-existing, expired/exhausted, and stale-client (>30 days older than freshest healthy client) entries.
+[[nodiscard]] std::vector<bool> compute_default_external_selection(
+    std::span<const DiscoveredExternalProfile> discovered);
 
 // Pure on-demand explicit-consent scanner (NEVER called automatically in background).
 // Reads standard data directories of Clash Verge Rev, Clash Nyanpasu, Mihomo Party, FlClash,

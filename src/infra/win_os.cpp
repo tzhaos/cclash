@@ -36,7 +36,7 @@ const caffe::AppIdentity& cclash_app_identity() {
         "cclash",
         "cclash",
         "ArtCraft",
-        "0.1.0",
+        "0.1.1",
         "cclash.exe",
         "cclash-setup.exe",
         "cclash — Native C++23 Mihomo Proxy Client",

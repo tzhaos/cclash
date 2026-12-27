@@ -133,22 +133,22 @@ cclash::ui::WorkbenchVm make_base_fixture() {
     vm.has_healthy_backup = true;
 
     std::vector<UiNodeCard> nodes = {
-        {"hk-01", "香港 IEPL 01", "HK", "Trojan · UDP", 22, false, true},
-        {"hk-02", "香港 IEPL 02", "HK", "VLESS · UDP", 24, false, true},
-        {"hk-03", "香港 BGP 03", "HK", "Hysteria2 · UDP", 29, false, true},
-        {"jp-01", "日本东京 01", "JP", "VLESS · UDP", 38, true, true},
-        {"jp-02", "日本东京 02", "JP", "Trojan · UDP", 41, false, true},
-        {"jp-03", "日本大阪 02", "JP", "Hysteria2 · UDP", 45, false, true},
-        {"sg-01", "新加坡 BGP 01", "SG", "VLESS · UDP", 52, false, true},
-        {"us-01", "美国圣何塞 01", "US", "VLESS · UDP", 142, false, true},
-        {"de-01", "德国法兰克福 01", "DE", "VLESS · UDP", 184, false, true},
-        {"jp-to", "日本东京 04", "JP", "Trojan · UDP", -1, false, true},
+        {"hk-01", "香港 IEPL 01", "HK", "Trojan · UDP", 22, false, true, false},
+        {"hk-02", "香港 IEPL 02", "HK", "VLESS · UDP", 24, false, true, false},
+        {"hk-03", "香港 BGP 03", "HK", "Hysteria2 · UDP", 29, false, true, false},
+        {"jp-01", "日本东京 01", "JP", "VLESS · UDP", 38, true, true, false},
+        {"jp-02", "日本东京 02", "JP", "Trojan · UDP", 41, false, true, false},
+        {"jp-03", "日本大阪 02", "JP", "Hysteria2 · UDP", 45, false, true, false},
+        {"sg-01", "新加坡 BGP 01", "SG", "VLESS · UDP", 52, false, true, false},
+        {"us-01", "美国圣何塞 01", "US", "VLESS · UDP", 142, false, true, false},
+        {"de-01", "德国法兰克福 01", "DE", "VLESS · UDP", 184, false, true, false},
+        {"jp-to", "日本东京 04", "JP", "Trojan · UDP", -1, false, true, false},
     };
 
     vm.selected_group = "节点选择";
     vm.sort_mode = SortMode::Default;
     auto make_group = [&](std::string name, std::string type, std::string now_node,
-                          std::string region, std::int32_t delay, bool is_auto) {
+                          std::string region, std::int32_t delay, bool is_auto, bool is_managed = false) {
         return UiGroupItem{
             name,
             display_group_name(name, true),
@@ -157,17 +157,20 @@ cclash::ui::WorkbenchVm make_base_fixture() {
             std::move(region),
             delay,
             is_auto,
+            is_managed,
             nodes,
         };
     };
     vm.groups = {
-        make_group("节点选择", "Selector", "日本东京 01", "JP", 38, false),
-        make_group("自动最快", "URLTest", "香港 IEPL 02", "HK", 24, true),
-        make_group("固定地区", "Fallback", "美国圣何塞 01", "US", 142, true),
-        make_group("流媒体", "Selector", "新加坡 BGP 01", "SG", 52, false),
-        make_group("GitHub", "Selector", "日本大阪 02", "JP", 45, false),
-        make_group("电报消息", "Selector", "新加坡 BGP 01", "SG", 52, false),
+        make_group("节点选择", "Selector", "日本东京 01", "JP", 38, false, false),
+        make_group("自动最快", "URLTest", "香港 IEPL 02", "HK", 24, true, false),
+        make_group("固定地区", "Fallback", "美国圣何塞 01", "US", 142, true, true),
+        make_group("流媒体", "Selector", "新加坡 BGP 01", "SG", 52, false, false),
+        make_group("GitHub", "Selector", "日本大阪 02", "JP", 45, false, false),
+        make_group("电报消息", "Selector", "新加坡 BGP 01", "SG", 52, false, false),
     };
+    vm.sticky_regions = {{"US", 6}, {"JP", 8}, {"SG", 5}, {"HK", 10}, {"DE", 4}};
+    vm.region_lock_sub_count = 2;
 
     ProfileHealthStatus healthy_st{ProfileHealthKind::Healthy, "", "", 0};
     ProfileHealthStatus warn_st{ProfileHealthKind::Warning, "余量偏低", "Low quota", 0};
@@ -257,13 +260,13 @@ cclash::ui::WorkbenchVm make_base_fixture() {
             display_policy_name(pol, true),
         };
     };
-    vm.subscription_rules = {
+    vm.subscription_rules = std::make_shared<const std::vector<UiRuleRow>>(std::vector<UiRuleRow>{
         make_sub_rule(1, "DOMAIN-SUFFIX", "anthropic.com", "固定地区"),
         make_sub_rule(2, "DOMAIN-SUFFIX", "github.com", "GitHub"),
         make_sub_rule(3, "GEOSITE", "cn", "DIRECT"),
         make_sub_rule(4, "GEOIP", "cn", "DIRECT"),
         make_sub_rule(5, "MATCH", "", "节点选择"),
-    };
+    });
 
     // Dedicated Smart DNS Page fixture (aligned with default_*_dns_upstreams & default_fake_ip_filters)
     vm.dns_page.takeover_enabled = true;
@@ -432,7 +435,9 @@ void test_headless_scenes(const std::filesystem::path& out_dir) {
     cgui::kit::init(app);
     EXPECT_EQ(cgui::kit::theme_registry(app).names().size(), 12u);
 
-    std::filesystem::create_directories(out_dir);
+    std::error_code dir_ec;
+    std::filesystem::create_directories(out_dir, dir_ec);
+    EXPECT_TRUE(!dir_ec);
     WorkbenchCallbacks cbs{};
 
     auto render_scene = [&](const char* filename,
@@ -729,6 +734,194 @@ void test_headless_scenes(const std::filesystem::path& out_dir) {
         render_scene("23_logs_dark.png", ThemePreset::FluentDark, vm);
     }
 
+    // 24: Settings Top at 1.0x DPI (1040x680) — verifies Microsoft YaHei UI CJK fallback & 186px segmented control
+    {
+        constexpr std::uint32_t kLogicalW = 1040u;
+        constexpr std::uint32_t kLogicalH = 680u;
+        WindowOptions scene_opts;
+        scene_opts.title = "cclash";
+        scene_opts.size = size(px(static_cast<float>(kLogicalW)), px(static_cast<float>(kLogicalH)));
+        scene_opts.ui_scale = 1.0f;
+        scene_opts.renderer = RendererBackend::Cpu;
+        auto scene_win = cgui::ui::create_headless_window(app, scene_opts);
+        EXPECT_TRUE(scene_win != nullptr);
+        if (scene_win) {
+            WorkbenchVm local_vm = make_base_fixture();
+            local_vm.active_tab = UiTab::Settings;
+            WorkbenchUiHandles local_handles{};
+            scene_win->set_root_render([&](Window& w) -> AnyElement {
+                return render_workbench(local_vm, cbs, local_handles, w, app);
+            });
+            cgui::kit::set_theme(app, ThemePreset::FluentLight);
+            scene_win->draw_frame();
+            const auto path = out_dir / "24_settings_1x_light.png";
+            EXPECT_TRUE(cgui::ui::save_frame_png(*scene_win, path));
+            EXPECT_TRUE(verify_png_dimensions(path, kLogicalW, kLogicalH));
+        }
+    }
+
+    // 01_overview_light.png & 03_nodes_light.png (direct v0.1.1 vector-flag & titlebar parity snapshots)
+    {
+        auto vm = make_base_fixture();
+        vm.active_tab = UiTab::Overview;
+        render_scene("01_overview_light.png", ThemePreset::FluentLight, vm);
+    }
+    {
+        auto vm = make_base_fixture();
+        vm.active_tab = UiTab::Nodes;
+        vm.sidebar_mode = SidebarMode::Expanded;
+        render_scene("03_nodes_light.png", ThemePreset::FluentLight, vm);
+    }
+
+    // 25: Nodes Fixed Region Lock Dark (CCL-26 — 托管 badge, vector flag selector, Cross-Sub guard & Backup Sub badge)
+    {
+        auto vm = make_base_fixture();
+        vm.active_tab = UiTab::Nodes;
+        vm.selected_group = "固定地区";
+        vm.settings.region_lock_scope = RegionLockScope::CrossSub;
+        vm.settings.region_lock_switch = RegionLockSwitchMode::FailoverOnly;
+        vm.settings.region_lock_exhausted = RegionLockExhaustedPolicy::StrictBlock;
+        vm.settings.sticky_target_region = "US";
+        vm.settings.primary_locked_region = "JP";
+        vm.region_lock_sub_count = 2;
+        for (auto& g : vm.groups) {
+            if (g.name == "固定地区") {
+                g.nodes = {
+                    {"us-01", "美国圣何塞 01", "US", "VLESS · UDP", 132, true, true, false},
+                    {"us-02", "美国洛杉矶 02", "US", "Trojan · UDP", 148, false, true, false},
+                    {"us-03", "美国西雅图 03", "US", "Hysteria2 · UDP", 156, false, true, false},
+                    {"[Sakura] US-01", "美国硅谷 01", "US", "VLESS · UDP", 164, false, true, true},
+                    {"[Sakura] US-02", "美国达拉斯 02", "US", "Trojan · UDP", 178, false, true, true},
+                    {"[Sakura] US-03", "美国纽约 03", "US", "VLESS · UDP", 196, false, true, true},
+                };
+            }
+        }
+        render_scene("25_nodes_region_lock_dark.png", ThemePreset::FluentDark, vm);
+    }
+
+    // 26: Settings Routing 6-Row Multi-Level Fixed Region Lock Light (CCL-27)
+    {
+        auto vm = make_base_fixture();
+        vm.active_tab = UiTab::Settings;
+        vm.settings.region_lock_scope = RegionLockScope::CrossSub;
+        vm.settings.region_lock_switch = RegionLockSwitchMode::FailoverOnly;
+        vm.settings.region_lock_exhausted = RegionLockExhaustedPolicy::StrictBlock;
+        render_scene("26_settings_routing_light.png", ThemePreset::FluentLight, vm,
+                     [](Window& w) {
+                         for (int i = 0; i < 6; ++i) {
+                             w.dispatch_scroll_wheel(ScrollWheelEvent{
+                                 Point<Pixels>{px(560.0f), px(340.0f)},
+                                 Point<Pixels>{px(0.0f), px(-220.0f)},
+                             });
+                         }
+                         w.refresh();
+                         w.draw_frame();
+                     });
+    }
+
+    // 27: Titlebar Icons at 1.25x DPI (1300x850) — verifies identical optical weight across Moon/Min/Max/Close
+    {
+        constexpr std::uint32_t kLogicalW = 1040u;
+        constexpr std::uint32_t kLogicalH = 680u;
+        WindowOptions scene_opts;
+        scene_opts.title = "cclash";
+        scene_opts.size = size(px(static_cast<float>(kLogicalW)), px(static_cast<float>(kLogicalH)));
+        scene_opts.ui_scale = 1.25f;
+        scene_opts.renderer = RendererBackend::Cpu;
+        auto scene_win = cgui::ui::create_headless_window(app, scene_opts);
+        EXPECT_TRUE(scene_win != nullptr);
+        if (scene_win) {
+            WorkbenchVm local_vm = make_base_fixture();
+            local_vm.active_tab = UiTab::Overview;
+            WorkbenchUiHandles local_handles{};
+            scene_win->set_root_render([&](Window& w) -> AnyElement {
+                return render_workbench(local_vm, cbs, local_handles, w, app);
+            });
+            cgui::kit::set_theme(app, ThemePreset::FluentLight);
+            scene_win->draw_frame();
+            const auto path = out_dir / "27_titlebar_icons_125x_light.png";
+            EXPECT_TRUE(cgui::ui::save_frame_png(*scene_win, path));
+            EXPECT_TRUE(verify_png_dimensions(path, 1300u, 850u));
+        }
+    }
+
+    // 28: Dark Overview (verifies Duotone Sun + unified 16px WinMin/WinMax/WinClose + vector flags on Dark)
+    {
+        auto vm = make_base_fixture();
+        vm.active_tab = UiTab::Overview;
+        render_scene("28_titlebar_icons_dark.png", ThemePreset::FluentDark, vm);
+    }
+
+    // Stress Test: 12,000-row Subscription Rules + Interactive Vertical Scrollbar Click & Drag (verifies zero freeze & zero 0xC0000005 crash!)
+    {
+        WindowOptions opts;
+        opts.title = "cclash";
+        opts.size = size(px(1040.0f), px(680.0f));
+        opts.ui_scale = 1.0f;
+        opts.renderer = RendererBackend::Cpu;
+        auto win = cgui::ui::create_headless_window(app, opts);
+        EXPECT_TRUE(win != nullptr);
+        if (win) {
+            WorkbenchVm stress_vm = make_base_fixture();
+            stress_vm.active_tab = UiTab::Rules;
+            stress_vm.rules_tab = RulesTab::Subscription;
+            auto big_rules = std::make_shared<std::vector<UiRuleRow>>();
+            big_rules->reserve(12000u);
+            for (std::uint32_t i = 0; i < 12000u; ++i) {
+                big_rules->push_back(UiRuleRow{
+                    i + 1u,
+                    "DOMAIN-SUFFIX",
+                    "域名后缀",
+                    "rule-" + std::to_string(i) + ".example.com",
+                    "rule-" + std::to_string(i) + ".example.com",
+                    (i % 3u == 0u) ? "DIRECT" : "节点选择",
+                    (i % 3u == 0u) ? "直连" : "节点选择",
+                });
+            }
+            stress_vm.subscription_rules = std::move(big_rules);
+
+            WorkbenchUiHandles stress_handles{};
+            win->set_root_render([&](Window& w) -> AnyElement {
+                return render_workbench(stress_vm, cbs, stress_handles, w, app);
+            });
+            cgui::kit::set_theme(app, ThemePreset::FluentLight);
+            const auto t0 = std::chrono::steady_clock::now();
+            win->draw_frame();
+            for (int step = 0; step < 5; ++step) {
+                win->dispatch_scroll_wheel(ScrollWheelEvent{
+                    Point<Pixels>{px(600.0f), px(340.0f)},
+                    Point<Pixels>{px(0.0f), px(-400.0f)},
+                });
+                win->refresh();
+                win->draw_frame();
+            }
+            // Interactive vertical scrollbar click + drag along the right track edge (x = 1011, y = 220 -> 480)
+            MouseDownEvent md{};
+            md.button = MouseButton::Left;
+            md.position = Point<Pixels>{px(1011.0f), px(220.0f)};
+            md.click_count = 1;
+            win->dispatch_mouse_down(md);
+            win->refresh();
+            win->draw_frame();
+            for (int step = 0; step < 6; ++step) {
+                const float drag_y = 220.0f + static_cast<float>(step + 1) * 42.0f;
+                win->dispatch_mouse_move(MouseMoveEvent{Point<Pixels>{px(1011.0f), px(drag_y)}});
+                win->refresh();
+                win->draw_frame();
+            }
+            MouseUpEvent mu{};
+            mu.button = MouseButton::Left;
+            mu.position = Point<Pixels>{px(1011.0f), px(472.0f)};
+            win->dispatch_mouse_up(mu);
+            win->refresh();
+            win->draw_frame();
+            const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::steady_clock::now() - t0)
+                                        .count();
+            EXPECT_TRUE(elapsed_ms < 5000);
+        }
+    }
+
     // Strict 2-mode Sidebar Transition Test: Expanded (172px) -> Rail (56px), NEVER < 55.5f
     {
         WindowOptions opts;
@@ -811,7 +1004,7 @@ int run_ui_headless_tests(const std::filesystem::path& renders_dir) {
     test_headless_scenes(renders_dir);
 
     if (g_failures == 0) {
-        std::printf("[PASS] cclash ui_headless_tests: 23/23 @2x PNGs (2080x1360) + strict 2-mode sidebar spring + 12x4 theme matrix + zero-CJK bilingual i18n passed\n");
+        std::printf("[PASS] cclash ui_headless_tests: 29 PNGs (@2x + @1.25x + @1x) + 12k-rule scrollbar drag stress + strict 2-mode sidebar spring + 12x4 theme matrix + zero-CJK bilingual i18n passed\n");
         return 0;
     }
     std::fprintf(stderr, "[FAIL] cclash ui_headless_tests: %d failure(s)\n", g_failures);
@@ -819,11 +1012,13 @@ int run_ui_headless_tests(const std::filesystem::path& renders_dir) {
 }
 #else
 int main() {
+    std::error_code ec;
+    const auto out_dir = std::filesystem::temp_directory_path(ec) / "cclash_headless_renders";
     test_i18n_and_tray_types();
-    test_headless_scenes(R"(f:\Workspace\.codex-runs\20261227-0508-w20c-cclash-final-v39\renders)");
+    test_headless_scenes(out_dir);
 
     if (g_failures == 0) {
-        std::printf("[PASS] cclash ui_headless_tests: 15/15 @2x PNGs + sidebar spring + 12x4 theme matrix + bilingual i18n passed\n");
+        std::printf("[PASS] cclash ui_headless_tests: 29 PNGs + 12k-rule scrollbar drag stress + sidebar spring + 12x4 theme matrix + bilingual i18n passed\n");
         return 0;
     }
     std::fprintf(stderr, "[FAIL] cclash ui_headless_tests: %d failure(s)\n", g_failures);
