@@ -1,0 +1,174 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include "cclash/domain/types.hpp"
+#include "cclash/infra/json.hpp"
+
+namespace cclash::engine {
+
+inline constexpr std::string_view GITHUB_OWNER = "tzhaos";
+inline constexpr std::string_view GITHUB_REPO = "cclash";
+inline constexpr std::string_view GITHUB_RELEASES_API =
+    "https://api.github.com/repos/tzhaos/cclash/releases/latest";
+inline constexpr std::string_view GITHUB_RELEASES_PAGE =
+    "https://github.com/tzhaos/cclash/releases";
+inline constexpr std::string_view SETUP_ASSET_NAME = "cclash-setup-windows-x64.exe";
+inline constexpr std::string_view CHECKSUMS_ASSET_NAME = "SHA256SUMS.txt";
+
+class ProfileStore {
+public:
+    explicit ProfileStore(std::filesystem::path data_dir);
+
+    [[nodiscard]] const std::filesystem::path& data_dir() const noexcept { return data_dir_; }
+    [[nodiscard]] std::filesystem::path profiles_dir() const { return data_dir_ / "profiles"; }
+    [[nodiscard]] std::filesystem::path index_path() const { return data_dir_ / "profiles.json"; }
+    [[nodiscard]] std::filesystem::path profile_yaml_path(std::string_view file_name) const {
+        return profiles_dir() / std::filesystem::path(file_name);
+    }
+
+    [[nodiscard]] std::expected<std::vector<domain::ProfileEntry>, std::string> list() const;
+    [[nodiscard]] std::expected<std::string, std::string> read_yaml(std::string_view id) const;
+
+    [[nodiscard]] std::expected<domain::ProfileEntry, std::string> save_profile(
+        std::optional<std::string> id,
+        std::string name,
+        std::optional<std::string> url,
+        std::string_view yaml_content,
+        std::optional<domain::SubscriptionUserInfo> userinfo,
+        uint32_t update_interval_hours);
+
+    [[nodiscard]] std::expected<void, std::string> rename_profile(
+        std::string_view id,
+        std::string_view new_name);
+
+    [[nodiscard]] std::expected<std::vector<domain::ProfileEntry>, std::string> update_profile_meta(
+        std::string_view id,
+        std::string_view new_name,
+        std::optional<std::string> new_url,
+        uint32_t interval_hours);
+
+    [[nodiscard]] std::expected<std::vector<domain::ProfileEntry>, std::string> reorder(
+        size_t from,
+        size_t to);
+
+    [[nodiscard]] std::expected<std::vector<domain::ProfileEntry>, std::string> refresh_local_meta(
+        std::string_view id);
+
+    [[nodiscard]] std::expected<std::vector<domain::ProfileEntry>, std::string> set_fusion_role(
+        std::string_view id,
+        domain::SubFusionRole role);
+
+    [[nodiscard]] std::expected<std::vector<domain::ProfileEntry>, std::string> update_profile_health(
+        std::string_view id,
+        const std::optional<domain::SubscriptionUserInfo>& userinfo,
+        const domain::ProfileHealthStatus& health,
+        const std::optional<std::string>& remote_error);
+
+    [[nodiscard]] std::expected<bool, std::string> delete_profile(std::string_view id);
+
+private:
+    [[nodiscard]] std::expected<void, std::string> write_index(
+        const std::vector<domain::ProfileEntry>& entries) const;
+
+    std::filesystem::path data_dir_;
+};
+
+// Settings & runtime state persistence
+[[nodiscard]] domain::ClashSettings load_settings(const std::filesystem::path& data_dir);
+[[nodiscard]] std::expected<void, std::string> save_settings(
+    const std::filesystem::path& data_dir,
+    const domain::ClashSettings& settings);
+
+[[nodiscard]] std::filesystem::path runtime_state_path(const std::filesystem::path& data_dir);
+[[nodiscard]] std::optional<domain::ClashRuntimeState> load_runtime_state(
+    const std::filesystem::path& data_dir);
+[[nodiscard]] std::expected<void, std::string> save_runtime_state(
+    const std::filesystem::path& data_dir,
+    const domain::ClashRuntimeState& state);
+[[nodiscard]] std::expected<void, std::string> clear_runtime_state(
+    const std::filesystem::path& data_dir);
+
+// Pure in-memory miniz backup ZIP export & import
+[[nodiscard]] std::expected<void, std::string> export_backup_zip(
+    const std::filesystem::path& data_dir,
+    const std::filesystem::path& dest_zip_path);
+
+[[nodiscard]] std::expected<void, std::string> import_backup_zip(
+    const std::filesystem::path& src_zip_path,
+    const std::filesystem::path& data_dir);
+
+// Remote & local subscription management
+struct FetchedSubscription {
+    std::string yaml;
+    std::string suggested_name;
+    std::optional<domain::SubscriptionUserInfo> userinfo;
+    uint32_t update_interval_hours = 24;
+
+    [[nodiscard]] bool operator==(const FetchedSubscription&) const = default;
+};
+
+[[nodiscard]] std::expected<FetchedSubscription, std::string> fetch_subscription_url(
+    std::string_view url,
+    uint32_t timeout_secs = 20);
+
+[[nodiscard]] std::expected<domain::ProfileEntry, std::string> import_remote_profile(
+    ProfileStore& store,
+    std::optional<std::string_view> name_override,
+    std::string_view url,
+    const std::optional<std::filesystem::path>& core_exe,
+    const domain::ClashSettings& settings);
+
+[[nodiscard]] std::expected<domain::ProfileEntry, std::string> update_remote_profile(
+    ProfileStore& store,
+    std::string_view profile_id,
+    const std::optional<std::filesystem::path>& core_exe,
+    const domain::ClashSettings& settings);
+
+[[nodiscard]] std::expected<domain::ProfileEntry, std::string> import_local_yaml_profile(
+    ProfileStore& store,
+    const std::filesystem::path& src_path,
+    std::optional<std::string_view> name_override,
+    const std::optional<std::filesystem::path>& core_exe,
+    const domain::ClashSettings& settings);
+
+[[nodiscard]] std::optional<domain::ExitIpInfo> parse_exit_ip_json(
+    const infra::json::Value& v,
+    uint32_t latency_ms);
+
+[[nodiscard]] std::expected<domain::ExitIpInfo, std::string> probe_exit_ip(uint16_t mixed_port);
+
+[[nodiscard]] std::expected<size_t, std::string> update_geodata_files(
+    const std::filesystem::path& data_dir,
+    uint16_t mixed_port);
+
+// GitHub Release SHA-256 verified updater
+[[nodiscard]] std::optional<std::tuple<uint64_t, uint64_t, uint64_t>> parse_semver(
+    std::string_view raw);
+[[nodiscard]] bool is_newer_version(std::string_view current, std::string_view candidate);
+[[nodiscard]] bool is_allowed_release_url(std::string_view url);
+[[nodiscard]] std::optional<std::string> parse_sha256_for_asset(
+    std::string_view manifest,
+    std::string_view asset_name);
+
+[[nodiscard]] std::expected<domain::UpdateCheckResult, std::string> check_github_release(
+    std::string_view current_version,
+    std::optional<uint16_t> local_proxy_port = std::nullopt);
+
+[[nodiscard]] std::expected<std::filesystem::path, std::string> download_verified_installer(
+    const domain::ReleaseUpdateInfo& info,
+    const std::filesystem::path& updates_dir,
+    std::optional<uint16_t> local_proxy_port,
+    const std::atomic<bool>& cancel,
+    const std::function<void(uint64_t downloaded, uint64_t total)>& on_progress = nullptr);
+
+} // namespace cclash::engine

@@ -1,0 +1,5 @@
+1 ICON "app-icon/cclash.ico"
+2 ICON "app-icon/tray_idle.ico"
+3 ICON "app-icon/tray_sysproxy.ico"
+4 ICON "app-icon/tray_tun.ico"
+5 ICON "app-icon/tray_dual.ico"

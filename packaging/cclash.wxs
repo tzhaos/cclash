@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="cclash"
+      Manufacturer="ArtCraft"
+      Version="$(var.ProductVersion)"
+      UpgradeCode="3F6A2E81-C4D9-4B17-9A52-8E1C7D04F3B6"
+      Scope="perMachine"
+      Compressed="yes"
+      Codepage="utf-8"
+      Language="1033">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of cclash is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="0" />
+    <Property Id="CREATE_DESKTOP_SHORTCUT" Value="0" Secure="yes" />
+
+    <Icon Id="CclashIcon.exe" SourceFile="$(var.AppIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="CclashIcon.exe" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="cclash">
+        <Directory Id="RESOURCESFOLDER" Name="resources">
+          <Directory Id="COREFOLDER" Name="core" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="A41C8E72-6B5D-4F39-8C10-2D9E5B4A7C63">
+        <File Id="CclashExe" Source="$(var.GuiExe)" Name="cclash.exe" KeyPath="yes">
+          <Shortcut
+              Id="StartMenuShortcut"
+              Directory="ProgramMenuFolder"
+              Name="cclash"
+              Description="Native C++23 Clash Meta Proxy Client"
+              WorkingDirectory="INSTALLFOLDER"
+              Icon="CclashIcon.exe"
+              IconIndex="0"
+              Advertise="yes" />
+        </File>
+      </Component>
+
+      <Component Id="CliExecutable" Guid="D82E4F15-7A3C-4E68-B901-5F2A8C6D1E47">
+        <File Id="CclashCliExe" Source="$(var.CliExe)" Name="cclash-cli.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="BundledMihomoKernel" Guid="6C91B3A4-2E7F-4D58-8A36-9B4C1E7F2D85" Directory="COREFOLDER">
+        <File Id="MihomoKernelExe" Source="$(var.CoreDir)\mihomo.exe" Name="mihomo.exe" KeyPath="yes" />
+        <File Id="BundledGeoipMetaDb" Source="$(var.CoreDir)\geoip.metadb" Name="geoip.metadb" />
+        <File Id="BundledGeositeDat" Source="$(var.CoreDir)\geosite.dat" Name="geosite.dat" />
+        <File Id="BundledCountryMmdb" Source="$(var.CoreDir)\country.mmdb" Name="country.mmdb" />
+        <File Id="BundledGeoipDat" Source="$(var.CoreDir)\geoip.dat" Name="geoip.dat" />
+      </Component>
+
+      <Component
+          Id="DesktopShortcutComponent"
+          Guid="E57B9D23-1C8A-4F46-A712-3C8E6A5B9D14"
+          Directory="DesktopFolder"
+          Condition="CREATE_DESKTOP_SHORTCUT = &quot;1&quot;">
+        <RegistryKey Root="HKMU" Key="Software\cclash\Shortcuts">
+          <RegistryValue Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </RegistryKey>
+        <Shortcut
+            Id="CclashDesktopShortcut"
+            Name="cclash"
+            Description="Native C++23 Clash Meta Proxy Client"
+            Target="[INSTALLFOLDER]cclash.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="CclashIcon.exe"
+            IconIndex="0" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="cclash" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+  </Package>
+</Wix>

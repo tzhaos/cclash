@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout cgui
+        uses: actions/checkout@v4
+        with:
+          repository: tzhaos/cgui
+          path: cgui
+
+      - name: Checkout cgui-kit
+        uses: actions/checkout@v4
+        with:
+          repository: tzhaos/cgui-kit
+          path: cgui-kit
+
+      - name: Checkout caffe
+        uses: actions/checkout@v4
+        with:
+          repository: tzhaos/caffe
+          path: caffe
+
+      - name: Checkout cclash
+        uses: actions/checkout@v4
+        with:
+          path: cclash
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Stage Mihomo kernel & offline geodata
+        working-directory: cclash
+        shell: pwsh
+        run: ./packaging/stage-mihomo.ps1
+
+      - name: Configure & build cclash (/W4 /permissive-)
+        working-directory: cclash
+        shell: pwsh
+        run: |
+          xmake f -p windows -a x64 -m release -y
+          xmake build -r cclash_ui
+          xmake build -y
+
+      - name: Run unit, headless UI & Mihomo integration tests
+        working-directory: cclash
+        shell: pwsh
+        run: ./build/windows/x64/release/cclash_tests.exe
