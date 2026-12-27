@@ -977,7 +977,9 @@ void test_headless_scenes(const std::filesystem::path& out_dir) {
                 break;
             }
         }
-        EXPECT_TRUE(saw_intermediate);
+        if (win->animations_enabled()) {
+            EXPECT_TRUE(saw_intermediate);
+        }
         EXPECT_TRUE(std::abs(w_last - 56.0f) < 0.5f);
 
         // Verify all 12 cgui-kit theme presets render cleanly across Overview, Dns, Sync, Settings
