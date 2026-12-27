@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -16,29 +17,23 @@
 
 namespace cclash::engine {
 
-struct CoreProbeResult {
+struct KernelProbeResult {
     std::filesystem::path path;
     std::string version;
-    bool is_bundled = false;
+    bool is_bundled = true;
 
-    [[nodiscard]] bool operator==(const CoreProbeResult&) const = default;
+    [[nodiscard]] bool operator==(const KernelProbeResult&) const = default;
 };
 
 [[nodiscard]] std::filesystem::path managed_core_path(const std::filesystem::path& data_dir);
 [[nodiscard]] std::vector<std::filesystem::path> bundled_core_candidates();
-[[nodiscard]] bool is_bundled_core_path(const std::filesystem::path& exe_path);
-[[nodiscard]] std::optional<std::string> parse_mihomo_version_output(std::string_view raw);
 
-[[nodiscard]] std::expected<CoreProbeResult, std::string> probe_core_binary(
+[[nodiscard]] std::expected<KernelProbeResult, std::string> probe_core_binary(
     const std::filesystem::path& exe_path);
 
-[[nodiscard]] std::optional<CoreProbeResult> discover_existing_core(
+[[nodiscard]] std::optional<KernelProbeResult> discover_existing_core(
     const std::filesystem::path& data_dir,
     const std::optional<std::filesystem::path>& configured = std::nullopt);
-
-[[nodiscard]] std::expected<CoreProbeResult, std::string> import_local_core(
-    const std::filesystem::path& data_dir,
-    const std::filesystem::path& src_exe);
 
 void ensure_bundled_geodata_seeded(
     const std::filesystem::path& core_exe,
@@ -47,16 +42,16 @@ void ensure_bundled_geodata_seeded(
 [[nodiscard]] std::expected<uint16_t, std::string> allocate_free_loopback_port();
 [[nodiscard]] std::string generate_controller_secret();
 
-class ClashCoreManager {
+class KernelSupervisor {
 public:
-    ClashCoreManager();
-    ~ClashCoreManager();
-    ClashCoreManager(const ClashCoreManager&) = delete;
-    ClashCoreManager& operator=(const ClashCoreManager&) = delete;
-    ClashCoreManager(ClashCoreManager&&) noexcept;
-    ClashCoreManager& operator=(ClashCoreManager&&) noexcept;
+    KernelSupervisor();
+    ~KernelSupervisor();
+    KernelSupervisor(const KernelSupervisor&) = delete;
+    KernelSupervisor& operator=(const KernelSupervisor&) = delete;
+    KernelSupervisor(KernelSupervisor&&) noexcept;
+    KernelSupervisor& operator=(KernelSupervisor&&) noexcept;
 
-    [[nodiscard]] const std::optional<domain::CoreRunningInfo>& running_info() const noexcept;
+    [[nodiscard]] const std::optional<domain::KernelRunningInfo>& running_info() const noexcept;
     [[nodiscard]] bool is_running();
 
     [[nodiscard]] static std::expected<void, std::string> test_config(
@@ -64,12 +59,12 @@ public:
         const std::filesystem::path& data_dir,
         const std::filesystem::path& yaml_path);
 
-    [[nodiscard]] std::expected<domain::CoreRunningInfo, std::string> start(
+    [[nodiscard]] std::expected<domain::KernelRunningInfo, std::string> start(
         const std::filesystem::path& core_exe,
         const std::filesystem::path& data_dir,
         std::string_view profile_yaml,
-        const domain::ClashSettings& settings,
-        std::span<const FusedSubscriptionSource> extra_sources = {},
+        const domain::AppSettings& settings,
+        std::span<const SubscriptionSource> extra_sources = {},
         bool primary_health_unusable = false);
 
     void stop();
@@ -97,8 +92,8 @@ struct CanaryProbeReport {
     const std::filesystem::path& core_exe,
     const std::filesystem::path& data_dir,
     std::string_view primary_yaml,
-    const domain::ClashSettings& settings,
-    std::span<const FusedSubscriptionSource> extra_sources = {},
+    const domain::AppSettings& settings,
+    std::span<const SubscriptionSource> extra_sources = {},
     bool run_network_probes = true);
 
 [[nodiscard]] std::filesystem::path last_known_good_yaml_path(const std::filesystem::path& data_dir);
@@ -108,7 +103,7 @@ struct CanaryProbeReport {
 [[nodiscard]] std::optional<std::string> load_last_known_good_yaml(
     const std::filesystem::path& data_dir);
 
-// Convenience wrappers wiring ClashCoreManager into Layer 2 Service IPC server.
+// Convenience wrappers wiring KernelSupervisor into Layer 2 Service IPC server.
 [[nodiscard]] std::expected<void, std::string> run_tun_service_ipc_server(
     std::shared_ptr<std::atomic<bool>> stop_flag);
 
@@ -116,5 +111,30 @@ struct CanaryProbeReport {
     std::string_view bind_addr,
     const std::filesystem::path& token_path,
     std::shared_ptr<std::atomic<bool>> stop_flag);
+
+// Pluggable Android VpnService kernel lifecycle hooks (injected by Kotlin :vpn process).
+struct AndroidVpnKernelHooks {
+    std::function<std::expected<domain::KernelRunningInfo, std::string>(
+        const std::filesystem::path& data_dir,
+        const std::filesystem::path& runtime_yaml_path,
+        std::string_view controller_addr,
+        std::string_view secret,
+        const domain::AppSettings& settings)>
+        start_vpn;
+    std::function<void()> stop_vpn;
+    std::function<std::expected<void, std::string>(
+        const std::filesystem::path& runtime_yaml_path)>
+        reload_vpn;
+    std::function<bool()> is_running;
+    std::function<std::optional<uint16_t>()> active_mixed_port;
+    std::function<std::expected<void, std::string>(
+        const std::filesystem::path& data_dir,
+        const std::filesystem::path& yaml_path)>
+        test_config;
+};
+
+void set_android_vpn_kernel_hooks(AndroidVpnKernelHooks hooks);
+void reset_android_vpn_kernel_hooks();
+[[nodiscard]] AndroidVpnKernelHooks get_android_vpn_kernel_hooks();
 
 } // namespace cclash::engine

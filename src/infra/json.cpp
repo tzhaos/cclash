@@ -9,28 +9,13 @@
 #include <limits>
 #include <memory>
 
+#include "cbase/os.hpp"
 #include "cclash/domain/rules.hpp"
 #include "cclash/domain/text.hpp"
-#include "cclash/infra/net.hpp"
 
 namespace cclash::infra::json {
 
 namespace {
-
-struct YyDocDeleter {
-    void operator()(yyjson_doc* doc) const noexcept {
-        if (doc) yyjson_doc_free(doc);
-    }
-};
-
-struct YyMutDocDeleter {
-    void operator()(yyjson_mut_doc* doc) const noexcept {
-        if (doc) yyjson_mut_doc_free(doc);
-    }
-};
-
-using YyDocPtr = std::unique_ptr<yyjson_doc, YyDocDeleter>;
-using YyMutDocPtr = std::unique_ptr<yyjson_mut_doc, YyMutDocDeleter>;
 
 std::expected<YyDocPtr, std::string> parse_yyjson_doc(std::string_view raw) {
     yyjson_read_err err{};
@@ -374,7 +359,7 @@ std::expected<Value, std::string> parse(std::string_view text) {
 // Direct zero-copy yyjson hot-path parsers for Mihomo API & WebSocket frames
 // ============================================================================
 
-std::expected<domain::ConnectionsSnapshot, std::string> parse_connections_yyjson(std::string_view raw) {
+std::expected<domain::ConnectionsSnapshot, std::string> parse_connections_json(std::string_view raw) {
     auto doc = parse_yyjson_doc(raw);
     if (!doc) return std::unexpected(doc.error());
     yyjson_val* root = yyjson_doc_get_root(doc->get());
@@ -435,7 +420,7 @@ std::expected<domain::ConnectionsSnapshot, std::string> parse_connections_yyjson
     return snap;
 }
 
-std::expected<domain::TrafficTick, std::string> parse_traffic_yyjson(std::string_view raw) {
+std::expected<domain::TrafficTick, std::string> parse_traffic_json(std::string_view raw) {
     auto doc = parse_yyjson_doc(raw);
     if (!doc) return std::unexpected(doc.error());
     yyjson_val* root = yyjson_doc_get_root(doc->get());
@@ -448,7 +433,7 @@ std::expected<domain::TrafficTick, std::string> parse_traffic_yyjson(std::string
     };
 }
 
-std::expected<domain::LogEntry, std::string> parse_log_yyjson(
+std::expected<domain::LogEntry, std::string> parse_log_json(
     std::string_view raw,
     int64_t timestamp_secs) {
     auto doc = parse_yyjson_doc(raw);
@@ -464,7 +449,7 @@ std::expected<domain::LogEntry, std::string> parse_log_yyjson(
     };
 }
 
-std::expected<domain::ProxiesSnapshot, std::string> parse_proxies_yyjson(std::string_view raw) {
+std::expected<domain::ProxiesSnapshot, std::string> parse_proxies_json(std::string_view raw) {
     auto doc = parse_yyjson_doc(raw);
     if (!doc) return std::unexpected(doc.error());
     yyjson_val* root = yyjson_doc_get_root(doc->get());
@@ -537,7 +522,7 @@ std::expected<domain::ProxiesSnapshot, std::string> parse_proxies_yyjson(std::st
     return snap;
 }
 
-std::expected<std::vector<domain::RuleItem>, std::string> parse_rules_yyjson(std::string_view raw) {
+std::expected<std::vector<domain::RuleItem>, std::string> parse_rules_json(std::string_view raw) {
     auto doc = parse_yyjson_doc(raw);
     if (!doc) return std::unexpected(doc.error());
     yyjson_val* root = yyjson_doc_get_root(doc->get());
@@ -564,7 +549,7 @@ std::expected<std::vector<domain::RuleItem>, std::string> parse_rules_yyjson(std
 }
 
 std::expected<ankerl::unordered_dense::map<std::string, uint32_t>, std::string>
-parse_group_delay_yyjson(std::string_view raw) {
+parse_group_delay_json(std::string_view raw) {
     auto doc = parse_yyjson_doc(raw);
     if (!doc) return std::unexpected(doc.error());
     yyjson_val* root = yyjson_doc_get_root(doc->get());
@@ -724,7 +709,7 @@ domain::DnsConfig dns_config_from_json(const Value& v) {
     return cfg;
 }
 
-Value to_json(const domain::FusedSubscriptionSource& src) {
+Value to_json(const domain::SubscriptionSource& src) {
     return Value::object({
         {"id", src.id},
         {"name", src.name},
@@ -734,12 +719,12 @@ Value to_json(const domain::FusedSubscriptionSource& src) {
     });
 }
 
-domain::FusedSubscriptionSource fused_subscription_source_from_json(const Value& v) {
-    domain::FusedSubscriptionSource s;
+domain::SubscriptionSource subscription_source_from_json(const Value& v) {
+    domain::SubscriptionSource s;
     if (!v.is_object()) return s;
     s.id = v.at_or_null("id").as_string();
     s.name = v.at_or_null("name").as_string();
-    s.role = domain::parse_sub_fusion_role(v.at_or_null("role").as_string("primary"));
+    s.role = domain::parse_subscription_fusion_role(v.at_or_null("role").as_string("primary"));
     s.yaml_content = v.at_or_null("yaml_content").as_string();
     s.health_unusable = v.at_or_null("health_unusable").as_bool(false);
     return s;
@@ -751,7 +736,7 @@ Value to_json(const domain::WebDavConfig& cfg) {
         {"auto_sync", cfg.auto_sync},
         {"url", cfg.url},
         {"username", cfg.username},
-        {"password_dpapi", cfg.password_dpapi},
+        {"password_encrypted", cfg.password_encrypted},
         {"last_synced_unix", cfg.last_synced_unix},
         {"last_synced_sha256", cfg.last_synced_sha256},
         {"scheduled_sync", cfg.scheduled_sync},
@@ -770,7 +755,10 @@ domain::WebDavConfig webdav_config_from_json(const Value& v) {
     cfg.auto_sync = v.at_or_null("auto_sync").as_bool(false);
     cfg.url = v.at_or_null("url").as_string();
     cfg.username = v.at_or_null("username").as_string();
-    cfg.password_dpapi = v.at_or_null("password_dpapi").as_string();
+    cfg.password_encrypted = v.at_or_null("password_encrypted").as_string();
+    if (cfg.password_encrypted.empty()) {
+        cfg.password_encrypted = v.at_or_null("password_dpapi").as_string();
+    }
     cfg.last_synced_unix = v.at_or_null("last_synced_unix").as_i64(0);
     cfg.last_synced_sha256 = v.at_or_null("last_synced_sha256").as_string();
     cfg.scheduled_sync = v.at_or_null("scheduled_sync").as_bool(false);
@@ -803,7 +791,7 @@ domain::ProfileHealthStatus profile_health_from_json(const Value& v) {
     return h;
 }
 
-Value to_json(const domain::ClashSettings& s) {
+Value to_json(const domain::AppSettings& s) {
     Value rules = Value::array();
     for (const auto& r : s.custom_rules) {
         rules.push_back(to_json(r));
@@ -839,7 +827,7 @@ Value to_json(const domain::ClashSettings& s) {
         {"latency_test_url", s.latency_test_url},
         {"latency_timeout_ms", static_cast<uint64_t>(s.latency_timeout_ms)},
         {"unified_delay", s.unified_delay},
-        {"core_path", s.core_path ? Value(wide_to_utf8(s.core_path->wstring())) : Value(nullptr)},
+        {"core_path", s.core_path ? Value(cbase::path_to_utf8(*s.core_path)) : Value(nullptr)},
         {"active_profile_id", s.active_profile_id ? Value(*s.active_profile_id) : Value(nullptr)},
         {"auto_start_core", s.auto_start_core},
         {"close_to_tray", s.close_to_tray},
@@ -873,6 +861,9 @@ Value to_json(const domain::ClashSettings& s) {
         {"auto_failover_backup", s.auto_failover_backup},
         {"auto_check_app_update", s.auto_check_app_update},
         {"app_update_interval_hours", static_cast<uint64_t>(std::clamp<uint32_t>(s.app_update_interval_hours, 1, 720))},
+        {"last_update_check_unix", s.last_update_check_unix},
+        {"update_etag", s.update_etag},
+        {"skipped_update_version", s.skipped_update_version},
         {"auto_update_geodata", s.auto_update_geodata},
         {"geodata_update_interval_hours", static_cast<uint64_t>(std::clamp<uint32_t>(s.geodata_update_interval_hours, 1, 720))},
         {"core_log_level", domain::to_api_str(s.core_log_level)},
@@ -888,8 +879,13 @@ Value to_json(const domain::ClashSettings& s) {
     });
 }
 
-domain::ClashSettings clash_settings_from_json(const Value& v) {
-    domain::ClashSettings s;
+domain::AppSettings app_settings_from_json(const Value& v, domain::TargetPlatform platform) {
+    domain::AppSettings s;
+    // Apply platform defaults before decoding individual saved overrides.
+    if (platform == domain::TargetPlatform::Android) {
+        s.tun_stack = domain::TunStack::GVisor;
+        s.find_process_mode = domain::FindProcessMode::Always;
+    }
     if (!v.is_object()) return s;
     if (const auto* p = v.find("mixed_port"); p && p->is_number()) {
         const auto port = p->as_u64(7897);
@@ -933,7 +929,7 @@ domain::ClashSettings clash_settings_from_json(const Value& v) {
     if (const auto* p = v.find("core_path"); p && p->is_string()) {
         const std::string cp = p->as_string();
         if (!cp.empty()) {
-            s.core_path = std::filesystem::path(utf8_to_wide(cp));
+            s.core_path = cbase::path_from_utf8(cp);
         }
     }
     if (const auto* p = v.find("active_profile_id"); p && p->is_string()) {
@@ -1005,8 +1001,8 @@ domain::ClashSettings clash_settings_from_json(const Value& v) {
             s.region_lock_scope = domain::RegionLockScope::Off;
         } else {
             s.region_lock_scope = s.multi_sub_fusion_enabled
-                                      ? domain::RegionLockScope::CrossSub
-                                      : domain::RegionLockScope::CurrentSub;
+                                      ? domain::RegionLockScope::CrossSubscription
+                                      : domain::RegionLockScope::CurrentSubscription;
             if (s.sticky_guard_mode == domain::StickyGuardMode::StrictPin) {
                 s.region_lock_switch = domain::RegionLockSwitchMode::FailoverOnly;
                 s.region_lock_exhausted = domain::RegionLockExhaustedPolicy::StrictBlock;
@@ -1046,6 +1042,15 @@ domain::ClashSettings clash_settings_from_json(const Value& v) {
     }
     if (const auto* p = v.find("app_update_interval_hours"); p && p->is_number()) {
         s.app_update_interval_hours = static_cast<uint32_t>(std::clamp<uint64_t>(p->as_u64(24), 1, 720));
+    }
+    if (const auto* p = v.find("last_update_check_unix"); p && p->is_number()) {
+        s.last_update_check_unix = p->as_i64(0);
+    }
+    if (const auto* p = v.find("update_etag"); p && p->is_string()) {
+        s.update_etag = p->as_string();
+    }
+    if (const auto* p = v.find("skipped_update_version"); p && p->is_string()) {
+        s.skipped_update_version = p->as_string();
     }
     if (const auto* p = v.find("auto_update_geodata"); p && p->is_bool()) {
         s.auto_update_geodata = p->as_bool();
@@ -1141,7 +1146,7 @@ domain::ProfileEntry profile_entry_from_json(const Value& v) {
     }
     e.node_count = static_cast<size_t>(v.at_or_null("node_count").as_u64(0));
     if (const auto* fr = v.find("fusion_role"); fr && fr->is_string()) {
-        e.fusion_role = domain::parse_sub_fusion_role(fr->as_string("primary"));
+        e.fusion_role = domain::parse_subscription_fusion_role(fr->as_string("primary"));
     }
     if (const auto* h = v.find("health"); h && h->is_object()) {
         e.health = profile_health_from_json(*h);
@@ -1153,7 +1158,7 @@ domain::ProfileEntry profile_entry_from_json(const Value& v) {
     return e;
 }
 
-Value to_json(const domain::ClashRuntimeState& state) {
+Value to_json(const domain::KernelRuntimeState& state) {
     return Value::object({
         {"running", state.running},
         {"controller_addr", state.controller_addr},
@@ -1166,8 +1171,8 @@ Value to_json(const domain::ClashRuntimeState& state) {
     });
 }
 
-domain::ClashRuntimeState runtime_state_from_json(const Value& v) {
-    domain::ClashRuntimeState st;
+domain::KernelRuntimeState runtime_state_from_json(const Value& v) {
+    domain::KernelRuntimeState st;
     if (!v.is_object()) return st;
     st.running = v.at_or_null("running").as_bool(false);
     st.controller_addr = v.at_or_null("controller_addr").as_string();
@@ -1185,25 +1190,25 @@ domain::ClashRuntimeState runtime_state_from_json(const Value& v) {
     return st;
 }
 
-Value to_json(const domain::CoreRunningInfo& info) {
+Value to_json(const domain::KernelRunningInfo& info) {
     return Value::object({
         {"version", info.version},
         {"controller_addr", info.controller_addr},
         {"secret", info.secret},
         {"pid", static_cast<uint64_t>(info.pid)},
-        {"runtime_yaml_path", wide_to_utf8(info.runtime_yaml_path.wstring())},
+        {"runtime_yaml_path", cbase::path_to_utf8(info.runtime_yaml_path)},
     });
 }
 
-std::optional<domain::CoreRunningInfo> core_running_info_from_json(const Value& v) {
+std::optional<domain::KernelRunningInfo> kernel_running_info_from_json(const Value& v) {
     if (!v.is_object()) return std::nullopt;
-    domain::CoreRunningInfo info;
+    domain::KernelRunningInfo info;
     info.version = v.at_or_null("version").as_string();
     info.controller_addr = v.at_or_null("controller_addr").as_string();
     info.secret = v.at_or_null("secret").as_string();
     info.pid = static_cast<uint32_t>(v.at_or_null("pid").as_u64(0));
     const std::string p = v.at_or_null("runtime_yaml_path").as_string();
-    if (!p.empty()) info.runtime_yaml_path = std::filesystem::path(utf8_to_wide(p));
+    if (!p.empty()) info.runtime_yaml_path = cbase::path_from_utf8(p);
     if (info.controller_addr.empty()) return std::nullopt;
     return info;
 }

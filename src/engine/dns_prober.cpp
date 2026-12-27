@@ -1,8 +1,18 @@
 #include "cclash/engine/dns_prober.hpp"
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <Windows.h>
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -27,6 +37,91 @@ constexpr std::string_view kDomesticProbeDomain = "www.baidu.com";
 constexpr std::string_view kOverseasProbeDomain = "example.com";
 
 std::atomic<uint16_t> g_dns_txid{0x3901};
+
+#ifdef _WIN32
+using NativeSocket = SOCKET;
+constexpr NativeSocket kInvalidSocket = INVALID_SOCKET;
+
+void ensure_dns_sockets() noexcept {
+    static struct WsaOnce {
+        WsaOnce() {
+            WSADATA wsa{};
+            WSAStartup(MAKEWORD(2, 2), &wsa);
+        }
+    } once;
+    (void)once;
+}
+
+void close_dns_socket(NativeSocket s) noexcept {
+    if (s != kInvalidSocket) closesocket(s);
+}
+
+void set_socket_nonblocking(NativeSocket s) noexcept {
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+}
+
+bool is_connect_in_progress() noexcept {
+    return WSAGetLastError() == WSAEWOULDBLOCK;
+}
+
+bool wait_socket_writable(NativeSocket s, uint32_t timeout_ms) noexcept {
+    WSAPOLLFD pfd{};
+    pfd.fd = s;
+    pfd.events = POLLWRNORM;
+    if (WSAPoll(&pfd, 1, static_cast<INT>(timeout_ms)) <= 0) return false;
+    if (!(pfd.revents & POLLWRNORM) || (pfd.revents & (POLLERR | POLLHUP))) return false;
+    int so_err = 0;
+    int so_len = sizeof(so_err);
+    return getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &so_len) == 0 &&
+           so_err == 0;
+}
+
+bool wait_socket_readable(NativeSocket s, uint32_t timeout_ms) noexcept {
+    WSAPOLLFD pfd{};
+    pfd.fd = s;
+    pfd.events = POLLRDNORM;
+    return WSAPoll(&pfd, 1, static_cast<INT>(timeout_ms)) > 0 && (pfd.revents & POLLRDNORM);
+}
+#else
+using NativeSocket = int;
+constexpr NativeSocket kInvalidSocket = -1;
+
+void ensure_dns_sockets() noexcept {}
+
+void close_dns_socket(NativeSocket s) noexcept {
+    if (s != kInvalidSocket) ::close(s);
+}
+
+void set_socket_nonblocking(NativeSocket s) noexcept {
+    const int flags = ::fcntl(s, F_GETFL, 0);
+    if (flags >= 0) {
+        (void)::fcntl(s, F_SETFL, flags | O_NONBLOCK);
+    }
+}
+
+bool is_connect_in_progress() noexcept {
+    return errno == EINPROGRESS || errno == EWOULDBLOCK;
+}
+
+bool wait_socket_writable(NativeSocket s, uint32_t timeout_ms) noexcept {
+    pollfd pfd{};
+    pfd.fd = s;
+    pfd.events = POLLOUT;
+    if (::poll(&pfd, 1, static_cast<int>(timeout_ms)) <= 0) return false;
+    if (!(pfd.revents & POLLOUT) || (pfd.revents & (POLLERR | POLLHUP))) return false;
+    int so_err = 0;
+    socklen_t so_len = sizeof(so_err);
+    return ::getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &so_len) == 0 && so_err == 0;
+}
+
+bool wait_socket_readable(NativeSocket s, uint32_t timeout_ms) noexcept {
+    pollfd pfd{};
+    pfd.fd = s;
+    pfd.events = POLLIN;
+    return ::poll(&pfd, 1, static_cast<int>(timeout_ms)) > 0 && (pfd.revents & POLLIN);
+}
+#endif
 
 uint16_t read_be16(std::span<const uint8_t> buf, size_t off) noexcept {
     return static_cast<uint16_t>((static_cast<uint16_t>(buf[off]) << 8) | buf[off + 1]);
@@ -173,8 +268,7 @@ DnsProbeResult probe_dot_upstream(const domain::DnsUpstreamEntry& entry) {
         return out;
     }
 
-    WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    ensure_dns_sockets();
 
     addrinfo hints{};
     hints.ai_socktype = SOCK_STREAM;
@@ -197,29 +291,17 @@ DnsProbeResult probe_dot_upstream(const domain::DnsUpstreamEntry& entry) {
     }
 
     const auto t0 = std::chrono::steady_clock::now();
-    SOCKET s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (s != INVALID_SOCKET) {
-        u_long nb = 1;
-        ioctlsocket(s, FIONBIO, &nb);
-        const int rc = connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen));
+    NativeSocket s = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (s != kInvalidSocket) {
+        set_socket_nonblocking(s);
+        const int rc = ::connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen));
         bool ok = false;
         if (rc == 0) {
             ok = true;
-        } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
-            WSAPOLLFD pfd{};
-            pfd.fd = s;
-            pfd.events = POLLWRNORM;
-            if (WSAPoll(&pfd, 1, static_cast<INT>(kDnsProbeTimeoutMs)) > 0 &&
-                (pfd.revents & POLLWRNORM) && !(pfd.revents & (POLLERR | POLLHUP))) {
-                int so_err = 0;
-                int so_len = sizeof(so_err);
-                if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &so_len) == 0 &&
-                    so_err == 0) {
-                    ok = true;
-                }
-            }
+        } else if (is_connect_in_progress()) {
+            ok = wait_socket_writable(s, kDnsProbeTimeoutMs);
         }
-        closesocket(s);
+        close_dns_socket(s);
         if (ok) {
             const auto elapsed = static_cast<uint32_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -250,8 +332,7 @@ DnsProbeResult probe_udp_upstream(const domain::DnsUpstreamEntry& entry) {
         return out;
     }
 
-    WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    ensure_dns_sockets();
 
     addrinfo hints{};
     hints.ai_socktype = SOCK_DGRAM;
@@ -263,22 +344,21 @@ DnsProbeResult probe_udp_upstream(const domain::DnsUpstreamEntry& entry) {
         return out;
     }
 
-    SOCKET s = socket(res->ai_family, SOCK_DGRAM, IPPROTO_UDP);
-    if (s == INVALID_SOCKET) {
+    NativeSocket s = ::socket(res->ai_family, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == kInvalidSocket) {
         freeaddrinfo(res);
         out.error = "Create UDP socket failed";
         return out;
     }
 
-    u_long nb = 1;
-    ioctlsocket(s, FIONBIO, &nb);
+    set_socket_nonblocking(s);
 
     const uint16_t txid = g_dns_txid.fetch_add(1, std::memory_order_relaxed);
     const std::string_view qdomain = entry.is_domestic ? kDomesticProbeDomain : kOverseasProbeDomain;
     const auto query = build_dns_a_query_packet(qdomain, txid);
 
     const auto t0 = std::chrono::steady_clock::now();
-    const int sent = sendto(
+    const auto sent = ::sendto(
         s,
         reinterpret_cast<const char*>(query.data()),
         static_cast<int>(query.size()),
@@ -288,30 +368,26 @@ DnsProbeResult probe_udp_upstream(const domain::DnsUpstreamEntry& entry) {
     freeaddrinfo(res);
 
     if (sent <= 0) {
-        closesocket(s);
+        close_dns_socket(s);
         out.error = "UDP sendto failed";
         return out;
     }
 
-    WSAPOLLFD pfd{};
-    pfd.fd = s;
-    pfd.events = POLLRDNORM;
-    const int pr = WSAPoll(&pfd, 1, static_cast<INT>(kDnsProbeTimeoutMs));
-    if (pr <= 0 || !(pfd.revents & POLLRDNORM)) {
-        closesocket(s);
+    if (!wait_socket_readable(s, kDnsProbeTimeoutMs)) {
+        close_dns_socket(s);
         out.error = "UDP DNS timeout";
         return out;
     }
 
     std::array<uint8_t, 2048> resp_buf{};
-    const int nread = recvfrom(
+    const auto nread = ::recvfrom(
         s,
         reinterpret_cast<char*>(resp_buf.data()),
         static_cast<int>(resp_buf.size()),
         0,
         nullptr,
         nullptr);
-    closesocket(s);
+    close_dns_socket(s);
 
     const auto elapsed = static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(

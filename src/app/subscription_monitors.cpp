@@ -3,10 +3,9 @@
 #include <algorithm>
 #include <format>
 
+#include "cclash/domain/i18n.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/engine/quota_monitor.hpp"
-#include "cclash/infra/win_os.hpp"
-#include "cclash/ui/i18n.hpp"
 
 namespace cclash::app {
 
@@ -36,11 +35,12 @@ void SubscriptionMonitors::start(MonitorHostHooks hooks) {
         failure_probe_at_.reset();
         webdav_push_at_.reset();
         const auto now = std::chrono::steady_clock::now();
+        startup_update_check_at_ = now + std::chrono::seconds(15);
         last_quota_sweep_ = now;
         last_sub_refresh_check_ = now;
         last_scheduled_webdav_attempt_ = std::chrono::steady_clock::time_point{};
         last_geodata_update_ = now;
-        last_app_update_check_ = now;
+        last_app_update_check_ = std::chrono::steady_clock::time_point{};
         last_proxy_guard_check_ = now;
     }
     worker_ = std::jthread([this]() { worker_loop(); });
@@ -105,6 +105,7 @@ void SubscriptionMonitors::worker_loop() {
     while (true) {
         bool do_startup = false;
         bool do_resume = false;
+        bool do_startup_update_check = false;
         bool do_failure_probe = false;
         bool do_webdav_push = false;
         bool do_periodic_quota = false;
@@ -119,6 +120,9 @@ void SubscriptionMonitors::worker_loop() {
             if (startup_pending_ || resume_pending_) {
                 next_wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
             }
+            if (startup_update_check_at_ && *startup_update_check_at_ < next_wake) {
+                next_wake = *startup_update_check_at_;
+            }
             if (failure_probe_at_ && *failure_probe_at_ < next_wake) {
                 next_wake = *failure_probe_at_;
             }
@@ -128,6 +132,7 @@ void SubscriptionMonitors::worker_loop() {
 
             cv_.wait_until(lk, next_wake, [&]() {
                 return stop_requested_ || startup_pending_ || resume_pending_ ||
+                       (startup_update_check_at_ && std::chrono::steady_clock::now() >= *startup_update_check_at_) ||
                        (failure_probe_at_ && std::chrono::steady_clock::now() >= *failure_probe_at_) ||
                        (webdav_push_at_ && std::chrono::steady_clock::now() >= *webdav_push_at_);
             });
@@ -141,6 +146,10 @@ void SubscriptionMonitors::worker_loop() {
             if (resume_pending_) {
                 resume_pending_ = false;
                 do_resume = true;
+            }
+            if (startup_update_check_at_ && now >= *startup_update_check_at_) {
+                startup_update_check_at_.reset();
+                do_startup_update_check = true;
             }
             if (failure_probe_at_ && now >= *failure_probe_at_) {
                 failure_probe_at_.reset();
@@ -188,6 +197,9 @@ void SubscriptionMonitors::worker_loop() {
             }
         }
 
+        if (do_startup_update_check) {
+            run_scheduled_app_update_check();
+        }
         if (do_proxy_guard) {
             run_system_proxy_guard();
         }
@@ -256,7 +268,7 @@ void SubscriptionMonitors::run_quota_health_sweep(bool active_only) {
 
     if (!active_became_unusable) return;
 
-    const bool zh = ui::is_zh();
+    const bool zh = i18n::is_zh();
     const std::string headline =
         zh ? (active_health.headline_zh.empty() ? "当前订阅不可用" : active_health.headline_zh)
            : (active_health.headline_en.empty() ? "Active subscription unavailable" : active_health.headline_en);
@@ -316,7 +328,7 @@ void SubscriptionMonitors::run_scheduled_subscription_refresh() {
             if (stop_requested_) return;
         }
         if (!p.url || domain::trim_sv(*p.url).empty()) continue;
-        if (p.fusion_role == domain::SubFusionRole::Excluded) continue;
+        if (p.fusion_role == domain::SubscriptionFusionRole::Excluded) continue;
         if (p.updated_at_unix > 0 && (now - p.updated_at_unix) < interval_secs) continue;
 
         hooks_.on_scheduled_refresh_profile(p.id);
@@ -444,30 +456,38 @@ void SubscriptionMonitors::run_scheduled_app_update_check() {
     MonitorSnapshot snap = hooks_.get_snapshot();
     if (snap.isolated || !snap.settings.auto_check_app_update) return;
 
-    const uint32_t hours = std::clamp(snap.settings.app_update_interval_hours, 1u, 720u);
-    const auto now = std::chrono::steady_clock::now();
-    bool due = false;
+    const auto now_steady = std::chrono::steady_clock::now();
     {
         std::lock_guard lk(mu_);
-        if (now - last_app_update_check_ >= std::chrono::hours(hours)) {
-            last_app_update_check_ = now;
-            due = true;
+        if (last_app_update_check_ != std::chrono::steady_clock::time_point{} &&
+            now_steady - last_app_update_check_ < std::chrono::minutes(15)) {
+            return;
         }
     }
-    if (due) {
-        hooks_.on_scheduled_app_update_check();
+
+    const int64_t now_unix = current_unix_secs();
+    const uint32_t hours = std::clamp(snap.settings.app_update_interval_hours, 1u, 720u);
+    const int64_t interval_secs = static_cast<int64_t>(hours) * 3600LL;
+    if (snap.settings.last_update_check_unix > 0 &&
+        (now_unix - snap.settings.last_update_check_unix) < interval_secs) {
+        return;
     }
+
+    {
+        std::lock_guard lk(mu_);
+        last_app_update_check_ = now_steady;
+    }
+    hooks_.on_scheduled_app_update_check();
 }
 
 void SubscriptionMonitors::run_system_proxy_guard() {
-    if (!hooks_.get_snapshot || !hooks_.on_reassert_system_proxy) return;
+    if (!hooks_.get_snapshot || !hooks_.on_reassert_system_proxy || !hooks_.is_system_proxy_drifted) return;
     MonitorSnapshot snap = hooks_.get_snapshot();
     if (snap.isolated || !snap.core_running || !snap.system_proxy_active ||
         !snap.settings.system_proxy_enabled || !snap.settings.system_proxy_guard) {
         return;
     }
-    const auto live = infra::get_live_system_proxy();
-    if (!live.enabled || !infra::is_loopback_proxy_server(live.server, snap.settings.mixed_port)) {
+    if (hooks_.is_system_proxy_drifted(snap.settings.mixed_port)) {
         hooks_.on_reassert_system_proxy();
     }
 }

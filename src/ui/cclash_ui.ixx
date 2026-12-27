@@ -1,7 +1,7 @@
 module;
 
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/domain/i18n.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 #include <functional>
 #include <memory>
@@ -10,6 +10,7 @@ module;
 export module cclash.ui;
 
 import cgui.kit;
+export import cclash.ui.common;
 
 export namespace cclash::ui {
 
@@ -26,7 +27,7 @@ public:
 };
 
 [[nodiscard]] cgui::AnyElement render_workbench(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     WorkbenchUiHandles& handles,
     cgui::Window& window,
@@ -43,21 +44,21 @@ void configure_window_chrome(
 
 class WorkbenchView {
 public:
-    WorkbenchView(WorkbenchVm vm, WorkbenchCallbacks callbacks)
+    WorkbenchView(WorkbenchState vm, WorkbenchCallbacks callbacks)
         : vm_(std::move(vm)), callbacks_(std::move(callbacks)) {}
 
-    WorkbenchVm& vm() noexcept { return vm_; }
-    const WorkbenchVm& vm() const noexcept { return vm_; }
+    WorkbenchState& vm() noexcept { return vm_; }
+    const WorkbenchState& vm() const noexcept { return vm_; }
     WorkbenchCallbacks& callbacks() noexcept { return callbacks_; }
 
-    void set_vm(WorkbenchVm next) { vm_ = std::move(next); }
+    void set_vm(WorkbenchState next) { vm_ = std::move(next); }
 
     cgui::AnyElement render(cgui::Window& window, cgui::Context<WorkbenchView>& cx) {
         return render_workbench(vm_, callbacks_, handles_, window, cx.app());
     }
 
 private:
-    WorkbenchVm vm_;
+    WorkbenchState vm_;
     WorkbenchCallbacks callbacks_;
     WorkbenchUiHandles handles_;
 };

@@ -17,7 +17,9 @@
 
 #include <ankerl/unordered_dense.h>
 
-#include "caffe/os.hpp"
+#include "cbase/crypto.hpp"
+#include "cbase/os.hpp"
+#include "cclash/domain/i18n.hpp"
 #include "cclash/domain/rules.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/domain/types.hpp"
@@ -25,28 +27,28 @@
 #include "cclash/engine/control_ops.hpp"
 #include "cclash/engine/diagnostics.hpp"
 #include "cclash/engine/dns_prober.hpp"
+#include "cclash/engine/favicon_cache.hpp"
+#include "cclash/engine/kernel_engine.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
-#include "cclash/engine/mihomo_client.hpp"
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/engine/quota_monitor.hpp"
 #include "cclash/engine/sync_snapshots.hpp"
+#include "cclash/engine/traffic_stats.hpp"
 #include "cclash/engine/webdav_sync.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/json.hpp"
 #include "cclash/infra/net.hpp"
 #include "cclash/infra/task_runner.hpp"
-#include "cclash/infra/win_os.hpp"
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/tray_host.hpp"
 
 #include "subscription_monitors.hpp"
-#include "vm_projector.hpp"
+#include "state_projector.hpp"
 
 namespace cclash::app {
 
 namespace {
 
 using namespace cclash::domain;
+using namespace cclash::i18n;
 using namespace cclash::engine;
 using namespace cclash::infra;
 using namespace cclash::ui;
@@ -69,11 +71,57 @@ std::string infer_dns_protocol_tag(std::string_view addr, std::string_view expli
     return "UDP";
 }
 
+int64_t current_unix_secs() noexcept {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+#ifndef _WIN32
+class NullPlatformHost final : public PlatformHost {
+public:
+    domain::TargetPlatform target_platform() const noexcept override {
+        return domain::default_target_platform();
+    }
+    std::string_view update_asset_suffix() const noexcept override { return "android-arm64-v8a.apk"; }
+    std::filesystem::path data_dir() const override {
+        static const cbase::AppIdentity kId{
+            "cclash", "cclash", "ArtCraft", "0.2.0",
+            "cclash", "cclash-setup", "cclash", "portable.txt",
+            cbase::AppIdentity::make_magic("CCSETUP2")};
+        return cbase::resolve_app_data_dir(kId);
+    }
+    std::optional<std::filesystem::path> core_exe_path(
+        const std::filesystem::path& resolved_data_dir,
+        const std::optional<std::filesystem::path>& configured_path) const override {
+        if (auto probed = engine::discover_existing_core(resolved_data_dir, configured_path)) {
+            return probed->path;
+        }
+        return std::nullopt;
+    }
+    bool is_system_language_zh() const override { return cbase::is_system_locale_zh(); }
+    bool wait_for_local_port(uint16_t /*port*/, std::chrono::milliseconds /*timeout*/) const override {
+        return true;
+    }
+};
+#endif
+
+std::unique_ptr<PlatformHost> ensure_platform_host(std::unique_ptr<PlatformHost> host) {
+    if (host) return host;
+#ifdef _WIN32
+    return make_win32_platform_host();
+#else
+    return std::make_unique<NullPlatformHost>();
+#endif
+}
+
 } // namespace
 
 struct SessionController::Impl {
     LaunchOptions options;
     UiBridge bridge;
+    std::unique_ptr<PlatformHost> host;
+    engine::KernelEngine kernel;
     std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>>(true);
     std::atomic<bool> shutting_down{false};
     std::atomic<bool> quitting{false};
@@ -85,14 +133,18 @@ struct SessionController::Impl {
     bool using_tun_service = false;
 
     std::mutex mu;
-    ClashSettings settings;
+    AppSettings settings;
     std::vector<ProfileEntry> profiles;
     std::string active_profile_yaml_cache;
     KernelLifecycle kernel_state = kernel_state::Stopped{};
     UpdateLifecycle update_lifecycle = update_state::Idle{};
+    std::optional<ReleaseUpdateInfo> last_update_info;
+    std::optional<std::filesystem::path> pending_update_on_exit_installer;
+    std::atomic<bool> live_update_triggered{false};
     ProxiesSnapshot proxies_snap;
     std::optional<ConnectionsSnapshot> last_connections_snap;
     std::optional<DiagnosisReport> last_diag_report;
+    bool favicons_fetching = false;
     std::vector<DiscoveredExternalProfile> discovered_external_cache;
     ankerl::unordered_dense::map<std::string, DnsProbeResult> dns_probe_cache;
     std::vector<SyncSnapshotEntry> sync_snapshots_cache;
@@ -101,17 +153,22 @@ struct SessionController::Impl {
 
     RingBuffer<UiTrafficPoint, 60> traffic_ring;
     RingBuffer<UiLogRow, 500> logs_ring;
-    WorkbenchVm vm;
+    std::uint64_t last_down_bps = 0;
+    std::uint64_t last_up_bps = 0;
+    WorkbenchState vm;
     std::vector<RepairAction> last_repairs;
     std::uint8_t onboarding_step = 0;
     std::string onboarding_imported_name;
     std::atomic<bool> update_cancel{false};
     std::atomic<uint32_t> consecutive_proxy_failures{0};
 
-    ClashCoreManager core_mgr;
-    SystemProxyController sys_proxy;
-    ClashTrayHost tray;
     SubscriptionMonitors monitors;
+    TrafficStatsEngine traffic_stats;
+    StatsTimeRange stats_time_range = StatsTimeRange::Today;
+    StatsTrafficScope stats_scope = StatsTrafficScope::All;
+    StatsDimension stats_dimension = StatsDimension::App;
+    StatsSortBy stats_sort_by = StatsSortBy::TotalDesc;
+    std::string stats_search;
     TaskRunner pool{4};
 
     std::mutex ws_mu;
@@ -122,14 +179,20 @@ struct SessionController::Impl {
 
     void* main_hwnd = nullptr;
 
-    Impl(LaunchOptions opts, UiBridge br)
-        : options(std::move(opts)), bridge(std::move(br)) {
+    Impl(
+        LaunchOptions opts,
+        UiBridge br,
+        std::unique_ptr<PlatformHost> platform_host)
+        : options(std::move(opts)),
+          bridge(std::move(br)),
+          host(ensure_platform_host(std::move(platform_host))) {
+        cclash::i18n::set_system_language_zh(host->is_system_language_zh());
         vm.core_running = false;
         vm.system_proxy = false;
         vm.tun_enabled = false;
         vm.endpoint_status = UiCheckStatus::Pending;
-        vm.dl_speed = "0 B/s";
-        vm.ul_speed = "0 B/s";
+        vm.download_speed = "0 B/s";
+        vm.upload_speed = "0 B/s";
         vm.sparkline_peak_label = "1 KB/s";
         vm.active_connections_count = 0;
         vm.total_traffic = "0 B";
@@ -148,7 +211,7 @@ struct SessionController::Impl {
         shutdown();
     }
 
-    [[nodiscard]] const CoreRunningInfo* running_info_locked() const noexcept {
+    [[nodiscard]] const KernelRunningInfo* running_info_locked() const noexcept {
         if (const auto* r = std::get_if<kernel_state::Running>(&kernel_state)) {
             return &r->info;
         }
@@ -169,6 +232,17 @@ struct SessionController::Impl {
         sync_snapshots_cache = list_sync_snapshots(data_dir);
     }
 
+    void refresh_stats_vm_locked() {
+        vm.stats = traffic_stats.build_snapshot(
+            stats_time_range,
+            stats_scope,
+            stats_dimension,
+            stats_sort_by,
+            stats_search,
+            current_unix_secs(),
+            is_zh());
+    }
+
     void init_storage_and_settings() {
         std::lock_guard lock(mu);
         if (options.isolated) {
@@ -177,7 +251,7 @@ struct SessionController::Impl {
             const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
             data_dir = base / std::format("cclash-isolated-{}-{}", ts, g_isolated_seq.fetch_add(1));
             std::filesystem::create_directories(data_dir, ec);
-            settings = ClashSettings{};
+            settings = json::app_settings_from_json({}, host->target_platform());
             if (auto port = allocate_free_loopback_port()) {
                 settings.mixed_port = *port;
             }
@@ -186,15 +260,17 @@ struct SessionController::Impl {
             settings.autostart = false;
             settings.register_clash_scheme = false;
             settings.auto_start_core = true;
-            settings.onboarding_completed = !options.force_oobe;
+            settings.onboarding_completed = !options.force_onboarding;
         } else {
-            data_dir = default_data_dir();
-            settings = load_settings(data_dir);
-            if (options.force_oobe) {
+            data_dir = host->data_dir();
+            settings = load_settings(data_dir, host->target_platform());
+            if (options.force_onboarding) {
                 settings.onboarding_completed = false;
             }
-            settings.autostart = is_autostart_enabled();
-            settings.register_clash_scheme = is_clash_scheme_registered();
+            if (host->target_platform() == TargetPlatform::Windows) {
+                settings.autostart = host->is_auto_start_enabled();
+                settings.register_clash_scheme = host->is_clash_scheme_registered();
+            }
         }
 
         set_ui_lang(settings.language);
@@ -214,6 +290,27 @@ struct SessionController::Impl {
         }
         refresh_active_yaml_cache_locked();
         refresh_sync_snapshots_locked();
+        if (!options.isolated) {
+            (void)traffic_stats.load(data_dir / "traffic_stats.json");
+        }
+        refresh_stats_vm_locked();
+    }
+
+    void sync_background_jobs_locked() {
+        if (options.isolated) return;
+        const std::int32_t sub_h =
+            settings.auto_update_subscriptions
+                ? static_cast<std::int32_t>(settings.subscription_update_interval_hours)
+                : 0;
+        const std::int32_t sync_h =
+            (settings.webdav.enabled && settings.webdav.scheduled_sync)
+                ? static_cast<std::int32_t>(settings.webdav.sync_interval_hours)
+                : 0;
+        const std::int32_t geo_h =
+            settings.auto_update_geodata
+                ? static_cast<std::int32_t>(settings.geodata_update_interval_hours)
+                : 0;
+        host->schedule_background_jobs(sub_h, sync_h, geo_h, settings.autostart);
     }
 
     void persist_settings_locked(bool notify_sync = true) {
@@ -231,7 +328,7 @@ struct SessionController::Impl {
             (void)clear_runtime_state(data_dir);
             return;
         }
-        ClashRuntimeState rt;
+        KernelRuntimeState rt;
         rt.running = true;
         rt.controller_addr = info->controller_addr;
         rt.secret = info->secret;
@@ -255,8 +352,7 @@ struct SessionController::Impl {
     }
 
     void rebuild_vm_static_locked() {
-        const bool svc_installed =
-            (!options.isolated) && (query_tun_service_status() != TunServiceStatus::NotInstalled);
+        const bool svc_installed = (!options.isolated) && host->is_tun_service_installed();
         const std::string eff_theme = effective_theme_preset_locked();
         project_static_state(
             vm,
@@ -272,7 +368,42 @@ struct SessionController::Impl {
                 onboarding_imported_name,
                 &dns_probe_cache,
                 sync_snapshots_cache,
+                &last_update_info,
             });
+        refresh_stats_vm_locked();
+        ensure_websites_initialized_locked();
+    }
+
+    void ensure_websites_initialized_locked() {
+        const auto targets = default_mainstream_websites();
+        const bool zh = is_zh();
+        if (vm.diag.websites.empty()) {
+            vm.diag.websites.reserve(targets.size());
+            for (const auto& t : targets) {
+                vm.diag.websites.push_back(UiWebsiteProbeCard{
+                    t.id,
+                    zh ? t.name_zh : t.name_en,
+                    t.host,
+                    t.category,
+                    t.overseas,
+                    WebsiteProbeStatus::Untested,
+                    0u,
+                    0u,
+                });
+            }
+            return;
+        }
+        for (auto& card : vm.diag.websites) {
+            for (const auto& t : targets) {
+                if (card.id == t.id) {
+                    card.name = zh ? t.name_zh : t.name_en;
+                    card.host = t.host;
+                    card.category = t.category;
+                    card.overseas = t.overseas;
+                    break;
+                }
+            }
+        }
     }
 
     void rebuild_groups_locked() {
@@ -338,13 +469,17 @@ struct SessionController::Impl {
         vm.can_go_forward = (tab_history_idx + 1 < tab_history.size());
 
         if (tab == UiTab::Settings) {
-            vm.settings.service_installed =
-                (!options.isolated) && (query_tun_service_status() != TunServiceStatus::NotInstalled);
+            vm.settings.service_installed = (!options.isolated) && host->is_tun_service_installed();
         } else if (tab == UiTab::Sync) {
             refresh_sync_snapshots_locked();
             project_sync_page(vm, settings.webdav, sync_snapshots_cache);
+        } else if (tab == UiTab::Stats) {
+            refresh_stats_vm_locked();
         }
-        return (tab == UiTab::Diagnostics && vm.diag.groups.empty() && !vm.diag.running);
+        return (tab == UiTab::Diagnostics &&
+                vm.diag.active_tab == DiagnosticsTab::Link &&
+                vm.diag.groups.empty() &&
+                !vm.diag.running);
     }
 
     void schedule_ui_sync() {
@@ -360,17 +495,17 @@ struct SessionController::Impl {
                 return;
             }
             ui_sync_pending.store(false, std::memory_order_release);
-            WorkbenchVm vm_copy;
-            TrayStateSnapshot tray_snap;
+            WorkbenchState vm_copy;
+            HostTrayTelemetry tray_snap;
             {
                 std::lock_guard lock(mu);
                 vm_copy = vm;
                 vm_copy.traffic_history = traffic_ring.to_vector();
                 vm_copy.logs = logs_ring.to_vector();
-                tray_snap = build_tray_snapshot(vm, settings);
+                tray_snap = build_tray_telemetry(vm, settings, last_down_bps, last_up_bps);
             }
             if (bridge.apply_vm) bridge.apply_vm(vm_copy);
-            tray.update_state(std::move(tray_snap));
+            host->update_tray_or_notification(std::move(tray_snap));
         });
     }
 
@@ -398,7 +533,7 @@ struct SessionController::Impl {
     }
 
     void record_current_state_snapshot(std::string_view title, bool is_cloud) {
-        ClashSettings st_copy;
+        AppSettings st_copy;
         std::filesystem::path dir;
         {
             std::lock_guard lk(mu);
@@ -416,29 +551,14 @@ struct SessionController::Impl {
         schedule_ui_sync();
     }
 
-    std::optional<ClashApiClient> current_api_client() {
-        std::string addr;
-        std::string secret;
-        {
-            std::lock_guard lock(mu);
-            const auto* info = running_info_locked();
-            if (!info) return std::nullopt;
-            addr = info->controller_addr;
-            secret = info->secret;
-        }
-        auto cli = ClashApiClient::create(addr, secret);
-        if (!cli) return std::nullopt;
-        return std::move(*cli);
-    }
-
     struct ActiveYamlBundle {
         std::string primary_yaml;
-        std::vector<FusedSubscriptionSource> extra_sources;
+        std::vector<SubscriptionSource> extra_sources;
         bool primary_health_unusable = false;
     };
 
     ActiveYamlBundle gather_active_yaml_bundle() {
-        ClashSettings st_copy;
+        AppSettings st_copy;
         std::vector<ProfileEntry> prof_copy;
         std::filesystem::path dir;
         {
@@ -468,9 +588,9 @@ struct SessionController::Impl {
         if (st_copy.multi_sub_fusion_enabled) {
             for (const auto& p : prof_copy) {
                 if (st_copy.active_profile_id && p.id == *st_copy.active_profile_id) continue;
-                if (p.fusion_role == SubFusionRole::Excluded) continue;
+                if (p.fusion_role == SubscriptionFusionRole::Excluded) continue;
                 if (auto y = store.read_yaml(p.id); y && !y->empty()) {
-                    bundle.extra_sources.push_back(FusedSubscriptionSource{
+                    bundle.extra_sources.push_back(SubscriptionSource{
                         p.id,
                         p.name,
                         p.fusion_role,
@@ -494,7 +614,7 @@ struct SessionController::Impl {
         ws_cancel.reset();
     }
 
-    void start_ws_streams(const CoreRunningInfo& info) {
+    void start_ws_streams(const KernelRunningInfo& info) {
         stop_ws_streams();
         LogLevel log_level = LogLevel::Info;
         {
@@ -511,21 +631,23 @@ struct SessionController::Impl {
             while (!cancel->load(std::memory_order_acquire) && alive_tok->load(std::memory_order_acquire)) {
                 (void)stream_ws_text_frames(cfg, *cancel, [&](std::string_view frame) {
                     if (cancel->load(std::memory_order_acquire)) return;
-                    auto tick = json::parse_traffic_yyjson(frame);
+                    auto tick = json::parse_traffic_json(frame);
                     if (!tick) return;
                     const auto now = std::chrono::steady_clock::now();
                     {
                         std::lock_guard lk(mu);
-                        vm.dl_speed = format_speed(tick->down_bps);
-                        vm.ul_speed = format_speed(tick->up_bps);
+                        last_down_bps = tick->download_bps;
+                        last_up_bps = tick->upload_bps;
+                        vm.download_speed = format_speed(tick->download_bps);
+                        vm.upload_speed = format_speed(tick->upload_bps);
                         traffic_ring.push(UiTrafficPoint{
-                            static_cast<double>(tick->down_bps),
-                            static_cast<double>(tick->up_bps),
+                            static_cast<double>(tick->download_bps),
+                            static_cast<double>(tick->upload_bps),
                         });
                         double peak = 1024.0;
                         for (std::size_t i = 0; i < traffic_ring.size(); ++i) {
                             const auto& pt = traffic_ring[i];
-                            peak = std::max({peak, pt.down_bps, pt.up_bps});
+                            peak = std::max({peak, pt.download_bps, pt.upload_bps});
                         }
                         vm.sparkline_peak_label = format_speed(static_cast<uint64_t>(peak));
                     }
@@ -544,18 +666,37 @@ struct SessionController::Impl {
         ws_connections = std::jthread([this, alive_tok = alive, cancel, addr = info.controller_addr, secret = info.secret]() {
             WsStreamConfig cfg{addr, "/connections", secret};
             auto last_ui = std::chrono::steady_clock::now() - std::chrono::seconds(2);
+            auto last_stats_ui = last_ui;
+            auto last_stats_save = std::chrono::steady_clock::now();
             while (!cancel->load(std::memory_order_acquire) && alive_tok->load(std::memory_order_acquire)) {
                 (void)stream_ws_text_frames(cfg, *cancel, [&](std::string_view frame) {
                     if (cancel->load(std::memory_order_acquire)) return;
                     const auto now = std::chrono::steady_clock::now();
                     if (now - last_ui < std::chrono::milliseconds(850)) return;
-                    auto snap = json::parse_connections_yyjson(frame);
+                    auto snap = json::parse_connections_json(frame);
                     if (!snap) return;
                     last_ui = now;
+
+                    // Always ingest into TrafficStatsEngine even when Connections list is paused!
+                    const int64_t now_unix = current_unix_secs();
+                    traffic_stats.ingest_connections(*snap, now_unix);
+                    if (!options.isolated && now - last_stats_save >= std::chrono::seconds(60)) {
+                        last_stats_save = now;
+                        std::filesystem::path stats_path;
+                        {
+                            std::lock_guard lk(mu);
+                            stats_path = data_dir / "traffic_stats.json";
+                        }
+                        (void)traffic_stats.save_if_dirty(stats_path);
+                    }
 
                     std::lock_guard lk(mu);
                     vm.active_connections_count = static_cast<std::uint32_t>(snap->connections.size());
                     vm.total_traffic = format_bytes(snap->download_total + snap->upload_total);
+                    if (vm.active_tab == UiTab::Stats && now - last_stats_ui >= std::chrono::seconds(1)) {
+                        last_stats_ui = now;
+                        refresh_stats_vm_locked();
+                    }
                     if (!vm.connections_paused) {
                         const bool loc_zh = settings.localize_terms && is_zh();
                         vm.connections = project_connections(*snap, loc_zh);
@@ -577,7 +718,7 @@ struct SessionController::Impl {
             while (!cancel->load(std::memory_order_acquire) && alive_tok->load(std::memory_order_acquire)) {
                 (void)stream_ws_text_frames(cfg, *cancel, [&](std::string_view frame) {
                     if (cancel->load(std::memory_order_acquire)) return;
-                    auto entry = json::parse_log_yyjson(frame);
+                    auto entry = json::parse_log_json(frame);
                     if (!entry || entry->payload.empty()) return;
 
                     if (entry->level >= LogLevel::Warning &&
@@ -614,9 +755,8 @@ struct SessionController::Impl {
     void refresh_proxies_async() {
         pool.post([this, alive_tok = alive]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
-            auto api = current_api_client();
-            if (!api) return;
-            if (auto snap = api->get_proxies()) {
+            if (!kernel.is_running()) return;
+            if (auto snap = kernel.query_proxies()) {
                 std::lock_guard lk(mu);
                 proxies_snap = std::move(*snap);
                 rebuild_groups_locked();
@@ -631,7 +771,7 @@ struct SessionController::Impl {
                 shutting_down.load(std::memory_order_acquire)) {
                 return;
             }
-            ClashSettings st_copy;
+            AppSettings st_copy;
             std::filesystem::path dir;
             std::optional<std::filesystem::path> exe_path;
             {
@@ -642,40 +782,25 @@ struct SessionController::Impl {
                 exe_path = core_exe;
             }
 
-            if (!exe_path) {
-                if (auto probed = discover_existing_core(dir, st_copy.core_path)) {
-                    exe_path = probed->path;
-                    std::lock_guard lk(mu);
-                    core_exe = probed->path;
-                }
-            }
-            if (!exe_path) {
-                {
-                    std::lock_guard lk(mu);
-                    kernel_state = kernel_state::Fault{"Bundled Mihomo core not found"};
-                }
-                show_toast(std::string(tr("未找到内置 Mihomo 内核", "Bundled Mihomo core not found")), true);
-                return;
-            }
-
-            ensure_bundled_geodata_seeded(*exe_path, dir);
+            ensure_bundled_geodata_seeded(exe_path.value_or(std::filesystem::path{}), dir);
             stop_ws_streams();
             if (using_tun_service) {
-                (void)client_service_stop_core();
+                host->stop_core_via_tun_service();
                 using_tun_service = false;
+                kernel.clear_running_info();
             }
-            core_mgr.stop();
+            kernel.stop();
 
             const auto bundle = gather_active_yaml_bundle();
-            std::expected<CoreRunningInfo, std::string> started = std::unexpected(std::string("not started"));
+            std::expected<KernelRunningInfo, std::string> started = std::unexpected(std::string("not started"));
             std::optional<std::string> tun_fallback_error;
-            const bool elevated = is_process_elevated();
+            const bool elevated = host->is_elevated();
             const bool can_use_service =
-                !options.isolated && st_copy.tun_enabled && !elevated &&
-                (query_tun_service_status() == TunServiceStatus::Running);
+                !options.isolated && host->supports_tun_service() && st_copy.tun_enabled &&
+                !elevated && host->is_tun_service_running();
             if (can_use_service) {
-                started = client_service_start_core(
-                    *exe_path,
+                started = host->start_core_via_tun_service(
+                    exe_path.value_or(std::filesystem::path{}),
                     dir,
                     bundle.primary_yaml,
                     st_copy,
@@ -683,12 +808,13 @@ struct SessionController::Impl {
                     bundle.primary_health_unusable);
                 if (started) {
                     using_tun_service = true;
+                    kernel.attach_running_info(*started);
                 } else {
                     tun_fallback_error = started.error();
                 }
             }
             if (!started) {
-                if (st_copy.tun_enabled && !elevated) {
+                if (host->supports_tun_service() && st_copy.tun_enabled && !elevated) {
                     if (!tun_fallback_error) {
                         tun_fallback_error = std::string(
                             tr("TUN 服务未就绪，已回退普通代理模式", "TUN service unavailable, fell back to standard proxy mode"));
@@ -701,13 +827,13 @@ struct SessionController::Impl {
                         persist_settings_locked(false);
                     }
                 }
-                started = core_mgr.start(
-                    *exe_path,
-                    dir,
-                    bundle.primary_yaml,
-                    st_copy,
-                    bundle.extra_sources,
-                    bundle.primary_health_unusable);
+                KernelStartRequest start_req;
+                start_req.data_dir = dir;
+                start_req.profile_yaml = bundle.primary_yaml;
+                start_req.settings = st_copy;
+                start_req.extra_sources = bundle.extra_sources;
+                start_req.primary_health_unusable = bundle.primary_health_unusable;
+                started = kernel.start(start_req);
             }
 
             if (!started) {
@@ -723,11 +849,11 @@ struct SessionController::Impl {
                 return;
             }
 
-            CoreRunningInfo info = *started;
+            KernelRunningInfo info = *started;
             if (!options.isolated) {
                 const std::string synthesized = synthesize_runtime_yaml(
                     bundle.primary_yaml, st_copy, info.controller_addr, info.secret,
-                    bundle.extra_sources, bundle.primary_health_unusable);
+                    bundle.extra_sources, bundle.primary_health_unusable, host->target_platform());
                 (void)save_last_known_good_yaml(dir, synthesized);
             }
 
@@ -735,16 +861,17 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 kernel_state = kernel_state::Running{info};
                 vm.core_running = true;
-                vm.tun_enabled = st_copy.tun_enabled;
+                vm.tun_enabled = st_copy.tun_enabled || (host->target_platform() == TargetPlatform::Android);
                 vm.endpoint_status = UiCheckStatus::Ok;
                 vm.kernel_version = info.version;
-                vm.settings.kernel_version = strip_mihomo_prefix(info.version);
+                vm.settings.kernel_version = format_kernel_version(info.version);
                 save_runtime_state_locked();
             }
 
-            if (enable_sys_proxy_if_configured && !options.isolated && st_copy.system_proxy_enabled) {
-                if (wait_for_local_port(st_copy.mixed_port, std::chrono::milliseconds(3000))) {
-                    if (auto r = sys_proxy.enable(st_copy.mixed_port, st_copy.system_proxy_bypass)) {
+            if (enable_sys_proxy_if_configured && !options.isolated && host->supports_system_proxy() &&
+                st_copy.system_proxy_enabled) {
+                if (host->wait_for_local_port(st_copy.mixed_port, std::chrono::milliseconds(3000))) {
+                    if (auto r = host->enable_system_proxy(st_copy.mixed_port, st_copy.system_proxy_bypass)) {
                         std::lock_guard lk(mu);
                         vm.system_proxy = true;
                         save_runtime_state_locked();
@@ -753,14 +880,12 @@ struct SessionController::Impl {
             }
 
             if (st_copy.region_lock_scope != RegionLockScope::Off && !st_copy.primary_locked_region.empty()) {
-                if (auto api = ClashApiClient::create(info.controller_addr, info.secret)) {
-                    if (auto ps = api->get_proxies()) {
-                        for (const auto& g : ps->groups) {
-                            if (g.hidden || g.group_type.kind != ProxyGroupTypeKind::Selector) continue;
-                            if (std::find(g.all.begin(), g.all.end(), "__cclash_primary_lock__") != g.all.end()) {
-                                (void)api->select_proxy(g.name, "__cclash_primary_lock__");
-                                break;
-                            }
+                if (auto ps = kernel.query_proxies()) {
+                    for (const auto& g : ps->groups) {
+                        if (g.hidden || g.group_type.kind != ProxyGroupTypeKind::Selector) continue;
+                        if (std::find(g.all.begin(), g.all.end(), "__cclash_primary_lock__") != g.all.end()) {
+                            (void)kernel.select_proxy(g.name, "__cclash_primary_lock__");
+                            break;
                         }
                     }
                 }
@@ -768,7 +893,9 @@ struct SessionController::Impl {
 
             schedule_ui_sync();
             refresh_proxies_async();
-            start_ws_streams(info);
+            if (!info.controller_addr.empty()) {
+                start_ws_streams(info);
+            }
 
             if (tun_fallback_error) {
                 show_toast(*tun_fallback_error, true, 4500);
@@ -776,11 +903,120 @@ struct SessionController::Impl {
         });
     }
 
+    void stop_core_async() {
+        pool.post([this, alive_tok = alive]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            stop_ws_streams();
+            if (using_tun_service) {
+                host->stop_core_via_tun_service();
+                using_tun_service = false;
+                kernel.clear_running_info();
+            }
+            kernel.stop();
+            uint16_t port = 7897;
+            {
+                std::lock_guard lk(mu);
+                port = settings.mixed_port;
+            }
+            if (!options.isolated && host->is_system_proxy_active()) {
+                (void)host->disable_system_proxy(port);
+            }
+            {
+                std::lock_guard lk(mu);
+                kernel_state = kernel_state::Stopped{};
+                vm.core_running = false;
+                vm.system_proxy = false;
+                vm.tun_enabled = false;
+                vm.endpoint_status = UiCheckStatus::Pending;
+                vm.download_speed = "0 B/s";
+                vm.upload_speed = "0 B/s";
+                vm.active_connections_count = 0;
+                last_down_bps = 0;
+                last_up_bps = 0;
+                save_runtime_state_locked();
+            }
+            schedule_ui_sync();
+        });
+    }
+
+    void toggle_vpn_core() {
+        bool running = false;
+        {
+            std::lock_guard lk(mu);
+            running = vm.core_running;
+        }
+        if (running) {
+            stop_core_async();
+        } else {
+            start_core_async(true);
+        }
+    }
+
+    void refresh_exit_ip_async() {
+        {
+            std::lock_guard lk(mu);
+            vm.exit_ip_text = std::string(tr("检测中...", "Probing..."));
+        }
+        schedule_ui_sync();
+        pool.post([this, alive_tok = alive]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            uint16_t port = 7897;
+            {
+                std::lock_guard lk(mu);
+                port = settings.mixed_port;
+            }
+            auto res = probe_exit_ip(port);
+            {
+                std::lock_guard lk(mu);
+                vm.exit_ip_text = res ? res->compact_label() : std::string(tr("获取失败", "Probe failed"));
+            }
+            schedule_ui_sync();
+        });
+    }
+
+    void update_geodata_now_async() {
+        pool.post([this, alive_tok = alive]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            std::filesystem::path dir;
+            uint16_t port = 7897;
+            {
+                std::lock_guard lk(mu);
+                dir = host->geodata_dir();
+                port = settings.mixed_port;
+            }
+            auto r = update_geodata_files(dir, port);
+            if (!r) show_toast(r.error(), true);
+            else show_toast(std::string(tr("Geo 数据库更新完成", "GeoData updated")), false);
+        });
+    }
+
+    void select_region_lock_apply(std::string reg) {
+        const std::string target = trim_copy(reg);
+        {
+            std::lock_guard lk(mu);
+            if (iequals(settings.primary_locked_region, target) || target.empty()) {
+                settings.primary_locked_region.clear();
+            } else {
+                settings.primary_locked_region = target;
+                if (settings.region_lock_scope == RegionLockScope::Off) {
+                    settings.region_lock_scope = RegionLockScope::CurrentSubscription;
+                    settings.sticky_guard_mode = StickyGuardMode::SameRegionFallback;
+                }
+            }
+            vm.settings.primary_locked_region = settings.primary_locked_region;
+            vm.settings.region_lock_scope = settings.region_lock_scope;
+            vm.settings.sticky_guard_mode = settings.sticky_guard_mode;
+            persist_settings_locked();
+        }
+        schedule_ui_sync();
+        hot_reload_core_async(false);
+    }
+
     void hot_reload_core_async(bool restart_if_stopped = false, bool run_canary = false) {
         pool.post([this, alive_tok = alive, restart_if_stopped, run_canary]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
-            std::optional<CoreRunningInfo> info;
-            ClashSettings st_copy;
+            std::optional<KernelRunningInfo> info;
+            AppSettings st_copy;
             std::filesystem::path dir;
             std::optional<std::filesystem::path> exe;
             {
@@ -804,7 +1040,7 @@ struct SessionController::Impl {
                     !report.syntax_ok || (!report.host_offline && !report.proxy_ok && !report.failure_reason.empty());
                 if (blocked) {
                     if (auto lkg = load_last_known_good_yaml(dir)) {
-                        (void)write_atomic_string(info->runtime_yaml_path, *lkg);
+                        (void)cbase::write_text_file_atomic(info->runtime_yaml_path, *lkg);
                     }
                     show_toast(
                         std::format("{}{}",
@@ -817,17 +1053,15 @@ struct SessionController::Impl {
 
             const std::string synthesized = synthesize_runtime_yaml(
                 bundle.primary_yaml, st_copy, info->controller_addr, info->secret,
-                bundle.extra_sources, bundle.primary_health_unusable);
-            if (auto wr = write_atomic_string(info->runtime_yaml_path, synthesized); !wr) {
+                bundle.extra_sources, bundle.primary_health_unusable, host->target_platform());
+            if (auto wr = cbase::write_text_file_atomic(info->runtime_yaml_path, synthesized); !wr) {
                 show_toast(wr.error(), true);
                 return;
             }
-            auto api = ClashApiClient::create(info->controller_addr, info->secret);
-            if (!api) return;
-            if (auto rel = api->reload_config(info->runtime_yaml_path); !rel) {
+            if (auto rel = kernel.reload(info->runtime_yaml_path); !rel) {
                 if (auto lkg = load_last_known_good_yaml(dir)) {
-                    (void)write_atomic_string(info->runtime_yaml_path, *lkg);
-                    (void)api->reload_config(info->runtime_yaml_path);
+                    (void)cbase::write_text_file_atomic(info->runtime_yaml_path, *lkg);
+                    (void)kernel.reload(info->runtime_yaml_path);
                     show_toast(std::string(tr("配置重载失败，已自动回退到上次可用配置",
                                               "Reload failed, rolled back to last known good config")),
                                true, 4500);
@@ -837,11 +1071,11 @@ struct SessionController::Impl {
                 return;
             }
             if (st_copy.region_lock_scope != RegionLockScope::Off && !st_copy.primary_locked_region.empty()) {
-                if (auto ps = api->get_proxies()) {
+                if (auto ps = kernel.query_proxies()) {
                     for (const auto& g : ps->groups) {
                         if (g.hidden || g.group_type.kind != ProxyGroupTypeKind::Selector) continue;
                         if (std::find(g.all.begin(), g.all.end(), "__cclash_primary_lock__") != g.all.end()) {
-                            (void)api->select_proxy(g.name, "__cclash_primary_lock__");
+                            (void)kernel.select_proxy(g.name, "__cclash_primary_lock__");
                             break;
                         }
                     }
@@ -859,6 +1093,7 @@ struct SessionController::Impl {
     }
 
     void toggle_system_proxy(bool enable) {
+        if (!host->supports_system_proxy()) return;
         if (options.isolated) {
             show_toast(std::string(tr("隔离模式不修改全局系统代理", "Isolated mode does not modify global system proxy")), false);
             return;
@@ -873,16 +1108,16 @@ struct SessionController::Impl {
                 bypass = settings.system_proxy_bypass;
             }
             if (enable) {
-                if (!wait_for_local_port(port, std::chrono::milliseconds(1500))) {
+                if (!host->wait_for_local_port(port, std::chrono::milliseconds(1500))) {
                     show_toast(std::string(tr("内核端口尚未就绪", "Core proxy port is not listening")), true);
                     return;
                 }
-                if (auto r = sys_proxy.enable(port, bypass); !r) {
+                if (auto r = host->enable_system_proxy(port, bypass); !r) {
                     show_toast(r.error(), true);
                     return;
                 }
             } else {
-                (void)sys_proxy.disable_and_restore_for_port(port);
+                (void)host->disable_system_proxy(port);
             }
             {
                 std::lock_guard lk(mu);
@@ -900,26 +1135,29 @@ struct SessionController::Impl {
             show_toast(std::string(tr("隔离模式已禁用 TUN 虚拟网卡", "TUN is disabled in isolated mode")), false);
             return;
         }
+        if (!host->supports_tun_service()) {
+            if (enable) start_core_async(false);
+            else stop_core_async();
+            return;
+        }
         pool.post([this, alive_tok = alive, enable]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
             if (enable) {
-                if (!is_process_elevated()) {
+                if (!host->is_elevated()) {
                     const bool svc_ready =
-                        (query_tun_service_status() == TunServiceStatus::Running) &&
-                        client_probe_service().has_value();
+                        host->is_tun_service_running() && host->probe_tun_service_ipc();
                     if (!svc_ready) {
                         show_toast(
                             std::string(tr("正在请求管理员权限以开启 TUN...",
                                            "Requesting administrator permission for TUN...")),
                             false, 3500);
-                        const auto elev = ensure_tun_service_ready_with_uac(main_hwnd);
-                        if (elev.status == ElevationResult::Canceled) {
+                        const auto elev = host->ensure_tun_ready(main_hwnd);
+                        if (elev.status == domain::ElevationStatus::Canceled) {
                             {
                                 std::lock_guard lk(mu);
                                 settings.tun_enabled = false;
                                 vm.tun_enabled = false;
-                                vm.settings.service_installed =
-                                    (query_tun_service_status() != TunServiceStatus::NotInstalled);
+                                vm.settings.service_installed = host->is_tun_service_installed();
                             }
                             schedule_ui_sync();
                             show_toast(
@@ -933,8 +1171,7 @@ struct SessionController::Impl {
                                 std::lock_guard lk(mu);
                                 settings.tun_enabled = false;
                                 vm.tun_enabled = false;
-                                vm.settings.service_installed =
-                                    (query_tun_service_status() != TunServiceStatus::NotInstalled);
+                                vm.settings.service_installed = host->is_tun_service_installed();
                             }
                             schedule_ui_sync();
                             show_toast(
@@ -958,13 +1195,12 @@ struct SessionController::Impl {
                     }
                     schedule_ui_sync();
 
-                    auto api = current_api_client();
-                    if (!using_tun_service || !api.has_value()) {
+                    if (!using_tun_service || !kernel.is_running()) {
                         start_core_async(false);
                         show_toast(std::string(tr("TUN 已开启", "TUN enabled")), false, 2800);
                         return;
                     }
-                    if (auto r = api->patch_tun(true, stack); !r) {
+                    if (auto r = kernel.set_tun(true, stack); !r) {
                         start_core_async(false);
                     } else {
                         std::lock_guard lk(mu);
@@ -985,8 +1221,8 @@ struct SessionController::Impl {
                 }
                 schedule_ui_sync();
 
-                if (auto api = current_api_client()) {
-                    if (auto r = api->patch_tun(true, stack); !r) {
+                if (kernel.is_running()) {
+                    if (auto r = kernel.set_tun(true, stack); !r) {
                         start_core_async(false);
                     } else {
                         std::lock_guard lk(mu);
@@ -1010,8 +1246,8 @@ struct SessionController::Impl {
             }
             schedule_ui_sync();
 
-            if (auto api = current_api_client()) {
-                if (auto r = api->patch_tun(false, stack); !r) {
+            if (kernel.is_running()) {
+                if (auto r = kernel.set_tun(false, stack); !r) {
                     start_core_async(false);
                     return;
                 }
@@ -1026,8 +1262,8 @@ struct SessionController::Impl {
     void set_proxy_mode(ProxyMode mode) {
         pool.post([this, alive_tok = alive, mode]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
-            if (auto api = current_api_client()) {
-                if (auto r = api->patch_mode(mode); !r) {
+            if (kernel.is_running()) {
+                if (auto r = kernel.set_mode(mode); !r) {
                     show_toast(r.error(), true);
                     return;
                 }
@@ -1046,9 +1282,8 @@ struct SessionController::Impl {
     void select_node(const std::string& group, const std::string& node) {
         pool.post([this, alive_tok = alive, group, node]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
-            auto api = current_api_client();
-            if (!api) return;
-            if (auto r = api->select_proxy(group, node); !r) {
+            if (!kernel.is_running()) return;
+            if (auto r = kernel.select_proxy(group, node); !r) {
                 show_toast(r.error(), true);
                 return;
             }
@@ -1062,9 +1297,9 @@ struct SessionController::Impl {
                 }
             }
             if (close_old) {
-                (void)api->close_all_connections();
+                (void)kernel.close_all_connections();
             }
-            if (auto snap = api->get_proxies()) {
+            if (auto snap = kernel.query_proxies()) {
                 std::lock_guard lk(mu);
                 proxies_snap = std::move(*snap);
                 rebuild_groups_locked();
@@ -1085,19 +1320,20 @@ struct SessionController::Impl {
         {
             std::lock_guard lk(mu);
             if (vm.diag.running) return;
-            vm.diag = UiDiagState{};
             vm.diag.running = true;
+            vm.diag.elapsed_ms = 0;
             vm.diag.overall_status = UiCheckStatus::Running;
             vm.diag.headline = std::string(tr("正在分层检测本机配置、网络与节点...", "Running layered network diagnostics..."));
             vm.diag.hops = {
                 {std::string(tr("本机配置", "Local Config")), std::string(tr("检测中...", "Checking...")), UiCheckStatus::Running},
                 {std::string(tr("当前网络", "Network")), std::string(tr("检测中...", "Checking...")), UiCheckStatus::Running},
-                {std::string(tr("订阅与节点", "Proxy Nodes")), std::string(tr("检测中...", "Checking...")), UiCheckStatus::Running},
+                {std::string(tr("代理节点", "Proxy Nodes")), std::string(tr("检测中...", "Checking...")), UiCheckStatus::Running},
             };
+            vm.diag.repairs.clear();
             vm.diag.groups = {
                 {std::string(tr("本机配置", "Local Config")), "...", false, {}},
                 {std::string(tr("当前网络", "Network")), "...", false, {}},
-                {std::string(tr("订阅与节点", "Proxy Nodes")), "...", false, {}},
+                {std::string(tr("代理节点", "Proxy Nodes")), "...", false, {}},
             };
             last_repairs.clear();
             last_diag_report.reset();
@@ -1134,7 +1370,7 @@ struct SessionController::Impl {
                 if (chk.layer == "network") gidx = 1;
                 else if (chk.layer == "subscription") gidx = 2;
 
-                UiDiagCheck u;
+                UiDiagnosticCheck u;
                 u.label = diag_check_label(chk.id, chk.title_key);
                 u.detail = chk.detail;
                 u.detail_mono = (chk.id == "core" || chk.id == "core_process" || chk.id == "mixed_port" ||
@@ -1142,8 +1378,10 @@ struct SessionController::Impl {
                                  chk.id == "direct_https");
                 u.status = to_ui_check_status(chk.status);
                 if (chk.status == CheckStatus::Fail) {
-                    u.badge_text = std::string(tr("异常", "Fail"));
-                } else if (chk.status == CheckStatus::Warn) {
+                    u.badge_text = (chk.id == "current_node" && !chk.latency_ms)
+                                       ? std::string(tr("超时", "Timeout"))
+                                       : std::string(tr("异常", "Fail"));
+                } else if (chk.status == CheckStatus::Warning) {
                     u.badge_text = chk.latency_ms ? std::format("{} ms", *chk.latency_ms)
                                                   : std::string(tr("警告", "Warn"));
                 } else if (chk.status == CheckStatus::Skipped) {
@@ -1177,6 +1415,198 @@ struct SessionController::Impl {
         });
     }
 
+    void hydrate_cached_favicons_locked() {
+        if (options.isolated) return;
+        const auto cache_dir = data_dir / "favicons";
+        for (auto& card : vm.diag.websites) {
+            if (card.favicon.valid()) continue;
+            if (auto cached = load_cached_favicon(cache_dir, card.id)) {
+                card.favicon = UiFaviconBitmap{
+                    cached->width,
+                    cached->height,
+                    cached->cache_hash,
+                    cached->dark_glyph,
+                    std::move(cached->bgra),
+                };
+            }
+        }
+    }
+
+    void ensure_website_favicons_async() {
+        std::vector<WebsiteProbeTarget> missing;
+        std::optional<uint16_t> proxy_port;
+        const std::filesystem::path cache_dir = data_dir / "favicons";
+        const bool persist = !options.isolated;
+        {
+            std::lock_guard lk(mu);
+            ensure_websites_initialized_locked();
+            hydrate_cached_favicons_locked();
+            if (favicons_fetching) return;
+            const auto all_targets = default_mainstream_websites();
+            for (const auto& t : all_targets) {
+                bool has_icon = false;
+                for (const auto& card : vm.diag.websites) {
+                    if (card.id == t.id) {
+                        has_icon = card.favicon.valid();
+                        break;
+                    }
+                }
+                if (!has_icon) missing.push_back(t);
+            }
+            if (missing.empty()) return;
+            favicons_fetching = true;
+            if (running_info_locked() != nullptr) {
+                proxy_port = settings.mixed_port;
+            }
+        }
+        schedule_ui_sync();
+
+        pool.post([this, alive_tok = alive, targets = std::move(missing), cache_dir, proxy_port, persist]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            auto on_each = [this, alive_tok](const std::string& id, DecodedFavicon icon) {
+                if (!alive_tok->load(std::memory_order_acquire) || !icon.valid()) return;
+                {
+                    std::lock_guard lk(mu);
+                    for (auto& card : vm.diag.websites) {
+                        if (card.id == id) {
+                            card.favicon = UiFaviconBitmap{
+                                icon.width,
+                                icon.height,
+                                icon.cache_hash,
+                                icon.dark_glyph,
+                                std::move(icon.bgra),
+                            };
+                            break;
+                        }
+                    }
+                }
+                schedule_ui_sync();
+            };
+            fetch_favicons_batch(targets, cache_dir, proxy_port, persist, on_each, 4000u, 6u);
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            {
+                std::lock_guard lk(mu);
+                favicons_fetching = false;
+            }
+            schedule_ui_sync();
+        });
+    }
+
+    void probe_all_websites_async() {
+        ensure_website_favicons_async();
+        std::optional<uint16_t> proxy_port;
+        std::vector<WebsiteProbeTarget> batch_targets;
+        {
+            std::lock_guard lk(mu);
+            if (vm.diag.websites_running) return;
+            ensure_websites_initialized_locked();
+
+            const auto all_targets = default_mainstream_websites();
+            const auto cat = vm.diag.site_category;
+            const std::string q = trim_copy(vm.diag.site_search);
+            ankerl::unordered_dense::set<std::string> selected_ids;
+            for (const auto& t : all_targets) {
+                if (cat != WebsiteCategory::All && t.category != cat) continue;
+                if (!q.empty()) {
+                    const bool hit = icontains(t.id, q) || icontains(t.name_zh, q) ||
+                                     icontains(t.name_en, q) || icontains(t.host, q) ||
+                                     icontains(website_category_label(t.category, true), q) ||
+                                     icontains(website_category_label(t.category, false), q);
+                    if (!hit) continue;
+                }
+                batch_targets.push_back(t);
+                selected_ids.insert(t.id);
+            }
+            if (batch_targets.empty()) return;
+
+            vm.diag.websites_running = true;
+            for (auto& card : vm.diag.websites) {
+                if (!selected_ids.contains(card.id)) continue;
+                card.status = WebsiteProbeStatus::Probing;
+                card.latency_ms = 0;
+                card.http_status = 0;
+            }
+            if (running_info_locked() != nullptr) {
+                proxy_port = settings.mixed_port;
+            }
+        }
+        schedule_ui_sync();
+
+        pool.post([this, alive_tok = alive, proxy_port, targets = std::move(batch_targets)]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            auto on_each = [this, alive_tok](const WebsiteProbeResult& res) {
+                if (!alive_tok->load(std::memory_order_acquire)) return;
+                {
+                    std::lock_guard lk(mu);
+                    for (auto& card : vm.diag.websites) {
+                        if (card.id == res.id) {
+                            card.status = res.status;
+                            card.latency_ms = res.latency_ms;
+                            card.http_status = res.http_status;
+                            break;
+                        }
+                    }
+                }
+                schedule_ui_sync();
+            };
+            (void)probe_websites_batch(targets, proxy_port, on_each, 4000u, 8u);
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            {
+                std::lock_guard lk(mu);
+                vm.diag.websites_running = false;
+            }
+            schedule_ui_sync();
+        });
+    }
+
+    void probe_single_website_async(const std::string& id) {
+        std::optional<WebsiteProbeTarget> found_target;
+        for (const auto& t : default_mainstream_websites()) {
+            if (t.id == id) {
+                found_target = t;
+                break;
+            }
+        }
+        if (!found_target) return;
+
+        std::optional<uint16_t> proxy_port;
+        {
+            std::lock_guard lk(mu);
+            ensure_websites_initialized_locked();
+            for (auto& card : vm.diag.websites) {
+                if (card.id == id) {
+                    if (card.status == WebsiteProbeStatus::Probing) return;
+                    card.status = WebsiteProbeStatus::Probing;
+                    card.latency_ms = 0;
+                    card.http_status = 0;
+                    break;
+                }
+            }
+            if (running_info_locked() != nullptr) {
+                proxy_port = settings.mixed_port;
+            }
+        }
+        schedule_ui_sync();
+
+        pool.post([this, alive_tok = alive, target = std::move(*found_target), proxy_port]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            const auto res = probe_single_website(target, proxy_port, 4000u);
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            {
+                std::lock_guard lk(mu);
+                for (auto& card : vm.diag.websites) {
+                    if (card.id == res.id) {
+                        card.status = res.status;
+                        card.latency_ms = res.latency_ms;
+                        card.http_status = res.http_status;
+                        break;
+                    }
+                }
+            }
+            schedule_ui_sync();
+        });
+    }
+
     void run_repair_by_id(const std::string& id) {
         std::optional<RepairAction> action;
         {
@@ -1205,8 +1635,8 @@ struct SessionController::Impl {
                         bypass = settings.system_proxy_bypass;
                         want_on = settings.system_proxy_enabled;
                     }
-                    (void)clear_stale_loopback_proxy(port);
-                    if (want_on) (void)sys_proxy.reassert(port, bypass);
+                    host->clear_stale_system_proxy(port);
+                    if (want_on && host->supports_system_proxy()) (void)host->reassert_system_proxy(port, bypass);
                     show_toast(std::string(tr("系统代理已修复", "System proxy repaired")), false);
                     run_diagnostics_async();
                 });
@@ -1232,7 +1662,7 @@ struct SessionController::Impl {
             const std::string trimmed = trim_copy(raw_input);
             if (trimmed.empty()) return;
 
-            ClashSettings st_copy;
+            AppSettings st_copy;
             std::filesystem::path dir;
             std::optional<std::filesystem::path> exe;
             {
@@ -1304,7 +1734,7 @@ struct SessionController::Impl {
     void update_profile_async(const std::string& id, bool silent_scheduled) {
         pool.post([this, alive_tok = alive, id, silent_scheduled]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
-            ClashSettings st_copy;
+            AppSettings st_copy;
             std::filesystem::path dir;
             std::optional<std::filesystem::path> exe;
             bool is_active = false;
@@ -1368,6 +1798,9 @@ struct SessionController::Impl {
                 std::holds_alternative<update_state::Downloading>(update_lifecycle)) {
                 return;
             }
+            if (silent && std::holds_alternative<update_state::Ready>(update_lifecycle)) {
+                return;
+            }
             update_lifecycle = update_state::Checking{};
             vm.settings.update_state = update_lifecycle;
         }
@@ -1375,12 +1808,18 @@ struct SessionController::Impl {
         pool.post([this, alive_tok = alive, silent]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
             uint16_t port = 0;
+            std::string etag;
+            std::string skipped_ver;
+            std::filesystem::path updates_dir;
             {
                 std::lock_guard lk(mu);
                 port = vm.core_running ? settings.mixed_port : 0;
+                if (silent) etag = settings.update_etag;
+                skipped_ver = settings.skipped_update_version;
+                updates_dir = data_dir / "updates";
             }
-            auto res = check_github_release(
-                ops::CCLASH_VERSION, port ? std::optional<uint16_t>(port) : std::nullopt);
+            const auto port_opt = port ? std::optional<uint16_t>(port) : std::nullopt;
+            auto res = check_github_release(engine::kAppVersion, port_opt, etag);
             if (!res) {
                 {
                     std::lock_guard lk(mu);
@@ -1391,24 +1830,296 @@ struct SessionController::Impl {
                 if (!silent) show_toast(res.error(), true);
                 return;
             }
+
+            const int64_t now_unix = current_unix_secs();
+            if (res->not_modified) {
+                {
+                    std::lock_guard lk(mu);
+                    settings.last_update_check_unix = now_unix;
+                    if (!res->etag.empty()) settings.update_etag = res->etag;
+                    persist_settings_locked(false);
+                    if (last_update_info && is_newer_version(engine::kAppVersion, last_update_info->version) &&
+                        !(silent && !skipped_ver.empty() && iequals(skipped_ver, last_update_info->version))) {
+                        update_lifecycle = update_state::Available{*last_update_info};
+                    } else {
+                        update_lifecycle = update_state::UpToDate{res->latest_version};
+                    }
+                    vm.settings.update_state = update_lifecycle;
+                }
+                schedule_ui_sync();
+                return;
+            }
+
+            if (res->available && res->update) {
+                const ReleaseUpdateInfo info = *res->update;
+                const bool skipped_match =
+                    silent && !skipped_ver.empty() && iequals(skipped_ver, info.version);
+                std::optional<std::filesystem::path> cached_installer;
+                if (!skipped_match) {
+                    cached_installer = find_verified_cached_installer(info, updates_dir, port_opt);
+                }
+
+                {
+                    std::lock_guard lk(mu);
+                    settings.last_update_check_unix = now_unix;
+                    if (!res->etag.empty()) settings.update_etag = res->etag;
+                    persist_settings_locked(false);
+
+                    last_update_info = info;
+                    vm.settings.last_update_info = last_update_info;
+                    if (skipped_match) {
+                        update_lifecycle = update_state::Idle{};
+                    } else if (cached_installer) {
+                        update_lifecycle = update_state::Ready{info, *cached_installer};
+                    } else {
+                        update_lifecycle = update_state::Available{info};
+                    }
+                    vm.settings.update_state = update_lifecycle;
+                    if (!silent && !skipped_match) {
+                        vm.modal = UiModalState{UiModalKind::AppUpdate};
+                    }
+                }
+                schedule_ui_sync();
+                if (!silent && !skipped_match) {
+                    show_toast(
+                        cached_installer
+                            ? std::format("{}{}", tr("更新包已就绪：v", "Update ready: v"), info.version)
+                            : std::format("{}{}", tr("发现新版本：v", "Update available: v"), info.version),
+                        false);
+                }
+                return;
+            }
+
             {
                 std::lock_guard lk(mu);
-                if (res->available && res->update) {
-                    update_lifecycle = update_state::Available{*res->update};
-                } else {
-                    update_lifecycle = update_state::UpToDate{res->latest_version};
-                }
+                settings.last_update_check_unix = now_unix;
+                if (!res->etag.empty()) settings.update_etag = res->etag;
+                persist_settings_locked(false);
+                update_lifecycle = update_state::UpToDate{res->latest_version};
                 vm.settings.update_state = update_lifecycle;
             }
             schedule_ui_sync();
-            if (!silent || res->available) {
-                show_toast(
-                    res->available
-                        ? std::format("{}{}", tr("发现新版本：", "Update available: "), res->latest_version)
-                        : std::string(tr("当前已是最新版本", "Already up to date")),
-                    false);
+            if (!silent) {
+                show_toast(std::string(tr("当前已是最新版本", "Already up to date")), false);
             }
         });
+    }
+
+    void start_app_update_download_async() {
+        std::optional<ReleaseUpdateInfo> target_info;
+        {
+            std::lock_guard lk(mu);
+            if (std::holds_alternative<update_state::Downloading>(update_lifecycle) ||
+                std::holds_alternative<update_state::Ready>(update_lifecycle)) {
+                return;
+            }
+            if (const auto* avail = std::get_if<update_state::Available>(&update_lifecycle)) {
+                target_info = avail->info;
+            } else if (last_update_info.has_value()) {
+                target_info = *last_update_info;
+            }
+        }
+        if (!target_info) {
+            check_app_update_async(false);
+            return;
+        }
+
+        const ReleaseUpdateInfo info = *target_info;
+        update_cancel.store(false, std::memory_order_release);
+        {
+            std::lock_guard lk(mu);
+            last_update_info = info;
+            vm.settings.last_update_info = last_update_info;
+            update_lifecycle = update_state::Downloading{info, 0, info.asset_size, 0, 0};
+            vm.settings.update_state = update_lifecycle;
+        }
+        schedule_ui_sync();
+
+        pool.post([this, alive_tok = alive, info]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            uint16_t port = 0;
+            std::filesystem::path dir;
+            {
+                std::lock_guard lk(mu);
+                port = vm.core_running ? settings.mixed_port : 0;
+                dir = data_dir / "updates";
+            }
+
+            auto last_time = std::chrono::steady_clock::now();
+            auto last_ui_push = last_time - std::chrono::milliseconds(200);
+            uint64_t last_bytes = 0;
+            double ema_bps = 0.0;
+
+            auto on_progress = [&](uint64_t downloaded, uint64_t total) {
+                if (!alive_tok->load(std::memory_order_acquire) ||
+                    update_cancel.load(std::memory_order_acquire)) {
+                    return;
+                }
+                const auto now = std::chrono::steady_clock::now();
+                const double dt = std::chrono::duration<double>(now - last_time).count();
+                if (dt >= 0.05 && downloaded >= last_bytes) {
+                    const double inst = static_cast<double>(downloaded - last_bytes) / dt;
+                    ema_bps = (ema_bps <= 1.0) ? inst : (0.3 * inst + 0.7 * ema_bps);
+                    last_time = now;
+                    last_bytes = downloaded;
+                }
+                const uint64_t speed_bps = static_cast<uint64_t>(std::max(0.0, ema_bps));
+                uint32_t eta_secs = 0;
+                const uint64_t eff_total = std::max(total, info.asset_size);
+                if (speed_bps > 0 && eff_total > downloaded) {
+                    eta_secs = static_cast<uint32_t>(
+                        std::min<uint64_t>(99999ULL, (eff_total - downloaded + speed_bps - 1) / speed_bps));
+                }
+                if (now - last_ui_push >= std::chrono::milliseconds(100) ||
+                    (eff_total > 0 && downloaded >= eff_total)) {
+                    last_ui_push = now;
+                    {
+                        std::lock_guard lk(mu);
+                        if (std::holds_alternative<update_state::Downloading>(update_lifecycle)) {
+                            update_lifecycle = update_state::Downloading{
+                                info, downloaded, eff_total, speed_bps, eta_secs};
+                            vm.settings.update_state = update_lifecycle;
+                        }
+                    }
+                    schedule_ui_sync();
+                }
+            };
+
+            auto res = download_verified_installer(
+                info,
+                dir,
+                port ? std::optional<uint16_t>(port) : std::nullopt,
+                update_cancel,
+                on_progress);
+
+            if (update_cancel.load(std::memory_order_acquire)) {
+                {
+                    std::lock_guard lk(mu);
+                    update_lifecycle = update_state::Available{info};
+                    vm.settings.update_state = update_lifecycle;
+                }
+                schedule_ui_sync();
+                return;
+            }
+            if (!res) {
+                {
+                    std::lock_guard lk(mu);
+                    last_update_info = info;
+                    vm.settings.last_update_info = last_update_info;
+                    update_lifecycle = update_state::Failed{res.error()};
+                    vm.settings.update_state = update_lifecycle;
+                }
+                schedule_ui_sync();
+                show_toast(res.error(), true);
+                return;
+            }
+            {
+                std::lock_guard lk(mu);
+                last_update_info = info;
+                vm.settings.last_update_info = last_update_info;
+                update_lifecycle = update_state::Ready{info, *res};
+                vm.settings.update_state = update_lifecycle;
+            }
+            schedule_ui_sync();
+            show_toast(
+                std::string(tr("更新包校验通过，可立即重启更新", "Update verified and ready to install")),
+                false);
+        });
+    }
+
+    void cancel_app_update_download() {
+        update_cancel.store(true, std::memory_order_release);
+        {
+            std::lock_guard lk(mu);
+            if (const auto* dl = std::get_if<update_state::Downloading>(&update_lifecycle)) {
+                ReleaseUpdateInfo info = dl->info;
+                update_lifecycle = update_state::Available{std::move(info)};
+                vm.settings.update_state = update_lifecycle;
+            }
+        }
+        schedule_ui_sync();
+    }
+
+    void ignore_app_update_version(std::string ver) {
+        {
+            std::lock_guard lk(mu);
+            settings.skipped_update_version = std::move(ver);
+            persist_settings_locked(false);
+            update_lifecycle = update_state::Idle{};
+            vm.settings.update_state = update_lifecycle;
+            if (vm.modal.kind == UiModalKind::AppUpdate) {
+                vm.modal = UiModalState{};
+            }
+        }
+        schedule_ui_sync();
+    }
+
+    void schedule_update_on_exit() {
+        bool scheduled = false;
+        {
+            std::lock_guard lk(mu);
+            if (const auto* ready = std::get_if<update_state::Ready>(&update_lifecycle)) {
+                pending_update_on_exit_installer = ready->installer_path;
+                scheduled = true;
+            }
+            if (vm.modal.kind == UiModalKind::AppUpdate) {
+                vm.modal = UiModalState{};
+            }
+        }
+        schedule_ui_sync();
+        if (scheduled) {
+            show_toast(
+                std::string(tr("已安排在退出 cclash 时自动更新", "Update scheduled for exit")),
+                false);
+        }
+    }
+
+    void trigger_live_update_now() {
+        std::filesystem::path installer_path;
+        ReleaseUpdateInfo info;
+        bool is_dark = false;
+        bool zh = is_zh();
+        {
+            std::lock_guard lk(mu);
+            const auto* ready = std::get_if<update_state::Ready>(&update_lifecycle);
+            if (!ready) return;
+            installer_path = ready->installer_path;
+            info = ready->info;
+            is_dark = !is_light_preset_name(effective_theme_preset_locked());
+        }
+
+        const bool is_hidden = !host->is_window_visible(main_hwnd);
+        const auto launched = host->launch_installer(
+            installer_path, engine::kAppVersion, info.version, is_dark, zh, is_hidden, main_hwnd);
+        if (launched.status == domain::ElevationStatus::Canceled) {
+            show_toast(
+                std::string(tr("已取消管理员授权，当前代理保持运行", "Elevation canceled; proxy remains active")),
+                false);
+            return;
+        }
+        if (!launched.ok()) {
+            show_toast(launched.error.empty() ? std::string(tr("更新安装程序启动失败", "Failed to launch installer"))
+                                              : launched.error,
+                       true);
+            return;
+        }
+
+        if (host->target_platform() == TargetPlatform::Android) {
+            return;
+        }
+
+        live_update_triggered.store(true, std::memory_order_release);
+        quitting.store(true, std::memory_order_release);
+        if (bridge.post_to_ui) {
+            bridge.post_to_ui([this, alive_tok = alive]() {
+                if (!alive_tok->load(std::memory_order_acquire)) return;
+                shutdown();
+                if (bridge.quit_app) bridge.quit_app();
+            });
+        } else {
+            shutdown();
+            if (bridge.quit_app) bridge.quit_app();
+        }
     }
 
     void test_group_latency_async(const std::string& group) {
@@ -1420,8 +2131,7 @@ struct SessionController::Impl {
         schedule_ui_sync();
         pool.post([this, alive_tok = alive, group]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
-            auto api = current_api_client();
-            if (!api) {
+            if (!kernel.is_running()) {
                 std::lock_guard lk(mu);
                 vm.speedtest_running = false;
                 schedule_ui_sync();
@@ -1434,7 +2144,7 @@ struct SessionController::Impl {
                 url = settings.latency_test_url;
                 timeout = settings.latency_timeout_ms;
             }
-            auto res = api->test_group_delay(group, url, timeout);
+            auto res = kernel.test_group_delay(group, url, timeout);
             if (!res) {
                 {
                     std::lock_guard lk(mu);
@@ -1515,11 +2225,11 @@ struct SessionController::Impl {
         };
         mhooks.on_trigger_auto_failover = [this](std::string target_id, std::string title, std::string msg) {
             activate_profile_with_canary(target_id, true);
-            tray.notify_alert(title, msg, false);
+            host->notify_alert(title, msg, false);
             show_toast(std::format("{} · {}", title, msg), false, 4500);
         };
         mhooks.on_notify_tray_alert = [this](std::string title, std::string msg, bool is_err) {
-            tray.notify_alert(title, msg, is_err);
+            host->notify_alert(title, msg, is_err);
         };
         mhooks.on_scheduled_refresh_profile = [this](std::string pid) {
             update_profile_async(pid, true);
@@ -1533,7 +2243,7 @@ struct SessionController::Impl {
                 rebuild_vm_static_locked();
             }
             record_current_state_snapshot(
-                meta.device_name.empty() ? current_computer_name() : meta.device_name,
+                meta.device_name.empty() ? cbase::current_device_name() : meta.device_name,
                 true);
         };
         mhooks.on_webdav_auto_pulled = [this](WebDavPullResult pulled) {
@@ -1556,7 +2266,7 @@ struct SessionController::Impl {
                 uint16_t port = 7897;
                 {
                     std::lock_guard lk(mu);
-                    dir = data_dir;
+                    dir = host->geodata_dir();
                     port = settings.mixed_port;
                 }
                 (void)update_geodata_files(dir, port);
@@ -1565,9 +2275,12 @@ struct SessionController::Impl {
         mhooks.on_scheduled_app_update_check = [this]() {
             check_app_update_async(true);
         };
+        mhooks.is_system_proxy_drifted = [this](uint16_t port) {
+            return host->supports_system_proxy() && host->is_system_proxy_drifted(port);
+        };
         mhooks.on_reassert_system_proxy = [this]() {
             pool.post([this, alive_tok = alive]() {
-                if (!alive_tok->load(std::memory_order_acquire) || options.isolated) return;
+                if (!alive_tok->load(std::memory_order_acquire) || options.isolated || !host->supports_system_proxy()) return;
                 uint16_t port = 7897;
                 std::string bypass;
                 bool want_guard = false;
@@ -1579,7 +2292,7 @@ struct SessionController::Impl {
                                  settings.system_proxy_enabled && settings.system_proxy_guard;
                 }
                 if (want_guard) {
-                    (void)sys_proxy.reassert(port, bypass);
+                    (void)host->reassert_system_proxy(port, bypass);
                 }
             });
         };
@@ -1596,11 +2309,12 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 preset = effective_theme_preset_locked();
                 appear = settings.appearance_mode;
+                sync_background_jobs_locked();
             }
             if (bridge.apply_theme) bridge.apply_theme(preset, appear);
         }
 
-        TrayCallbacks tray_cbs;
+        HostTrayCallbacks tray_cbs;
         tray_cbs.on_show_main_window = [this, alive_tok = alive]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
             if (bridge.post_to_ui) {
@@ -1642,13 +2356,13 @@ struct SessionController::Impl {
             }
         };
 
-        TrayStateSnapshot init_tray;
+        HostTrayTelemetry init_tray;
         {
             std::lock_guard lk(mu);
-            init_tray = build_tray_snapshot(vm, settings);
+            init_tray = build_tray_telemetry(vm, settings, last_down_bps, last_up_bps);
         }
         if (!options.capture_png.has_value()) {
-            (void)tray.start(main_hwnd, std::move(tray_cbs), std::move(init_tray));
+            host->start_tray(main_hwnd, std::move(tray_cbs), std::move(init_tray));
         }
 
         start_monitors();
@@ -1662,14 +2376,33 @@ struct SessionController::Impl {
                 port = settings.mixed_port;
                 auto_start = settings.auto_start_core;
             }
-            if (!options.isolated && !wait_for_local_port(port, std::chrono::milliseconds(15))) {
-                (void)clear_stale_loopback_proxy(port);
+            if (!options.isolated && host->supports_system_proxy() &&
+                !host->wait_for_local_port(port, std::chrono::milliseconds(15))) {
+                host->clear_stale_system_proxy(port);
             }
-            if (auto_start) {
+            if (auto_start && host->target_platform() == TargetPlatform::Windows) {
                 start_core_async(true);
             }
             if (options.enable_tun && !options.isolated) {
                 toggle_tun(true);
+            }
+            if (options.post_update_from && !options.isolated) {
+                std::error_code rm_ec;
+                std::filesystem::remove_all(data_dir / "updates", rm_ec);
+                {
+                    std::lock_guard lk(mu);
+                    if (!settings.skipped_update_version.empty() &&
+                        (iequals(settings.skipped_update_version, engine::kAppVersion) ||
+                         !is_newer_version(engine::kAppVersion, settings.skipped_update_version))) {
+                        settings.skipped_update_version.clear();
+                        persist_settings_locked(false);
+                    }
+                }
+                show_toast(
+                    is_zh() ? std::format("已更新至 v{}", engine::kAppVersion)
+                            : std::format("Updated to v{}", engine::kAppVersion),
+                    false,
+                    4200);
             }
             if (options.deep_link) {
                 handle_forwarded_args({*options.deep_link});
@@ -1685,27 +2418,37 @@ struct SessionController::Impl {
         monitors.stop();
         stop_ws_streams();
         pool.stop();
-        tray.stop();
+        host->stop_tray();
 
         if (!options.isolated) {
+            (void)traffic_stats.save_if_dirty(data_dir / "traffic_stats.json");
             uint16_t port = 7897;
             {
                 std::lock_guard lk(mu);
                 port = settings.mixed_port;
             }
-            if (sys_proxy.is_active()) {
-                (void)sys_proxy.disable_and_restore_for_port(port);
+            if (host->is_system_proxy_active()) {
+                (void)host->disable_system_proxy(port);
             }
             (void)clear_runtime_state(data_dir);
             if (using_tun_service) {
-                (void)client_service_stop_core();
+                host->stop_core_via_tun_service();
                 using_tun_service = false;
+                kernel.clear_running_info();
             }
         }
-        core_mgr.stop();
+        kernel.stop();
+        std::optional<std::filesystem::path> exit_installer;
         {
             std::lock_guard lk(mu);
             kernel_state = kernel_state::Stopped{};
+            exit_installer = pending_update_on_exit_installer;
+            pending_update_on_exit_installer.reset();
+        }
+
+        if (!options.isolated && !live_update_triggered.load(std::memory_order_acquire) &&
+            exit_installer && !exit_installer->empty()) {
+            host->launch_installer_on_exit(*exit_installer);
         }
 
         if (options.isolated && !data_dir.empty()) {
@@ -1878,31 +2621,13 @@ struct SessionController::Impl {
 
         // Core & Proxy Control
         cbs.on_start_core = [this]() { start_core_async(true); };
+        cbs.on_stop_core = [this]() { stop_core_async(); };
+        cbs.on_toggle_vpn_core = [this]() { toggle_vpn_core(); };
         cbs.on_toggle_system_proxy = [this](bool on) { toggle_system_proxy(on); };
         cbs.on_toggle_tun = [this](bool on) { toggle_tun(on); };
         cbs.on_set_proxy_mode = [this](ProxyMode m) { set_proxy_mode(m); };
 
-        cbs.on_refresh_exit_ip = [this]() {
-            {
-                std::lock_guard lk(mu);
-                vm.exit_ip_text = std::string(tr("检测中...", "Probing..."));
-            }
-            schedule_ui_sync();
-            pool.post([this, alive_tok = alive]() {
-                if (!alive_tok->load(std::memory_order_acquire)) return;
-                uint16_t port = 7897;
-                {
-                    std::lock_guard lk(mu);
-                    port = settings.mixed_port;
-                }
-                auto res = probe_exit_ip(port);
-                {
-                    std::lock_guard lk(mu);
-                    vm.exit_ip_text = res ? res->compact_label() : std::string(tr("获取失败", "Probe failed"));
-                }
-                schedule_ui_sync();
-            });
-        };
+        cbs.on_refresh_exit_ip = [this]() { refresh_exit_ip_async(); };
 
         cbs.on_refresh_active_profile = [this]() {
             std::optional<std::string> id;
@@ -1992,8 +2717,7 @@ struct SessionController::Impl {
 
             pool.post([this, alive_tok = alive, node]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                auto api = current_api_client();
-                if (!api) {
+                if (!kernel.is_running()) {
                     std::lock_guard lk(mu);
                     std::erase(vm.testing_nodes, node);
                     schedule_ui_sync();
@@ -2006,7 +2730,7 @@ struct SessionController::Impl {
                     url = settings.latency_test_url;
                     timeout = settings.latency_timeout_ms;
                 }
-                auto res = api->test_node_delay(node, url, timeout);
+                auto res = kernel.test_node_delay(node, url, timeout);
                 {
                     std::lock_guard lk(mu);
                     std::erase(vm.testing_nodes, node);
@@ -2084,14 +2808,12 @@ struct SessionController::Impl {
                     threads.reserve(workers);
                     for (std::size_t w = 0; w < workers; ++w) {
                         threads.emplace_back([&, this]() {
-                            auto api = current_api_client();
                             while (alive_tok->load(std::memory_order_acquire)) {
                                 const std::size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
                                 if (i >= targets.size()) break;
                                 const std::string& node_name = targets[i];
                                 std::expected<uint32_t, std::string> res =
-                                    api ? api->test_node_delay(node_name, url, timeout)
-                                        : std::unexpected(std::string("no api"));
+                                    kernel.test_node_delay(node_name, url, timeout);
                                 {
                                     std::lock_guard lk(mu);
                                     std::erase(vm.testing_nodes, node_name);
@@ -2126,8 +2848,7 @@ struct SessionController::Impl {
             schedule_ui_sync();
             pool.post([this, alive_tok = alive]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                auto api = current_api_client();
-                if (!api) {
+                if (!kernel.is_running()) {
                     std::lock_guard lk(mu);
                     vm.speedtest_running = false;
                     schedule_ui_sync();
@@ -2144,7 +2865,7 @@ struct SessionController::Impl {
                 }
                 for (const auto& gname : group_names) {
                     if (!alive_tok->load(std::memory_order_acquire)) return;
-                    if (auto res = api->test_group_delay(gname, url, timeout)) {
+                    if (auto res = kernel.test_group_delay(gname, url, timeout)) {
                         std::lock_guard lk(mu);
                         for (const auto& [name, ms] : *res) {
                             if (auto it = proxies_snap.nodes.find(name); it != proxies_snap.nodes.end()) {
@@ -2183,10 +2904,10 @@ struct SessionController::Impl {
                 "YAML (*.yaml;*.yml)",
                 "*.yaml;*.yml");
             if (paths.empty()) return;
-            std::filesystem::path src(utf8_to_wide(paths.front()));
+            std::filesystem::path src = cbase::path_from_utf8(paths.front());
             pool.post([this, alive_tok = alive, src]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                ClashSettings st_copy;
+                AppSettings st_copy;
                 std::filesystem::path dir;
                 std::optional<std::filesystem::path> exe;
                 {
@@ -2269,7 +2990,7 @@ struct SessionController::Impl {
             }
             schedule_ui_sync();
 
-            const std::filesystem::path dir(utf8_to_wide(*chosen));
+            const std::filesystem::path dir = cbase::path_from_utf8(*chosen);
             pool.post([this, alive_tok = alive, dir, existing = std::move(existing)]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
                 auto found = scan_external_clash_directory(dir, existing);
@@ -2444,7 +3165,7 @@ struct SessionController::Impl {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
                 std::vector<std::string> ids;
                 std::optional<std::string> active_id;
-                ClashSettings st_copy;
+                AppSettings st_copy;
                 std::filesystem::path dir;
                 std::optional<std::filesystem::path> exe;
                 {
@@ -2555,7 +3276,7 @@ struct SessionController::Impl {
                 tr("导出 YAML 配置", "Export YAML Profile"),
                 default_name, "yaml", "YAML (*.yaml)", "*.yaml");
             if (!dest) return;
-            if (auto w = write_atomic_string(std::filesystem::path(utf8_to_wide(*dest)), yaml); !w) {
+            if (auto w = cbase::write_text_file_atomic(cbase::path_from_utf8(*dest), yaml); !w) {
                 show_toast(w.error(), true);
                 return;
             }
@@ -2584,7 +3305,7 @@ struct SessionController::Impl {
             hot_reload_core_async(false, true);
         };
 
-        cbs.on_set_profile_fusion_role = [this](std::string id, SubFusionRole role) {
+        cbs.on_set_profile_fusion_role = [this](std::string id, SubscriptionFusionRole role) {
             bool reload = false;
             {
                 std::lock_guard lk(mu);
@@ -2622,7 +3343,7 @@ struct SessionController::Impl {
         cbs.on_close_all_connections = [this]() {
             pool.post([this, alive_tok = alive]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                if (auto api = current_api_client()) (void)api->close_all_connections();
+                if (kernel.is_running()) (void)kernel.close_all_connections();
             });
         };
 
@@ -2637,7 +3358,7 @@ struct SessionController::Impl {
         cbs.on_close_connection = [this](std::string id) {
             pool.post([this, alive_tok = alive, id]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                if (auto api = current_api_client()) (void)api->close_connection(id);
+                if (kernel.is_running()) (void)kernel.close_connection(id);
             });
         };
 
@@ -2907,6 +3628,57 @@ struct SessionController::Impl {
         // Diagnostics
         cbs.on_run_diagnostics = [this]() { run_diagnostics_async(); };
         cbs.on_run_repair = [this](std::string id) { run_repair_by_id(id); };
+        cbs.on_diag_set_tab = [this](DiagnosticsTab tab) {
+            bool auto_probe_sites = false;
+            bool auto_run_link = false;
+            bool ensure_icons = false;
+            {
+                std::lock_guard lk(mu);
+                vm.diag.active_tab = tab;
+                ensure_websites_initialized_locked();
+                if (tab == DiagnosticsTab::Websites) {
+                    hydrate_cached_favicons_locked();
+                    ensure_icons = true;
+                    if (!vm.diag.websites_running) {
+                        const bool all_untested = std::all_of(
+                            vm.diag.websites.begin(), vm.diag.websites.end(),
+                            [](const UiWebsiteProbeCard& c) {
+                                return c.status == WebsiteProbeStatus::Untested;
+                            });
+                        auto_probe_sites = all_untested;
+                    }
+                } else if (tab == DiagnosticsTab::Link && vm.diag.groups.empty() && !vm.diag.running) {
+                    auto_run_link = true;
+                }
+            }
+            schedule_ui_sync();
+            if (ensure_icons) ensure_website_favicons_async();
+            if (auto_probe_sites) probe_all_websites_async();
+            if (auto_run_link) run_diagnostics_async();
+        };
+        cbs.on_diag_set_site_category = [this](WebsiteCategory cat) {
+            {
+                std::lock_guard lk(mu);
+                vm.diag.site_category = cat;
+            }
+            schedule_ui_sync();
+        };
+        cbs.on_diag_set_site_view_mode = [this](WebsiteViewMode mode) {
+            {
+                std::lock_guard lk(mu);
+                vm.diag.site_view_mode = mode;
+            }
+            schedule_ui_sync();
+        };
+        cbs.on_diag_site_search_changed = [this](std::string query) {
+            {
+                std::lock_guard lk(mu);
+                vm.diag.site_search = std::move(query);
+            }
+            schedule_ui_sync();
+        };
+        cbs.on_diag_probe_websites = [this]() { probe_all_websites_async(); };
+        cbs.on_diag_probe_single_website = [this](std::string id) { probe_single_website_async(id); };
 
         // Dedicated Smart DNS Page
         cbs.on_dns_set_takeover = [this](bool enabled) {
@@ -3166,6 +3938,7 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 settings.webdav.scheduled_sync = enabled;
                 persist_settings_locked(false);
+                sync_background_jobs_locked();
                 project_sync_page(vm, settings.webdav, sync_snapshots_cache);
             }
             schedule_ui_sync();
@@ -3177,6 +3950,7 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 settings.webdav.sync_interval_hours = clamped;
                 persist_settings_locked(false);
+                sync_background_jobs_locked();
                 project_sync_page(vm, settings.webdav, sync_snapshots_cache);
             }
             schedule_ui_sync();
@@ -3215,7 +3989,7 @@ struct SessionController::Impl {
 
             pool.post([this, alive_tok = alive, id = std::move(id)]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                ClashSettings st_copy;
+                AppSettings st_copy;
                 std::filesystem::path dir;
                 std::optional<std::filesystem::path> exe;
                 {
@@ -3271,7 +4045,7 @@ struct SessionController::Impl {
                 tr("导出配置快照", "Export Config Snapshot"),
                 default_name, "zip", "ZIP (*.zip;*.cclash)", "*.zip;*.cclash");
             if (!dest) return;
-            auto r = export_sync_snapshot_to_file(dir, id, std::filesystem::path(utf8_to_wide(*dest)));
+            auto r = export_sync_snapshot_to_file(dir, id, cbase::path_from_utf8(*dest));
             if (!r) show_toast(r.error(), true);
             else show_toast(std::string(tr("快照导出成功", "Snapshot exported")), false);
         };
@@ -3294,6 +4068,67 @@ struct SessionController::Impl {
             }
             schedule_ui_sync();
             show_toast(std::string(tr("已删除快照", "Snapshot deleted")), false);
+        };
+
+        // Dedicated Traffic Analytics (Stats) Page
+        cbs.on_stats_set_time_range = [this](StatsTimeRange range) {
+            {
+                std::lock_guard lk(mu);
+                stats_time_range = range;
+                refresh_stats_vm_locked();
+            }
+            schedule_ui_sync();
+        };
+
+        cbs.on_stats_set_scope = [this](StatsTrafficScope scope) {
+            {
+                std::lock_guard lk(mu);
+                stats_scope = scope;
+                refresh_stats_vm_locked();
+            }
+            schedule_ui_sync();
+        };
+
+        cbs.on_stats_set_dimension = [this](StatsDimension dim) {
+            {
+                std::lock_guard lk(mu);
+                stats_dimension = dim;
+                refresh_stats_vm_locked();
+            }
+            schedule_ui_sync();
+        };
+
+        cbs.on_stats_cycle_sort = [this]() {
+            {
+                std::lock_guard lk(mu);
+                stats_sort_by = static_cast<StatsSortBy>((static_cast<uint8_t>(stats_sort_by) + 1u) % 4u);
+                refresh_stats_vm_locked();
+            }
+            schedule_ui_sync();
+        };
+
+        cbs.on_stats_search_changed = [this](std::string q) {
+            {
+                std::lock_guard lk(mu);
+                stats_search = std::move(q);
+                refresh_stats_vm_locked();
+            }
+            schedule_ui_sync();
+        };
+
+        cbs.on_stats_clear = [this]() {
+            std::filesystem::path stats_path;
+            {
+                std::lock_guard lk(mu);
+                if (!options.isolated) stats_path = data_dir / "traffic_stats.json";
+            }
+            traffic_stats.clear(stats_path);
+            {
+                std::lock_guard lk(mu);
+                refresh_stats_vm_locked();
+            }
+            schedule_ui_sync();
+            show_toast(std::string(tr("流量统计已清空", "Traffic stats cleared")), false);
         };
 
         // Settings (Lean 10-Section)
@@ -3348,9 +4183,15 @@ struct SessionController::Impl {
                         if (last_diag_report) {
                             project_diagnosis_report(vm.diag, *last_diag_report);
                         }
-                        rerun_diag = true;
+                        if (vm.diag.active_tab == DiagnosticsTab::Link) {
+                            rerun_diag = true;
+                        }
                     } else {
-                        vm.diag = UiDiagState{};
+                        vm.diag.headline.clear();
+                        vm.diag.elapsed_ms = 0;
+                        vm.diag.hops.clear();
+                        vm.diag.repairs.clear();
+                        vm.diag.groups.clear();
                         last_diag_report.reset();
                     }
                 }
@@ -3385,7 +4226,7 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 silent = settings.silent_start;
             }
-            if (auto r = set_autostart_enabled(enabled, current_executable_path(), silent); !r) {
+            if (auto r = host->set_auto_start(enabled, silent); !r) {
                 show_toast(r.error(), true);
                 return;
             }
@@ -3394,6 +4235,7 @@ struct SessionController::Impl {
                 settings.autostart = enabled;
                 vm.settings.auto_start = enabled;
                 persist_settings_locked(false);
+                sync_background_jobs_locked();
             }
             schedule_ui_sync();
         };
@@ -3408,7 +4250,7 @@ struct SessionController::Impl {
                 persist_settings_locked(false);
             }
             if (update_reg) {
-                if (auto r = set_autostart_enabled(true, current_executable_path(), silent); !r) {
+                if (auto r = host->set_auto_start(true, silent); !r) {
                     show_toast(r.error(), true);
                 }
             }
@@ -3449,10 +4291,10 @@ struct SessionController::Impl {
                 persist_settings_locked();
             }
             schedule_ui_sync();
-            if (reassert_proxy) {
+            if (reassert_proxy && host->supports_system_proxy()) {
                 pool.post([this, alive_tok = alive, port, clean]() {
                     if (!alive_tok->load(std::memory_order_acquire)) return;
-                    (void)sys_proxy.reassert(port, clean);
+                    (void)host->reassert_system_proxy(port, clean);
                 });
             }
             show_toast(std::string(tr("系统代理绕过列表已保存", "System proxy bypass list saved")), false);
@@ -3465,14 +4307,7 @@ struct SessionController::Impl {
             }
             pool.post([this, alive_tok = alive]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                const std::filesystem::path check_net(L"C:\\Windows\\System32\\CheckNetIsolation.exe");
-                const std::filesystem::path admin_flows(L"C:\\Windows\\System32\\SystemSettingsAdminFlows.exe");
-                std::expected<void, std::string> res = std::unexpected(std::string("tool not found"));
-                if (std::filesystem::exists(check_net)) {
-                    res = caffe::launch_detached_process(check_net, "LoopbackExempt -s");
-                } else if (std::filesystem::exists(admin_flows)) {
-                    res = caffe::launch_detached_process(admin_flows);
-                }
+                auto res = host->launch_uwp_loopback_tool();
                 if (!res) {
                     show_toast(res.error(), true);
                 } else {
@@ -3499,10 +4334,10 @@ struct SessionController::Impl {
             }
             schedule_ui_sync();
             hot_reload_core_async(false);
-            if (reassert_proxy) {
+            if (reassert_proxy && host->supports_system_proxy()) {
                 pool.post([this, alive_tok = alive, port, bypass]() {
                     if (!alive_tok->load(std::memory_order_acquire)) return;
-                    (void)sys_proxy.reassert(port, bypass);
+                    (void)host->reassert_system_proxy(port, bypass);
                 });
             }
         };
@@ -3699,6 +4534,17 @@ struct SessionController::Impl {
         };
 
         cbs.on_open_tun_scope_modal = [this]() {
+            if (host->target_platform() == TargetPlatform::Android) {
+                TunScopeMode mode = TunScopeMode::Global;
+                std::vector<TunScopeEntry> entries;
+                {
+                    std::lock_guard lk(mu);
+                    mode = settings.tun_scope_mode;
+                    entries = settings.tun_scope_entries;
+                }
+                host->open_per_app_picker(mode, entries);
+                return;
+            }
             {
                 std::lock_guard lk(mu);
                 project_rule_packs_and_tun_scope(vm, settings, active_profile_yaml_cache);
@@ -3707,7 +4553,7 @@ struct SessionController::Impl {
             schedule_ui_sync();
             pool.post([this, alive_tok = alive]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                auto procs = list_running_user_processes();
+                auto procs = host->list_running_processes();
                 {
                     std::lock_guard lk(mu);
                     vm.running_processes = std::move(procs);
@@ -3740,6 +4586,7 @@ struct SessionController::Impl {
         };
 
         cbs.on_toggle_service_mode = [this](bool install) {
+            if (!host->supports_tun_service()) return;
             if (options.isolated) {
                 show_toast(std::string(tr("隔离模式不支持安装 Windows 服务", "Service Mode disabled in isolated mode")), false);
                 return;
@@ -3747,14 +4594,13 @@ struct SessionController::Impl {
             pool.post([this, alive_tok = alive, install]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
                 if (install) {
-                    const auto elev = ensure_tun_service_ready_with_uac(main_hwnd);
+                    const auto elev = host->ensure_tun_ready(main_hwnd);
                     {
                         std::lock_guard lk(mu);
-                        vm.settings.service_installed =
-                            (query_tun_service_status() != TunServiceStatus::NotInstalled);
+                        vm.settings.service_installed = host->is_tun_service_installed();
                     }
                     schedule_ui_sync();
-                    if (elev.status == ElevationResult::Canceled) {
+                    if (elev.status == domain::ElevationStatus::Canceled) {
                         show_toast(std::string(tr("已取消管理员授权", "Administrator prompt canceled")), false);
                     } else if (!elev.ok()) {
                         show_toast(elev.error, true, 4500);
@@ -3767,8 +4613,9 @@ struct SessionController::Impl {
                 // Uninstalling service
                 const bool was_using_service = using_tun_service;
                 if (was_using_service) {
-                    (void)client_service_stop_core();
+                    host->stop_core_via_tun_service();
                     using_tun_service = false;
+                    kernel.clear_running_info();
                     {
                         std::lock_guard lk(mu);
                         settings.tun_enabled = false;
@@ -3778,22 +4625,17 @@ struct SessionController::Impl {
                     schedule_ui_sync();
                 }
 
-                const auto elev = request_elevated_service_command_ex(
-                    current_executable_path(), "--uninstall-service", main_hwnd);
-                for (int i = 0; i < 15 && query_tun_service_status() != TunServiceStatus::NotInstalled; ++i) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                }
+                const auto elev = host->uninstall_tun_service(main_hwnd);
                 {
                     std::lock_guard lk(mu);
-                    vm.settings.service_installed =
-                        (query_tun_service_status() != TunServiceStatus::NotInstalled);
+                    vm.settings.service_installed = host->is_tun_service_installed();
                 }
                 schedule_ui_sync();
 
                 if (was_using_service) {
                     start_core_async(false);
                 }
-                if (elev.status == ElevationResult::Canceled) {
+                if (elev.status == domain::ElevationStatus::Canceled) {
                     show_toast(std::string(tr("已取消管理员授权", "Administrator prompt canceled")), false);
                 } else if (!elev.ok()) {
                     show_toast(elev.error, true, 4500);
@@ -3809,6 +4651,7 @@ struct SessionController::Impl {
                 settings.auto_update_subscriptions = enabled;
                 vm.settings.auto_update_subscriptions = enabled;
                 persist_settings_locked();
+                sync_background_jobs_locked();
             }
             schedule_ui_sync();
         };
@@ -3820,6 +4663,7 @@ struct SessionController::Impl {
                 settings.subscription_update_interval_hours = clamped;
                 vm.settings.subscription_update_interval_hours = clamped;
                 persist_settings_locked();
+                sync_background_jobs_locked();
             }
             schedule_ui_sync();
         };
@@ -3912,19 +4756,11 @@ struct SessionController::Impl {
         };
 
         cbs.on_toggle_primary_region_lock = [this](std::string reg) {
-            const std::string target = trim_copy(reg);
-            {
-                std::lock_guard lk(mu);
-                if (iequals(settings.primary_locked_region, target) || target.empty()) {
-                    settings.primary_locked_region.clear();
-                } else {
-                    settings.primary_locked_region = target;
-                }
-                vm.settings.primary_locked_region = settings.primary_locked_region;
-                persist_settings_locked();
-            }
-            schedule_ui_sync();
-            hot_reload_core_async(false);
+            select_region_lock_apply(std::move(reg));
+        };
+
+        cbs.on_select_region_lock_apply = [this](std::string reg) {
+            select_region_lock_apply(std::move(reg));
         };
 
         cbs.on_set_auto_check_app_update = [this](bool enabled) {
@@ -3954,6 +4790,7 @@ struct SessionController::Impl {
                 settings.auto_update_geodata = enabled;
                 vm.settings.auto_update_geodata = enabled;
                 persist_settings_locked(false);
+                sync_background_jobs_locked();
             }
             schedule_ui_sync();
         };
@@ -3965,12 +4802,13 @@ struct SessionController::Impl {
                 settings.geodata_update_interval_hours = clamped;
                 vm.settings.geodata_update_interval_hours = clamped;
                 persist_settings_locked(false);
+                sync_background_jobs_locked();
             }
             schedule_ui_sync();
         };
 
         cbs.on_set_core_log_level = [this](LogLevel level) {
-            std::optional<CoreRunningInfo> running_info;
+            std::optional<KernelRunningInfo> running_info;
             {
                 std::lock_guard lk(mu);
                 settings.core_log_level = level;
@@ -3985,23 +4823,9 @@ struct SessionController::Impl {
             }
         };
 
-        cbs.on_update_geodata = [this]() {
-            pool.post([this, alive_tok = alive]() {
-                if (!alive_tok->load(std::memory_order_acquire)) return;
-                std::filesystem::path dir;
-                uint16_t port = 7897;
-                {
-                    std::lock_guard lk(mu);
-                    dir = data_dir;
-                    port = settings.mixed_port;
-                }
-                auto r = update_geodata_files(dir, port);
-                if (!r) show_toast(r.error(), true);
-                else show_toast(std::string(tr("Geo 数据库更新完成", "GeoData updated")), false);
-            });
-        };
+        cbs.on_update_geodata = [this]() { update_geodata_now_async(); };
 
-        cbs.on_open_config_dir = [this]() { (void)open_in_explorer(data_dir); };
+        cbs.on_open_config_dir = [this]() { (void)host->open_data_dir(data_dir); };
 
         cbs.on_export_backup = [this]() {
             if (!bridge.save_file_dialog) return;
@@ -4009,13 +4833,13 @@ struct SessionController::Impl {
                 tr("导出配置备份", "Export Backup ZIP"),
                 "cclash-backup.zip", "zip", "ZIP (*.zip)", "*.zip");
             if (!dest) return;
-            const std::filesystem::path dest_path(utf8_to_wide(*dest));
+            const std::filesystem::path dest_path = cbase::path_from_utf8(*dest);
             auto r = export_backup_zip(data_dir, dest_path);
             if (!r) {
                 show_toast(r.error(), true);
                 return;
             }
-            const std::string title = wide_to_utf8(dest_path.filename().wstring());
+            const std::string title = cbase::path_to_utf8(dest_path.filename());
             record_current_state_snapshot(title.empty() ? "cclash-backup.zip" : title, false);
             show_toast(std::string(tr("备份导出成功", "Backup exported")), false);
         };
@@ -4026,23 +4850,7 @@ struct SessionController::Impl {
                 tr("选择备份文件", "Select Backup ZIP"),
                 "ZIP (*.zip)", "*.zip");
             if (paths.empty()) return;
-            auto r = import_backup_zip(std::filesystem::path(utf8_to_wide(paths.front())), data_dir);
-            if (!r) {
-                show_toast(r.error(), true);
-                return;
-            }
-            {
-                std::lock_guard lk(mu);
-                settings = load_settings(data_dir);
-                ProfileStore store(data_dir);
-                if (auto list = store.list()) profiles = std::move(*list);
-                refresh_active_yaml_cache_locked();
-                refresh_sync_snapshots_locked();
-                rebuild_vm_static_locked();
-            }
-            schedule_ui_sync();
-            show_toast(std::string(tr("备份已恢复", "Backup restored")), false);
-            start_core_async(true);
+            import_backup_zip_path(cbase::path_from_utf8(paths.front()));
         };
 
         cbs.on_check_update = [this]() {
@@ -4051,53 +4859,45 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 current_state = update_lifecycle;
             }
-
-            if (const auto* ready = std::get_if<update_state::Ready>(&current_state)) {
-                (void)caffe::launch_detached_process(ready->installer_path, "--auto-update");
-                return;
-            }
-
-            if (const auto* avail = std::get_if<update_state::Available>(&current_state)) {
-                const ReleaseUpdateInfo info = avail->info;
+            if (std::holds_alternative<update_state::Available>(current_state) ||
+                std::holds_alternative<update_state::Downloading>(current_state) ||
+                std::holds_alternative<update_state::Ready>(current_state)) {
                 {
                     std::lock_guard lk(mu);
-                    update_lifecycle = update_state::Downloading{info, 0, info.asset_size};
-                    vm.settings.update_state = update_lifecycle;
+                    vm.modal = UiModalState{UiModalKind::AppUpdate};
                 }
                 schedule_ui_sync();
-                pool.post([this, alive_tok = alive, info]() {
-                    if (!alive_tok->load(std::memory_order_acquire)) return;
-                    uint16_t port = 0;
-                    std::filesystem::path dir;
-                    {
-                        std::lock_guard lk(mu);
-                        port = vm.core_running ? settings.mixed_port : 0;
-                        dir = data_dir / "updates";
-                    }
-                    auto res = download_verified_installer(
-                        info, dir, port ? std::optional<uint16_t>(port) : std::nullopt, update_cancel);
-                    if (!res) {
-                        {
-                            std::lock_guard lk(mu);
-                            update_lifecycle = update_state::Failed{res.error()};
-                            vm.settings.update_state = update_lifecycle;
-                        }
-                        schedule_ui_sync();
-                        show_toast(res.error(), true);
-                        return;
-                    }
-                    {
-                        std::lock_guard lk(mu);
-                        update_lifecycle = update_state::Ready{info, *res};
-                        vm.settings.update_state = update_lifecycle;
-                    }
-                    schedule_ui_sync();
-                    show_toast(std::string(tr("更新包校验通过，可点击立即安装", "Update verified and ready to install")), false);
-                });
                 return;
             }
-
             check_app_update_async(false);
+        };
+
+        cbs.on_open_update_panel = [this]() {
+            {
+                std::lock_guard lk(mu);
+                vm.modal = UiModalState{UiModalKind::AppUpdate};
+            }
+            schedule_ui_sync();
+        };
+
+        cbs.on_start_update_download = [this]() {
+            start_app_update_download_async();
+        };
+
+        cbs.on_cancel_update_download = [this]() {
+            cancel_app_update_download();
+        };
+
+        cbs.on_ignore_update_version = [this](std::string ver) {
+            ignore_app_update_version(std::move(ver));
+        };
+
+        cbs.on_install_update_now = [this]() {
+            trigger_live_update_now();
+        };
+
+        cbs.on_install_update_on_exit = [this]() {
+            schedule_update_on_exit();
         };
 
         cbs.on_set_disconnect_on_switch = [this](bool enabled) {
@@ -4115,7 +4915,7 @@ struct SessionController::Impl {
                 show_toast(std::string(tr("隔离模式不修改协议注册", "Isolated mode does not modify scheme registration")), false);
                 return;
             }
-            if (auto r = set_clash_scheme_registered(enabled, current_executable_path()); !r) {
+            if (auto r = host->register_clash_scheme(enabled); !r) {
                 show_toast(r.error(), true);
                 return;
             }
@@ -4160,8 +4960,8 @@ struct SessionController::Impl {
                 {
                     std::lock_guard lk(mu);
                     port = vm.core_running ? settings.mixed_port : 0;
-                    if (effective_pass.empty() && !settings.webdav.password_dpapi.empty()) {
-                        if (auto dec = caffe::dpapi_unprotect_from_base64(settings.webdav.password_dpapi)) {
+                    if (effective_pass.empty() && !settings.webdav.password_encrypted.empty()) {
+                        if (auto dec = cbase::unprotect_secret_from_base64(settings.webdav.password_encrypted)) {
                             effective_pass = std::move(*dec);
                         }
                     }
@@ -4186,7 +4986,7 @@ struct SessionController::Impl {
             const std::string clean_user = trim_copy(user);
             std::optional<std::string> encrypted_pw;
             if (!pass.empty()) {
-                auto enc = caffe::dpapi_protect_to_base64(pass);
+                auto enc = cbase::protect_secret_to_base64(pass);
                 if (!enc) {
                     show_toast(enc.error(), true);
                     return;
@@ -4199,9 +4999,9 @@ struct SessionController::Impl {
                 settings.webdav.username = clean_user;
                 settings.webdav.enabled = !clean_url.empty();
                 if (encrypted_pw) {
-                    settings.webdav.password_dpapi = std::move(*encrypted_pw);
+                    settings.webdav.password_encrypted = std::move(*encrypted_pw);
                 } else if (clean_url.empty()) {
-                    settings.webdav.password_dpapi.clear();
+                    settings.webdav.password_encrypted.clear();
                     settings.webdav.auto_sync = false;
                 }
                 persist_settings_locked(false);
@@ -4231,7 +5031,7 @@ struct SessionController::Impl {
 
             pool.post([this, alive_tok = alive]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                ClashSettings st_copy;
+                AppSettings st_copy;
                 std::filesystem::path dir;
                 uint16_t port = 0;
                 {
@@ -4259,7 +5059,7 @@ struct SessionController::Impl {
                     rebuild_vm_static_locked();
                 }
                 record_current_state_snapshot(
-                    r->device_name.empty() ? current_computer_name() : r->device_name,
+                    r->device_name.empty() ? cbase::current_device_name() : r->device_name,
                     true);
                 show_toast(std::string(tr("配置已上传至 WebDAV", "Uploaded config to WebDAV")), false);
             });
@@ -4274,7 +5074,7 @@ struct SessionController::Impl {
 
             pool.post([this, alive_tok = alive]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                ClashSettings st_copy;
+                AppSettings st_copy;
                 std::filesystem::path dir;
                 std::optional<std::filesystem::path> exe;
                 uint16_t port = 0;
@@ -4384,16 +5184,222 @@ struct SessionController::Impl {
 
         return cbs;
     }
+
+    void import_backup_zip_path(const std::filesystem::path& zip_path) {
+        auto r = import_backup_zip(zip_path, data_dir);
+        if (!r) {
+            show_toast(r.error(), true);
+            return;
+        }
+        {
+            std::lock_guard lk(mu);
+            settings = load_settings(data_dir, host->target_platform());
+            ProfileStore store(data_dir);
+            if (auto list = store.list()) profiles = std::move(*list);
+            refresh_active_yaml_cache_locked();
+            refresh_sync_snapshots_locked();
+            rebuild_vm_static_locked();
+        }
+        schedule_ui_sync();
+        show_toast(std::string(tr("备份已恢复", "Backup restored")), false);
+        start_core_async(true);
+    }
+
+    void on_android_vpn_state_changed(
+        bool running,
+        std::string_view ctrl,
+        std::string_view secret,
+        std::string_view version) {
+        if (running) {
+            KernelRunningInfo info;
+            bool need_streams = false;
+            {
+                std::lock_guard lk(mu);
+                info.controller_addr = std::string(ctrl);
+                info.secret = std::string(secret);
+                info.version = version.empty() ? "cproxy 1.0.0" : std::string(version);
+                info.runtime_yaml_path = data_dir / "runtime.yaml";
+                const auto* prev = running_info_locked();
+                need_streams = !info.controller_addr.empty() &&
+                               (!prev || prev->controller_addr != info.controller_addr ||
+                                prev->secret != info.secret);
+                kernel_state = kernel_state::Running{info};
+                vm.core_running = true;
+                vm.tun_enabled = true;
+                vm.endpoint_status = UiCheckStatus::Ok;
+                vm.kernel_version = info.version;
+                vm.settings.kernel_version = format_kernel_version(info.version);
+                save_runtime_state_locked();
+            }
+            kernel.attach_running_info(info);
+            schedule_ui_sync();
+            if (need_streams) {
+                refresh_proxies_async();
+                start_ws_streams(info);
+            }
+            return;
+        }
+
+        stop_ws_streams();
+        kernel.clear_running_info();
+        {
+            std::lock_guard lk(mu);
+            kernel_state = kernel_state::Stopped{};
+            vm.core_running = false;
+            vm.tun_enabled = false;
+            vm.endpoint_status = UiCheckStatus::Pending;
+            vm.download_speed = "0 B/s";
+            vm.upload_speed = "0 B/s";
+            vm.active_connections_count = 0;
+            last_down_bps = 0;
+            last_up_bps = 0;
+            save_runtime_state_locked();
+        }
+        schedule_ui_sync();
+    }
+
+    void on_android_vpn_log(std::string_view level, std::string_view message) {
+        if (message.empty()) return;
+        const LogLevel lvl = parse_log_level(level);
+        {
+            std::lock_guard lk(mu);
+            if (!vm.logs_paused) {
+                logs_ring.push(UiLogRow{format_hms_now(), lvl, std::string(message)});
+            }
+        }
+        schedule_ui_sync();
+    }
+
+    void on_per_app_result(TunScopeMode mode, std::vector<std::string> entries) {
+        std::vector<TunScopeEntry> parsed;
+        parsed.reserve(entries.size());
+        for (const auto& pkg : entries) {
+            const std::string clean = trim_copy(pkg);
+            if (clean.empty()) continue;
+            const bool dup = std::any_of(parsed.begin(), parsed.end(), [&](const TunScopeEntry& e) {
+                return e.kind == TunScopeEntryKind::Process && iequals(e.value, clean);
+            });
+            if (!dup) {
+                parsed.push_back(TunScopeEntry{TunScopeEntryKind::Process, clean, {}});
+            }
+        }
+        {
+            std::lock_guard lk(mu);
+            settings.tun_scope_mode = mode;
+            settings.tun_scope_entries = std::move(parsed);
+            persist_settings_locked();
+            project_rule_packs_and_tun_scope(vm, settings, active_profile_yaml_cache);
+        }
+        schedule_ui_sync();
+        hot_reload_core_async(false);
+        show_toast(std::string(tr("分应用代理配置已更新", "Per-app proxy updated")), false);
+    }
+
+    void on_background_tick(int mask) {
+        if (options.isolated) return;
+        if ((mask & 1) != 0) {
+            std::vector<std::string> ids;
+            {
+                std::lock_guard lk(mu);
+                if (settings.auto_update_subscriptions) {
+                    for (const auto& p : profiles) {
+                        if (p.url && !trim_sv(*p.url).empty() && p.fusion_role != SubscriptionFusionRole::Excluded) {
+                            ids.push_back(p.id);
+                        }
+                    }
+                }
+            }
+            for (const auto& id : ids) update_profile_async(id, true);
+        }
+        if ((mask & 2) != 0) {
+            monitors.notify_system_resume();
+        }
+        if ((mask & 4) != 0) {
+            bool enabled = false;
+            {
+                std::lock_guard lk(mu);
+                enabled = settings.auto_update_geodata;
+            }
+            if (enabled) update_geodata_now_async();
+        }
+    }
+
+    void on_local_yaml_imported(std::string_view name, std::string_view yaml_raw) {
+        const std::string raw_copy(yaml_raw);
+        const std::string name_copy = trim_copy(name);
+        pool.post([this, alive_tok = alive, name_copy, raw_copy]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            std::string yaml = raw_copy;
+            if (auto converted = try_convert_uri_subscription_to_yaml(raw_copy)) {
+                yaml = std::move(*converted);
+            }
+            if (auto valid = validate_clash_yaml(yaml); !valid) {
+                show_toast(valid.error(), true, 4500);
+                return;
+            }
+            std::filesystem::path dir;
+            {
+                std::lock_guard lk(mu);
+                dir = data_dir;
+            }
+            ProfileStore store(dir);
+            std::string final_name = name_copy.empty() ? std::string(tr("本地配置", "Local Profile")) : name_copy;
+            auto saved = store.save_profile(std::nullopt, std::move(final_name), std::nullopt, yaml, std::nullopt, 24);
+            if (!saved) {
+                show_toast(saved.error(), true, 4500);
+                return;
+            }
+            bool need_start = false;
+            {
+                std::lock_guard lk(mu);
+                if (auto list = store.list()) profiles = std::move(*list);
+                onboarding_imported_name = saved->name;
+                if (!settings.active_profile_id || profiles.size() == 1) {
+                    settings.active_profile_id = saved->id;
+                    need_start = true;
+                }
+                refresh_active_yaml_cache_locked();
+                persist_settings_locked();
+                rebuild_vm_static_locked();
+            }
+            schedule_ui_sync();
+            show_toast(std::format("{}{}", tr("已导入本地配置：", "Imported local profile: "), saved->name), false);
+            if (need_start) start_core_async(true);
+        });
+    }
+
+    void on_system_dark_changed(bool dark) {
+        std::string preset;
+        bool apply = false;
+        {
+            std::lock_guard lk(mu);
+            if (settings.appearance_mode == AppearanceMode::System) {
+                preset = resolve_preset_for_darkness(settings.theme_preset, dark);
+                vm.settings.theme_preset = preset;
+                apply = true;
+            }
+        }
+        if (apply) {
+            if (bridge.apply_theme) bridge.apply_theme(preset, AppearanceMode::System);
+            schedule_ui_sync();
+        }
+    }
 };
 
-SessionController::SessionController(LaunchOptions options, UiBridge bridge)
-    : impl_(std::make_unique<Impl>(std::move(options), std::move(bridge))) {}
+SessionController::SessionController(
+    LaunchOptions options,
+    UiBridge bridge,
+    std::unique_ptr<PlatformHost> host)
+    : impl_(std::make_unique<Impl>(
+          std::move(options),
+          std::move(bridge),
+          std::move(host))) {}
 
 SessionController::~SessionController() = default;
 
-ui::WorkbenchVm SessionController::initial_vm() const {
+ui::WorkbenchState SessionController::initial_vm() const {
     std::lock_guard lock(impl_->mu);
-    ui::WorkbenchVm copy = impl_->vm;
+    ui::WorkbenchState copy = impl_->vm;
     copy.traffic_history = impl_->traffic_ring.to_vector();
     copy.logs = impl_->logs_ring.to_vector();
     return copy;
@@ -4433,6 +5439,58 @@ bool SessionController::should_close_window() {
 
 void SessionController::shutdown() {
     impl_->shutdown();
+}
+
+void SessionController::refresh_exit_ip() {
+    impl_->refresh_exit_ip_async();
+}
+
+void SessionController::toggle_vpn_core() {
+    impl_->toggle_vpn_core();
+}
+
+void SessionController::select_region_lock_apply(std::string region) {
+    impl_->select_region_lock_apply(std::move(region));
+}
+
+void SessionController::update_geodata_now() {
+    impl_->update_geodata_now_async();
+}
+
+void SessionController::on_android_vpn_state_changed(
+    bool running,
+    std::string_view controller_addr,
+    std::string_view secret,
+    std::string_view version) {
+    impl_->on_android_vpn_state_changed(running, controller_addr, secret, version);
+}
+
+void SessionController::on_android_vpn_log(std::string_view level, std::string_view message) {
+    impl_->on_android_vpn_log(level, message);
+}
+
+void SessionController::on_per_app_result(domain::TunScopeMode mode, std::vector<std::string> entries) {
+    impl_->on_per_app_result(mode, std::move(entries));
+}
+
+void SessionController::on_background_tick(int mask) {
+    impl_->on_background_tick(mask);
+}
+
+void SessionController::on_deep_link(std::string_view url) {
+    impl_->handle_forwarded_args({std::string(url)});
+}
+
+void SessionController::on_local_yaml_imported(std::string_view name, std::string_view yaml) {
+    impl_->on_local_yaml_imported(name, yaml);
+}
+
+void SessionController::on_backup_zip_picked(std::filesystem::path zip_path) {
+    impl_->import_backup_zip_path(zip_path);
+}
+
+void SessionController::on_system_dark_changed(bool dark) {
+    impl_->on_system_dark_changed(dark);
 }
 
 bool SessionController::is_quitting() const noexcept {

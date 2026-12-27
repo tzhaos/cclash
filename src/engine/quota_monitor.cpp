@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
+#include <ctime>
 #include <format>
 #include <string>
 
@@ -40,6 +42,117 @@ bool body_explicitly_mentions_expired(std::string_view body) noexcept {
     return domain::icontains(head, "expired") ||
            head.find("到期") != std::string_view::npos ||
            head.find("已过期") != std::string_view::npos;
+}
+
+bool header_explicitly_marks_permanent(std::string_view header) noexcept {
+    size_t pos = 0;
+    while (pos <= header.size()) {
+        const size_t semi = header.find(';', pos);
+        const std::string_view part =
+            (semi == std::string_view::npos) ? header.substr(pos) : header.substr(pos, semi - pos);
+        if (const auto eq = part.find('='); eq != std::string_view::npos) {
+            const std::string_view key = domain::trim_sv(part.substr(0, eq));
+            const std::string_view val = domain::trim_sv(part.substr(eq + 1));
+            if (domain::iequals(key, "expire")) {
+                int64_t ts = -1;
+                const auto [p, ec] = std::from_chars(val.data(), val.data() + val.size(), ts);
+                if (ec == std::errc() && p == val.data() + val.size() && ts == 0) {
+                    return true;
+                }
+            }
+        }
+        if (semi == std::string_view::npos) break;
+        pos = semi + 1;
+    }
+    return false;
+}
+
+bool is_ascii_digit(char c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+bool is_leap_year(int y) noexcept {
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+}
+
+int days_in_month(int y, int m) noexcept {
+    static constexpr std::array<int, 12> kDays{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m < 1 || m > 12) return 0;
+    if (m == 2 && is_leap_year(y)) return 29;
+    return kDays[static_cast<size_t>(m - 1)];
+}
+
+bool line_is_permanent_plan(std::string_view s) noexcept {
+    return s.find("长期有效") != std::string_view::npos ||
+           s.find("永久") != std::string_view::npos ||
+           s.find("无限期") != std::string_view::npos ||
+           domain::icontains(s, "never expire");
+}
+
+bool line_has_expiry_marker(std::string_view s) noexcept {
+    return s.find("到期") != std::string_view::npos ||
+           s.find("过期") != std::string_view::npos ||
+           s.find("有效期") != std::string_view::npos ||
+           domain::icontains(s, "expire") ||
+           domain::icontains(s, "valid until");
+}
+
+std::optional<int64_t> parse_date_to_local_eod(std::string_view s) noexcept {
+    for (size_t i = 0; i + 7 < s.size(); ++i) {
+        if (!is_ascii_digit(s[i])) continue;
+        if (i > 0 && is_ascii_digit(s[i - 1])) continue;
+        if (i + 4 >= s.size() || !is_ascii_digit(s[i + 1]) || !is_ascii_digit(s[i + 2]) ||
+            !is_ascii_digit(s[i + 3])) {
+            continue;
+        }
+        const char sep = s[i + 4];
+        if (sep != '-' && sep != '/') continue;
+
+        int year = 0;
+        const auto [yp, yec] = std::from_chars(s.data() + i, s.data() + i + 4, year);
+        if (yec != std::errc() || yp != s.data() + i + 4 || year < 2020 || year > 2099) {
+            continue;
+        }
+
+        size_t m_start = i + 5;
+        size_t m_end = m_start;
+        while (m_end < s.size() && is_ascii_digit(s[m_end]) && m_end - m_start < 2) {
+            ++m_end;
+        }
+        if (m_end == m_start || m_end >= s.size() || s[m_end] != sep) continue;
+        int month = 0;
+        const auto [mp, mec] = std::from_chars(s.data() + m_start, s.data() + m_end, month);
+        if (mec != std::errc() || mp != s.data() + m_end || month < 1 || month > 12) {
+            continue;
+        }
+
+        size_t d_start = m_end + 1;
+        size_t d_end = d_start;
+        while (d_end < s.size() && is_ascii_digit(s[d_end]) && d_end - d_start < 2) {
+            ++d_end;
+        }
+        if (d_end == d_start) continue;
+        if (d_end < s.size() && is_ascii_digit(s[d_end])) continue;
+        int day = 0;
+        const auto [dp, dec] = std::from_chars(s.data() + d_start, s.data() + d_end, day);
+        if (dec != std::errc() || dp != s.data() + d_end || day < 1 || day > days_in_month(year, month)) {
+            continue;
+        }
+
+        std::tm local_tm{};
+        local_tm.tm_year = year - 1900;
+        local_tm.tm_mon = month - 1;
+        local_tm.tm_mday = day;
+        local_tm.tm_hour = 23;
+        local_tm.tm_min = 59;
+        local_tm.tm_sec = 59;
+        local_tm.tm_isdst = -1;
+        const std::time_t tt = std::mktime(&local_tm);
+        if (tt > 0) {
+            return static_cast<int64_t>(tt);
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<domain::ProfileHealthStatus> parse_quota_hint_from_yaml_nodes(
@@ -167,6 +280,33 @@ std::string format_remaining_gb_en(uint64_t remaining_bytes) {
 
 } // namespace
 
+std::optional<int64_t> extract_expiry_unix_from_yaml_nodes(std::string_view yaml_body) {
+    if (domain::trim_sv(yaml_body).empty()) return std::nullopt;
+
+    auto inspect_candidate = [](std::string_view text) noexcept -> std::optional<int64_t> {
+        if (line_is_permanent_plan(text)) return std::nullopt;
+        if (!line_has_expiry_marker(text)) return std::nullopt;
+        return parse_date_to_local_eod(text);
+    };
+
+    for (const auto& ep : extract_yaml_node_endpoints(yaml_body)) {
+        if (auto ts = inspect_candidate(ep.name)) return ts;
+    }
+
+    size_t pos = 0;
+    while (pos < yaml_body.size()) {
+        const size_t nl = yaml_body.find('\n', pos);
+        const std::string_view line =
+            (nl == std::string_view::npos) ? yaml_body.substr(pos) : yaml_body.substr(pos, nl - pos);
+        if (line.find("name:") != std::string_view::npos) {
+            if (auto ts = inspect_candidate(line)) return ts;
+        }
+        if (nl == std::string_view::npos) break;
+        pos = nl + 1;
+    }
+    return std::nullopt;
+}
+
 domain::ProfileHealthStatus evaluate_profile_health(
     const std::optional<domain::SubscriptionUserInfo>& info,
     std::string_view yaml_body_if_any,
@@ -269,6 +409,11 @@ std::expected<RemoteQuotaRefreshResult, std::string> refresh_profile_quota_autho
         if (head->status_code >= 200 && head->status_code < 300) {
             if (auto hdr = head->get_header("subscription-userinfo")) {
                 if (auto parsed = domain::parse_subscription_userinfo(*hdr)) {
+                    const bool explicit_perm = header_explicitly_marks_permanent(*hdr);
+                    if (!explicit_perm && (!parsed->expire_unix || *parsed->expire_unix <= 0) &&
+                        entry.userinfo && entry.userinfo->expire_unix && *entry.userinfo->expire_unix > 0) {
+                        parsed->expire_unix = entry.userinfo->expire_unix;
+                    }
                     RemoteQuotaRefreshResult res;
                     res.userinfo = *parsed;
                     res.health = evaluate_profile_health(res.userinfo, {}, now_unix);
@@ -345,11 +490,19 @@ std::expected<RemoteQuotaRefreshResult, std::string> refresh_profile_quota_autho
     }
 
     RemoteQuotaRefreshResult res;
+    bool explicit_permanent = false;
     if (auto hdr = get->get_header("subscription-userinfo")) {
+        explicit_permanent = header_explicitly_marks_permanent(*hdr);
         res.userinfo = domain::parse_subscription_userinfo(*hdr);
     }
     if (!res.userinfo) {
         res.userinfo = entry.userinfo;
+    }
+    if (!explicit_permanent && (!res.userinfo || !res.userinfo->expire_unix || *res.userinfo->expire_unix <= 0)) {
+        if (auto fallback_exp = extract_expiry_unix_from_yaml_nodes(effective_yaml)) {
+            if (!res.userinfo) res.userinfo = domain::SubscriptionUserInfo{};
+            res.userinfo->expire_unix = *fallback_exp;
+        }
     }
     res.health = evaluate_profile_health(res.userinfo, effective_yaml, now_unix);
     return res;
@@ -359,7 +512,7 @@ std::chrono::minutes recommended_quota_poll_interval(
     std::span<const domain::ProfileEntry> profiles,
     int64_t now_unix) noexcept {
     for (const auto& p : profiles) {
-        if (!p.url || p.fusion_role == domain::SubFusionRole::Excluded) continue;
+        if (!p.url || p.fusion_role == domain::SubscriptionFusionRole::Excluded) continue;
         if (p.health.kind == domain::ProfileHealthKind::Warning) {
             return std::chrono::minutes(15);
         }
@@ -386,21 +539,21 @@ std::optional<std::string> select_healthy_backup_profile_id(
     auto is_usable = [&](const domain::ProfileEntry& p) noexcept {
         return !p.id.empty() &&
                p.id != current_active_id &&
-               p.fusion_role != domain::SubFusionRole::Excluded &&
+               p.fusion_role != domain::SubscriptionFusionRole::Excluded &&
                !p.health.is_quota_or_time_dead() &&
                !p.health.is_url_dead();
     };
 
     // Pass 1: Healthy Backup
     for (const auto& p : profiles) {
-        if (is_usable(p) && p.fusion_role == domain::SubFusionRole::Backup &&
+        if (is_usable(p) && p.fusion_role == domain::SubscriptionFusionRole::Backup &&
             p.health.kind == domain::ProfileHealthKind::Healthy) {
             return p.id;
         }
     }
     // Pass 2: Warning Backup
     for (const auto& p : profiles) {
-        if (is_usable(p) && p.fusion_role == domain::SubFusionRole::Backup) {
+        if (is_usable(p) && p.fusion_role == domain::SubscriptionFusionRole::Backup) {
             return p.id;
         }
     }

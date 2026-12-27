@@ -1,5 +1,5 @@
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/domain/i18n.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -14,10 +14,14 @@
 #include <vector>
 
 import cgui.kit;
+import cclash.ui.common;
 
 #include "ui_internal.hpp"
 
 namespace cclash::ui {
+
+using cclash::i18n::is_zh;
+using cclash::i18n::tr;
 
 namespace {
 
@@ -283,7 +287,7 @@ void commit_u16_on_blur(
 cgui::Hsla latency_color(std::int32_t ms, const UiPalette& p) noexcept {
     if (ms < 0) return p.danger;
     if (ms == 0) return p.muted;
-    if (ms < 100) return p.ok;
+    if (ms < 100) return p.success;
     if (ms < 260) return p.warn;
     return p.danger;
 }
@@ -296,8 +300,8 @@ std::string format_delay(std::int32_t ms) {
 
 cgui::Hsla status_color(UiCheckStatus st, const UiPalette& p) noexcept {
     switch (st) {
-        case UiCheckStatus::Ok:      return p.ok;
-        case UiCheckStatus::Warn:    return p.warn;
+        case UiCheckStatus::Ok:      return p.success;
+        case UiCheckStatus::Warning:    return p.warn;
         case UiCheckStatus::Error:   return p.danger;
         case UiCheckStatus::Running: return p.accent;
         case UiCheckStatus::Pending: return p.muted;
@@ -337,7 +341,7 @@ cgui::AnyElement region_flag(std::string_view code, const UiPalette& p, float w,
             .bg(p.subtle)
             .border_1()
             .border_color(border_col)
-            .child(cicon(CIcon::Globe, p.muted, std::max(8.0f, std::min(w, h) - 2.0f))));
+            .child(render_icon(UiIcon::Globe, p.muted, std::max(8.0f, std::min(w, h) - 2.0f))));
 }
 
 cgui::AnyElement region_badge(std::string_view code, const UiPalette& p, bool active) {
@@ -449,7 +453,7 @@ cgui::AnyElement cclash_segmented(
                    .rounded(px(outer_r))
                    .bg(p.subtle)
                    .border_1()
-                   .border_color(p.card_b);
+                   .border_color(p.card_border);
     if (!labels.empty()) {
         bar.child(div()
                       .absolute()
@@ -460,7 +464,7 @@ cgui::AnyElement cclash_segmented(
                       .rounded(px(inner_r))
                       .bg(p.card)
                       .border_1()
-                      .border_color(p.card_b));
+                      .border_color(p.card_border));
     }
     for (std::size_t i = 0; i < labels.size(); ++i) {
         const bool act = (i == clamped_idx);
@@ -481,7 +485,7 @@ cgui::AnyElement cclash_segmented(
                        .child(text(labels[i])
                                   .size(px(font_sz))
                                   .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
-                                  .color(act ? p.text : p.sec)
+                                  .color(act ? p.text : p.text_secondary)
                                   .no_wrap());
         if (!act) {
             seg.hover([hv = p.card.with_alpha(0.45f)](auto& s) { s.bg(hv); });
@@ -509,10 +513,10 @@ cgui::AnyElement three_state_pack_pill(
                                 : ((mode == domain::RulePackMode::Direct) ? w_dir : w_prx);
     const Hsla target_tbg = (mode == domain::RulePackMode::Off)
                                 ? p.card
-                                : ((mode == domain::RulePackMode::Direct) ? p.ok : p.accent);
+                                : ((mode == domain::RulePackMode::Direct) ? p.success : p.accent);
     const Hsla target_tbd = (mode == domain::RulePackMode::Off)
-                                ? p.card_b
-                                : ((mode == domain::RulePackMode::Direct) ? p.ok : p.accent);
+                                ? p.card_border
+                                : ((mode == domain::RulePackMode::Direct) ? p.success : p.accent);
 
     const float thumb_x = animate_float(window, "__rp_x:" + std::string(id), target_tx, std::chrono::milliseconds{155});
     const float thumb_w = animate_float(window, "__rp_w:" + std::string(id), target_tw, std::chrono::milliseconds{155});
@@ -559,7 +563,7 @@ cgui::AnyElement three_state_pack_pill(
             .rounded(px(6.5f))
             .bg(p.subtle)
             .border_1()
-            .border_color(p.card_b)
+            .border_color(p.card_border)
             .child(div()
                        .absolute()
                        .left(px(thumb_x))
@@ -596,7 +600,7 @@ cgui::AnyElement fluent_u32_number_box(
     bool focused = false;
     auto input_surface = fluent_inline_text_surface(
         window, app, id, state_ent, std::to_string(current_val), p, 11.5f, focused);
-    const Hsla rail_col = focused ? p.accent : p.sec.with_alpha(0.75f);
+    const Hsla rail_col = focused ? p.accent : p.text_secondary.with_alpha(0.75f);
 
     auto apply_delta = [state_ent, current_val, min_val, max_val, step, on_step, last_synced](
                            int dir, Window& win, App& a) {
@@ -634,7 +638,7 @@ cgui::AnyElement fluent_u32_number_box(
             .h_full()
             .flex_shrink_0()
             .border_l_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .child(div()
                        .id(ElementId::indexed(id, 0x5550))
                        .flex()
@@ -648,7 +652,7 @@ cgui::AnyElement fluent_u32_number_box(
                            ev.stop_propagation();
                            apply_delta(+1, win, a);
                        })
-                       .child(cicon(CIcon::ChevronUp, p.muted, 9.5f)))
+                       .child(render_icon(UiIcon::ChevronUp, p.muted, 9.5f)))
             .child(div()
                        .id(ElementId::indexed(id, 0x444E))
                        .flex()
@@ -662,7 +666,7 @@ cgui::AnyElement fluent_u32_number_box(
                            ev.stop_propagation();
                            apply_delta(-1, win, a);
                        })
-                       .child(cicon(CIcon::ChevronDown, p.muted, 9.5f)));
+                       .child(render_icon(UiIcon::ChevronDown, p.muted, 9.5f)));
 
     return into_any_element(
         div()
@@ -676,7 +680,7 @@ cgui::AnyElement fluent_u32_number_box(
             .rounded(px(4.5f))
             .bg(well_bg)
             .border_1()
-            .border_color(focused ? p.accent_b : p.card_b)
+            .border_color(focused ? p.accent_border : p.card_border)
             .overflow_hidden()
             .child(std::move(input_surface))
             .child(std::move(steppers))
@@ -738,11 +742,11 @@ cgui::AnyElement hourly_schedule_control(
                        .items_center()
                        .gap(px(5.0f))
                        .opacity(enabled ? 1.0f : 0.52f)
-                       .child(text(tr("每")).size(px(11.5f)).color(p.sec).no_wrap())
+                       .child(text(tr("每")).size(px(11.5f)).color(p.text_secondary).no_wrap())
                        .child(fluent_u32_number_box(
                            window, app, nb_id, hours_ent, current_hours, 1u, 720u, 1u, p, 64.0f, 24.0f,
                            std::move(on_hours_change), last_synced_hours))
-                       .child(text(tr("小时")).size(px(11.5f)).color(p.sec).no_wrap()))
+                       .child(text(tr("小时")).size(px(11.5f)).color(p.text_secondary).no_wrap()))
             .child(cclash_toggle(window, sw_id, enabled, p, p.accent, std::move(on_toggle))));
 }
 
@@ -759,7 +763,7 @@ cgui::AnyElement fluent_text_box(
     const Hsla well_bg = p.is_dark ? hex(0x0A0E14) : hex(0xF1F5F9);
     bool focused = false;
     auto input_surface = fluent_inline_text_surface(window, app, id, state_ent, std::move(placeholder), p, 11.0f, focused);
-    const Hsla rail_col = focused ? p.accent : p.sec.with_alpha(0.75f);
+    const Hsla rail_col = focused ? p.accent : p.text_secondary.with_alpha(0.75f);
 
     return into_any_element(
         div()
@@ -773,7 +777,7 @@ cgui::AnyElement fluent_text_box(
             .rounded(px(4.5f))
             .bg(well_bg)
             .border_1()
-            .border_color(focused ? p.accent_b : p.card_b)
+            .border_color(focused ? p.accent_border : p.card_border)
             .overflow_hidden()
             .child(std::move(input_surface))
             .child(div()
@@ -789,7 +793,7 @@ cgui::AnyElement fluent_text_box(
 void init_handles_state(
     detail::HandlesState& handles,
     cgui::App& app,
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs) {
     const auto& st = vm.settings;
     const std::string port_str = std::to_string(st.mixed_port);
@@ -812,8 +816,10 @@ void init_handles_state(
     handles.url_submit_cb = cbs.on_set_test_url;
     handles.nodes_search_cb = cbs.on_nodes_search_changed;
     handles.conns_search_cb = cbs.on_connections_search_changed;
+    handles.stats_search_cb = cbs.on_stats_search_changed;
     handles.rules_search_cb = cbs.on_rules_search_changed;
     handles.logs_search_cb = cbs.on_logs_search_changed;
+    handles.diag_sites_search_cb = cbs.on_diag_site_search_changed;
 
     if (!handles.initialized) {
         handles.initialized = true;
@@ -829,8 +835,10 @@ void init_handles_state(
 
         handles.nodes_search           = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
         handles.connections_search     = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
+        handles.stats_search           = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
         handles.rules_search           = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
         handles.logs_search            = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
+        handles.diag_sites_search      = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
         handles.onboarding_url         = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
         handles.modal_primary          = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
         handles.modal_secondary        = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
@@ -932,12 +940,20 @@ void init_handles_state(
                 if (hp->conns_search_cb) hp->conns_search_cb(ev.value);
             }));
         handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
+            handles.stats_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
+                if (hp->stats_search_cb) hp->stats_search_cb(ev.value);
+            }));
+        handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
             handles.rules_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
                 if (hp->rules_search_cb) hp->rules_search_cb(ev.value);
             }));
         handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
             handles.logs_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
                 if (hp->logs_search_cb) hp->logs_search_cb(ev.value);
+            }));
+        handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
+            handles.diag_sites_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
+                if (hp->diag_sites_search_cb) hp->diag_sites_search_cb(ev.value);
             }));
         return;
     }
@@ -998,9 +1014,9 @@ cgui::AnyElement render_sparkline(
             const float chart_h = std::max(10.0f, chart_b - chart_t);
             const float chart_mid = chart_t + chart_h * 0.5f;
 
-            paint.fill_rect({{px(chart_l), px(chart_t)}, {px(chart_w), px(1.0f)}}, pal.div);
-            paint.fill_rect({{px(chart_l), px(chart_mid)}, {px(chart_w), px(1.0f)}}, pal.div);
-            paint.fill_rect({{px(chart_l), px(chart_b)}, {px(chart_w), px(1.0f)}}, pal.div);
+            paint.fill_rect({{px(chart_l), px(chart_t)}, {px(chart_w), px(1.0f)}}, pal.divider);
+            paint.fill_rect({{px(chart_l), px(chart_mid)}, {px(chart_w), px(1.0f)}}, pal.divider);
+            paint.fill_rect({{px(chart_l), px(chart_b)}, {px(chart_w), px(1.0f)}}, pal.divider);
 
             TextStyle ax_style{};
             ax_style.font.family = pal.font_ui;
@@ -1028,7 +1044,7 @@ cgui::AnyElement render_sparkline(
 
             double max_v = 1.0;
             for (const auto& tp : pts) {
-                max_v = std::max({max_v, tp.down_bps, tp.up_bps});
+                max_v = std::max({max_v, tp.download_bps, tp.upload_bps});
             }
             max_v *= 1.15;
 
@@ -1040,8 +1056,8 @@ cgui::AnyElement render_sparkline(
             const float denom = static_cast<float>(std::max<std::size_t>(1, pts.size() - 1));
             for (std::size_t i = 0; i < pts.size(); ++i) {
                 const float x = chart_l + (static_cast<float>(i) / denom) * chart_w;
-                const float dn = std::clamp(static_cast<float>(pts[i].down_bps / max_v), 0.0f, 1.0f);
-                const float up = std::clamp(static_cast<float>(pts[i].up_bps / max_v), 0.0f, 1.0f);
+                const float dn = std::clamp(static_cast<float>(pts[i].download_bps / max_v), 0.0f, 1.0f);
+                const float up = std::clamp(static_cast<float>(pts[i].upload_bps / max_v), 0.0f, 1.0f);
                 dl_raw.push_back({px(x), px(chart_b - dn * chart_h)});
                 ul_raw.push_back({px(x), px(chart_b - up * chart_h)});
             }

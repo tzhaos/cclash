@@ -8,10 +8,10 @@
 
 #include "cclash/infra/json.hpp"
 
-namespace cclash::ops {
+namespace cclash::engine {
 
-inline constexpr std::string_view CCLASH_VERSION = "0.1.2";
-inline constexpr std::string_view MCP_PROTOCOL_VERSION = "2024-11-05";
+inline constexpr std::string_view kAppVersion = "0.2.0";
+inline constexpr std::string_view kMcpProtocolVersion = "2024-11-05";
 
 [[nodiscard]] std::expected<infra::json::Value, std::string> get_status();
 [[nodiscard]] std::expected<infra::json::Value, std::string> set_mode(std::string_view raw);
@@ -54,4 +54,4 @@ inline constexpr std::string_view MCP_PROTOCOL_VERSION = "2024-11-05";
 [[nodiscard]] std::optional<infra::json::Value> handle_mcp_request(const infra::json::Value& req);
 [[nodiscard]] std::expected<void, std::string> run_mcp_stdio_server();
 
-} // namespace cclash::ops
+} // namespace cclash::engine

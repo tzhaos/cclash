@@ -1,7 +1,7 @@
 #include "cclash/domain/text.hpp"
 #include "cclash/engine/control_ops.hpp"
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/domain/i18n.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -14,13 +14,18 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 import cgui.kit;
+import cclash.ui.common;
 import cclash.ui;
 
 #include "ui_internal.hpp"
 
 namespace cclash::ui {
+
+using cclash::i18n::is_zh;
+using cclash::i18n::tr;
 
 namespace {
 
@@ -32,6 +37,7 @@ std::string_view tab_title(UiTab tab) noexcept {
         case UiTab::Rules:       return tr("规则", "Rules");
         case UiTab::Dns:         return tr("DNS", "DNS");
         case UiTab::Connections: return tr("连接", "Connections");
+        case UiTab::Stats:       return tr("统计", "Stats");
         case UiTab::Diagnostics: return tr("诊断");
         case UiTab::Logs:        return tr("日志");
         case UiTab::Sync:        return tr("同步");
@@ -41,7 +47,7 @@ std::string_view tab_title(UiTab tab) noexcept {
 }
 
 cgui::AnyElement render_endpoint_popover(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -49,7 +55,7 @@ cgui::AnyElement render_endpoint_popover(
     float ep_p) {
     using namespace cgui;
     auto close_fn = [&handles]() { handles.endpoint_popover_open = false; };
-    auto row = [&](std::string_view id, CIcon ic, std::string_view lbl, std::function<void()> fn) {
+    auto row = [&](std::string_view id, UiIcon ic, std::string_view lbl, std::function<void()> fn) {
         return div()
             .id(id)
             .flex()
@@ -66,7 +72,7 @@ cgui::AnyElement render_endpoint_popover(
                 if (fn) fn();
                 w.refresh();
             })
-            .child(cicon(ic, p.sec, 14.0f))
+            .child(render_icon(ic, p.text_secondary, 14.0f))
             .child(text(lbl).size(px(12.0f)).color(p.text).no_wrap());
     };
 
@@ -85,7 +91,7 @@ cgui::AnyElement render_endpoint_popover(
             .rounded(px(10.0f))
             .bg(p.card)
             .border_1()
-            .border_color(p.card_b)
+            .border_color(p.card_border)
             .shadow(t.shadow_popover())
             .opacity(0.2f + 0.8f * ep_p)
             .paint_offset({px(0.0f), px((1.0f - ep_p) * 5.0f)})
@@ -98,18 +104,18 @@ cgui::AnyElement render_endpoint_popover(
                        .px(px(10.0f))
                        .py(px(4.0f))
                        .child(text(port_hdr).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)))
-            .child(div().h(px(1.0f)).mx(px(6.0f)).my(px(2.0f)).bg(p.div))
-            .child(row("ep-ps", CIcon::Copy, tr("复制 PowerShell 代理变量"), [cb = cbs.on_copy_proxy_env]() {
+            .child(div().h(px(1.0f)).mx(px(6.0f)).my(px(2.0f)).bg(p.divider))
+            .child(row("ep-ps", UiIcon::Copy, tr("复制 PowerShell 代理变量"), [cb = cbs.on_copy_proxy_env]() {
                 if (cb) cb("powershell");
             }))
-            .child(row("ep-bash", CIcon::Copy, tr("复制 Bash 代理变量"), [cb = cbs.on_copy_proxy_env]() {
+            .child(row("ep-bash", UiIcon::Copy, tr("复制 Bash 代理变量"), [cb = cbs.on_copy_proxy_env]() {
                 if (cb) cb("bash");
             }))
-            .child(row("ep-cmd", CIcon::Copy, tr("复制 CMD 代理变量"), [cb = cbs.on_copy_proxy_env]() {
+            .child(row("ep-cmd", UiIcon::Copy, tr("复制 CMD 代理变量"), [cb = cbs.on_copy_proxy_env]() {
                 if (cb) cb("cmd");
             }))
-            .child(div().h(px(1.0f)).mx(px(6.0f)).my(px(2.0f)).bg(p.div))
-            .child(row("ep-sys", CIcon::Direct,
+            .child(div().h(px(1.0f)).mx(px(6.0f)).my(px(2.0f)).bg(p.divider))
+            .child(row("ep-sys", UiIcon::Direct,
                        vm.system_proxy ? tr("关闭系统代理") : tr("开启系统代理"),
                        [cur = vm.system_proxy, cb = cbs.on_toggle_system_proxy]() {
                            if (cb) cb(!cur);
@@ -117,7 +123,7 @@ cgui::AnyElement render_endpoint_popover(
 }
 
 cgui::AnyElement render_context_menu(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     const UiPalette& p,
     const cgui::kit::Theme& t,
@@ -131,7 +137,7 @@ cgui::AnyElement render_context_menu(
         if (cb) cb();
     };
 
-    auto mrow = [&](std::string_view id, CIcon ic, Hsla ic_col, std::string_view lbl,
+    auto mrow = [&](std::string_view id, UiIcon ic, Hsla ic_col, std::string_view lbl,
                     bool danger, bool highlighted, std::function<void()> fn) {
         return div()
             .id(id)
@@ -149,11 +155,11 @@ cgui::AnyElement render_context_menu(
                 dismiss();
                 if (fn) fn();
             })
-            .child(cicon(ic, ic_col, 14.0f))
+            .child(render_icon(ic, ic_col, 14.0f))
             .child(text(lbl)
                        .size(px(12.0f))
                        .weight((highlighted || danger) ? FontWeight::Medium : FontWeight::Normal)
-                       .color(danger ? p.danger : (highlighted ? p.text : p.sec))
+                       .color(danger ? p.danger : (highlighted ? p.text : p.text_secondary))
                        .no_wrap());
     };
 
@@ -173,7 +179,7 @@ cgui::AnyElement render_context_menu(
                     .rounded(px(10.0f))
                     .bg(p.card)
                     .border_1()
-                    .border_color(p.card_b)
+                    .border_color(p.card_border)
                     .shadow(t.shadow_sheet())
                     .opacity(0.2f + 0.8f * ctx_p)
                     .paint_offset({px(0.0f), px((1.0f - ctx_p) * 5.0f)})
@@ -185,38 +191,38 @@ cgui::AnyElement render_context_menu(
         if (const auto colon = domain_str.find(':'); colon != std::string::npos) {
             domain_str = domain_str.substr(0, colon);
         }
-        menu.child(mrow("ctx-c-proxy", CIcon::Nodes, p.accent, tr("代理此域名"), false, true,
+        menu.child(mrow("ctx-c-proxy", UiIcon::Nodes, p.accent, tr("代理此域名"), false, true,
                         [domain_str, cb = cbs.on_quick_add_rule]() {
                             if (cb) cb("DOMAIN-SUFFIX", domain_str, "PROXY");
                         }));
-        menu.child(mrow("ctx-c-direct", CIcon::Direct, p.ok, tr("直连此域名"), false, false,
+        menu.child(mrow("ctx-c-direct", UiIcon::Direct, p.success, tr("直连此域名"), false, false,
                         [domain_str, cb = cbs.on_quick_add_rule]() {
                             if (cb) cb("DOMAIN-SUFFIX", domain_str, "DIRECT");
                         }));
-        menu.child(mrow("ctx-c-block", CIcon::ShieldBlock, p.warn, tr("拦截此进程"), false, false,
+        menu.child(mrow("ctx-c-block", UiIcon::ShieldBlock, p.warn, tr("拦截此进程"), false, false,
                         [proc = cm.target_secondary, cb = cbs.on_quick_add_rule]() {
                             if (cb) cb("PROCESS-NAME", proc, "REJECT");
                         }));
-        menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.div));
-        menu.child(mrow("ctx-c-copy", CIcon::Copy, p.sec, tr("复制目标地址"), false, false,
+        menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.divider));
+        menu.child(mrow("ctx-c-copy", UiIcon::Copy, p.text_secondary, tr("复制目标地址"), false, false,
                         [lbl = cm.target_label, cb = cbs.on_copy_text]() {
                             if (cb) cb(lbl);
                         }));
-        menu.child(mrow("ctx-c-close", CIcon::Close, p.danger, tr("断开连接"), true, false,
+        menu.child(mrow("ctx-c-close", UiIcon::Close, p.danger, tr("断开连接"), true, false,
                         [id = cm.target_id, cb = cbs.on_close_connection]() {
                             if (cb) cb(id);
                         }));
     } else if (cm.kind == UiContextMenuKind::Node) {
-        menu.child(mrow("ctx-n-test", CIcon::Bolt, p.accent, tr("测速此节点"), false, true,
+        menu.child(mrow("ctx-n-test", UiIcon::Bolt, p.accent, tr("测速此节点"), false, true,
                         [id = cm.target_id, cb = cbs.on_test_single_node]() {
                             if (cb) cb(id);
                         }));
-        menu.child(mrow("ctx-n-copy", CIcon::Copy, p.sec, tr("复制名称"), false, false,
+        menu.child(mrow("ctx-n-copy", UiIcon::Copy, p.text_secondary, tr("复制名称"), false, false,
                         [lbl = cm.target_label, cb = cbs.on_copy_text]() {
                             if (cb) cb(lbl);
                         }));
     } else if (cm.kind == UiContextMenuKind::Profile) {
-        menu.child(mrow("ctx-p-edit", CIcon::Settings, p.sec, tr("编辑"), false, true,
+        menu.child(mrow("ctx-p-edit", UiIcon::Settings, p.text_secondary, tr("编辑"), false, true,
                         [id = cm.target_id, nm = cm.target_label, url = cm.target_secondary, cb = cbs.on_open_modal]() {
                             if (cb) {
                                 UiModalState ms;
@@ -227,29 +233,29 @@ cgui::AnyElement render_context_menu(
                                 cb(std::move(ms));
                             }
                         }));
-        menu.child(mrow("ctx-p-copy", CIcon::Copy, p.sec, tr("复制订阅链接"), false, false,
+        menu.child(mrow("ctx-p-copy", UiIcon::Copy, p.text_secondary, tr("复制订阅链接"), false, false,
                         [url = cm.target_secondary, cb = cbs.on_copy_text]() {
                             if (cb) cb(url);
                         }));
-        menu.child(mrow("ctx-p-up", CIcon::SortUp, p.sec, tr("上移"), false, false,
+        menu.child(mrow("ctx-p-up", UiIcon::SortUp, p.text_secondary, tr("上移"), false, false,
                         [id = cm.target_id, cb = cbs.on_reorder_profile]() {
                             if (cb) cb(id, -1);
                         }));
-        menu.child(mrow("ctx-p-dn", CIcon::ChevronDown, p.sec, tr("下移"), false, false,
+        menu.child(mrow("ctx-p-dn", UiIcon::ChevronDown, p.text_secondary, tr("下移"), false, false,
                         [id = cm.target_id, cb = cbs.on_reorder_profile]() {
                             if (cb) cb(id, +1);
                         }));
-        menu.child(mrow("ctx-p-exp", CIcon::Folder, p.sec, tr("导出 YAML"), false, false,
+        menu.child(mrow("ctx-p-exp", UiIcon::Folder, p.text_secondary, tr("导出 YAML"), false, false,
                         [id = cm.target_id, cb = cbs.on_export_profile_yaml]() {
                             if (cb) cb(id);
                         }));
-        menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.div));
-        menu.child(mrow("ctx-p-del", CIcon::Close, p.danger, tr("删除"), true, false,
+        menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.divider));
+        menu.child(mrow("ctx-p-del", UiIcon::Close, p.danger, tr("删除"), true, false,
                         [id = cm.target_id, cb = cbs.on_delete_profile]() {
                             if (cb) cb(id);
                         }));
     } else if (cm.kind == UiContextMenuKind::Rule) {
-        menu.child(mrow("ctx-r-edit", CIcon::Settings, p.sec, tr("编辑"), false, true,
+        menu.child(mrow("ctx-r-edit", UiIcon::Settings, p.text_secondary, tr("编辑"), false, true,
                         [id = cm.target_id, pl = cm.target_label, cb = cbs.on_open_modal]() {
                             if (cb) {
                                 UiModalState ms;
@@ -259,32 +265,96 @@ cgui::AnyElement render_context_menu(
                                 cb(std::move(ms));
                             }
                         }));
-        menu.child(mrow("ctx-r-up", CIcon::SortUp, p.sec, tr("上移"), false, false,
+        menu.child(mrow("ctx-r-up", UiIcon::SortUp, p.text_secondary, tr("上移"), false, false,
                         [id = cm.target_id, cb = cbs.on_reorder_custom_rule]() {
                             if (cb) cb(id, -1);
                         }));
-        menu.child(mrow("ctx-r-dn", CIcon::ChevronDown, p.sec, tr("下移"), false, false,
+        menu.child(mrow("ctx-r-dn", UiIcon::ChevronDown, p.text_secondary, tr("下移"), false, false,
                         [id = cm.target_id, cb = cbs.on_reorder_custom_rule]() {
                             if (cb) cb(id, +1);
                         }));
-        menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.div));
-        menu.child(mrow("ctx-r-del", CIcon::Close, p.danger, tr("删除"), true, false,
+        menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.divider));
+        menu.child(mrow("ctx-r-del", UiIcon::Close, p.danger, tr("删除"), true, false,
                         [id = cm.target_id, cb = cbs.on_delete_custom_rule]() {
                             if (cb) cb(id);
                         }));
+    } else if (cm.kind == UiContextMenuKind::StatsItem) {
+        const std::string& dim = cm.target_secondary;
+        const std::string& target = cm.target_label;
+        if (dim == "app") {
+            menu.child(mrow("ctx-s-direct", UiIcon::Direct, p.success, tr("直连此应用", "Direct App"), false, true,
+                            [target, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("PROCESS-NAME", target, "DIRECT");
+                            }));
+            menu.child(mrow("ctx-s-proxy", UiIcon::Nodes, p.accent, tr("代理此应用", "Proxy App"), false, false,
+                            [target, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("PROCESS-NAME", target, "PROXY");
+                            }));
+            menu.child(mrow("ctx-s-block", UiIcon::ShieldBlock, p.warn, tr("拦截此应用", "Block App"), false, false,
+                            [target, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("PROCESS-NAME", target, "REJECT");
+                            }));
+            menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.divider));
+            menu.child(mrow("ctx-s-copy", UiIcon::Copy, p.text_secondary, tr("复制进程名", "Copy Process"), false, false,
+                            [target, cb = cbs.on_copy_text]() {
+                                if (cb) cb(target);
+                            }));
+        } else if (dim == "domain") {
+            menu.child(mrow("ctx-s-direct", UiIcon::Direct, p.success, tr("直连此域名", "Direct Domain"), false, true,
+                            [target, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("DOMAIN-SUFFIX", target, "DIRECT");
+                            }));
+            menu.child(mrow("ctx-s-proxy", UiIcon::Nodes, p.accent, tr("代理此域名", "Proxy Domain"), false, false,
+                            [target, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("DOMAIN-SUFFIX", target, "PROXY");
+                            }));
+            menu.child(mrow("ctx-s-block", UiIcon::ShieldBlock, p.warn, tr("拦截此域名", "Block Domain"), false, false,
+                            [target, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("DOMAIN-SUFFIX", target, "REJECT");
+                            }));
+            menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.divider));
+            menu.child(mrow("ctx-s-copy", UiIcon::Copy, p.text_secondary, tr("复制域名", "Copy Domain"), false, false,
+                            [target, cb = cbs.on_copy_text]() {
+                                if (cb) cb(target);
+                            }));
+        } else if (dim == "ip") {
+            const std::string cidr = target + ((target.find(':') != std::string::npos) ? "/128" : "/32");
+            menu.child(mrow("ctx-s-direct", UiIcon::Direct, p.success, tr("直连此 IP", "Direct IP"), false, true,
+                            [cidr, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("IP-CIDR", cidr, "DIRECT");
+                            }));
+            menu.child(mrow("ctx-s-proxy", UiIcon::Nodes, p.accent, tr("代理此 IP", "Proxy IP"), false, false,
+                            [cidr, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("IP-CIDR", cidr, "PROXY");
+                            }));
+            menu.child(mrow("ctx-s-block", UiIcon::ShieldBlock, p.warn, tr("拦截此 IP", "Block IP"), false, false,
+                            [cidr, cb = cbs.on_quick_add_rule]() {
+                                if (cb) cb("IP-CIDR", cidr, "REJECT");
+                            }));
+            menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.divider));
+            menu.child(mrow("ctx-s-copy", UiIcon::Copy, p.text_secondary, tr("复制 IP", "Copy IP"), false, false,
+                            [target, cb = cbs.on_copy_text]() {
+                                if (cb) cb(target);
+                            }));
+        } else {
+            menu.child(mrow("ctx-s-copy", UiIcon::Copy, p.text_secondary, tr("复制节点名称", "Copy Node Name"), false, true,
+                            [target, cb = cbs.on_copy_text]() {
+                                if (cb) cb(target);
+                            }));
+        }
     } else if (cm.kind == UiContextMenuKind::RulePackPolicy) {
-        menu.child(mrow("ctx-rp-auto", CIcon::Bolt, p.accent, tr("自动选择策略组"), false, cm.target_secondary.empty(),
+        menu.child(mrow("ctx-rp-auto", UiIcon::Bolt, p.accent, tr("自动选择策略组"), false, cm.target_secondary.empty(),
                         [id = cm.target_id, cb = cbs.on_set_rule_pack_policy]() {
                             if (cb) cb(id, {});
                         }));
         if (!vm.groups.empty()) {
-            menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.div));
+            menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(3.0f)).bg(p.divider));
         }
         for (std::size_t gi = 0; gi < vm.groups.size() && gi < 10; ++gi) {
             const auto& g = vm.groups[gi];
             const bool is_cur = (cm.target_secondary == g.name);
             const std::string_view disp = g.display_name.empty() ? std::string_view{g.name} : std::string_view{g.display_name};
-            menu.child(mrow("ctx-rp-g-" + std::to_string(gi), CIcon::Nodes, is_cur ? p.accent : p.sec,
+            menu.child(mrow("ctx-rp-g-" + std::to_string(gi), UiIcon::Nodes, is_cur ? p.accent : p.text_secondary,
                             disp, false, is_cur,
                             [id = cm.target_id, gname = g.name, cb = cbs.on_set_rule_pack_policy]() {
                                 if (cb) cb(id, gname);
@@ -296,7 +366,7 @@ cgui::AnyElement render_context_menu(
 }
 
 cgui::AnyElement render_workbench_impl(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     cgui::Window& window,
@@ -311,7 +381,7 @@ cgui::AnyElement render_workbench_impl(
 
     // Full-Window Windows 11 OOBE Initialization Canvas (CCL-22, CCL-16, CCL-17)
     if (vm.onboarding_active) {
-        return render_onboarding_oobe(vm, cbs, handles, p, t, window, app);
+        return render_onboarding(vm, cbs, handles, p, t, window, app);
     }
 
     // Strictly 2 Sidebar Modes: 172px Expanded vs 56px Icon-Only Rail (NEVER 0px!)
@@ -321,7 +391,7 @@ cgui::AnyElement render_workbench_impl(
     const float sb_label_opacity = std::clamp((anim_sb_w - 92.0f) / 68.0f, 0.0f, 1.0f);
     const auto rl = cgui::kit::measure_responsive_layout(window, anim_sb_w, 76.0f, 48.0f);
 
-    auto make_nav_row = [&](UiTab tab, CIcon ic, std::string_view lbl) {
+    auto make_nav_row = [&](UiTab tab, UiIcon ic, std::string_view lbl) {
         const bool act = (vm.active_tab == tab);
         auto row = div()
                        .id(ElementId::indexed("sb-nav", static_cast<std::size_t>(tab)))
@@ -341,7 +411,7 @@ cgui::AnyElement render_workbench_impl(
                        .on_click([tab, cb = cbs.on_select_tab](const ClickEvent&, Window&, App&) {
                            if (cb) cb(tab);
                        })
-                       .child(cicon(ic, act ? p.accent : p.muted, 16.0f));
+                       .child(render_icon(ic, act ? p.accent : p.muted, 16.0f));
         if (!is_rail) {
             row.child(div()
                           .flex()
@@ -351,7 +421,7 @@ cgui::AnyElement render_workbench_impl(
                           .child(text(lbl)
                                      .size(px(13.0f))
                                      .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
-                                     .color(act ? p.text : p.sec)
+                                     .color(act ? p.text : p.text_secondary)
                                      .no_wrap()));
         }
         if (act) {
@@ -374,11 +444,11 @@ cgui::AnyElement render_workbench_impl(
         if (!vm.core_running) ep_dot = p.muted;
         else if (vm.system_proxy && vm.tun_enabled) ep_dot = t.colors.status_purple;
         else if (vm.tun_enabled) ep_dot = p.accent;
-        else if (vm.system_proxy) ep_dot = p.ok;
+        else if (vm.system_proxy) ep_dot = p.success;
         else ep_dot = p.muted;
     }
 
-    // 68px Top-Left Brand Zone
+    // 54px Horizontal Top-Left Brand Header (CCL-01 / CCL-28 / CCL-29)
     auto brand_header =
         div()
             .flex()
@@ -386,32 +456,326 @@ cgui::AnyElement render_workbench_impl(
             .items_center()
             .when(is_rail, [](auto& d) { d.justify_center(); })
             .w_full()
-            .h(px(68.0f))
-            .px(px(is_rail ? 0.0f : 10.0f))
-            .gap(px(10.0f))
+            .h(px(54.0f))
+            .pl(px(is_rail ? 0.0f : 12.0f))
+            .pr(px(is_rail ? 0.0f : 10.0f))
             .flex_shrink_0()
-            .child(brand_badge(p.accent, p.on_accent, is_rail ? 32.0f : 36.0f))
+            .child(brand_badge(p.accent, p.on_accent, is_rail ? 28.0f : 26.0f))
             .when(!is_rail, [&](auto& d) {
                 d.child(div()
                             .flex()
-                            .flex_col()
-                            .items_end()
-                            .justify_center()
-                            .gap(px(1.0f))
+                            .flex_row()
+                            .items_center()
+                            .ml(px(8.0f))
                             .overflow_hidden()
                             .opacity(sb_label_opacity)
                             .child(text("cclash")
-                                       .size(px(16.5f))
+                                       .size(px(15.5f))
                                        .weight(FontWeight::Bold)
                                        .color(p.text)
                                        .no_wrap())
-                            .child(text(std::format("v{}", ops::CCLASH_VERSION))
-                                       .size(px(11.0f))
-                                       .color(p.muted)
-                                       .no_wrap()));
+                            .child(div()
+                                       .ml(px(6.0f))
+                                       .pt(px(2.5f))
+                                       .child(text(std::format("v{}", engine::kAppVersion))
+                                                  .size(px(11.0f))
+                                                  .weight(FontWeight::Medium)
+                                                  .color(p.muted)
+                                                  .no_wrap())));
             });
 
-    // 9+1 Sidebar Nav Items (CCL-01 Exact Order)
+    // Bottom-Anchored Zero-Shift Sidebar Update Capsule (Available / Downloading / Ready ONLY)
+    std::optional<AnyElement> update_capsule;
+    auto open_update_panel = [cb = cbs.on_open_update_panel, open_m = cbs.on_open_modal]() {
+        if (cb) cb();
+        else if (open_m) open_m(UiModalState{UiModalKind::AppUpdate});
+    };
+
+    if (const auto* avail = std::get_if<domain::update_state::Available>(&vm.settings.update_state)) {
+        const std::string lbl =
+            is_zh() ? std::format("新版本 v{}", avail->info.version)
+                    : std::format("Update v{}", avail->info.version);
+        if (is_rail) {
+            update_capsule = into_any_element(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .mb(px(4.0f))
+                    .child(div()
+                               .id("sb-update-capsule")
+                               .flex()
+                               .items_center()
+                               .justify_center()
+                               .w(px(40.0f))
+                               .h(px(28.0f))
+                               .rounded(px(7.0f))
+                               .bg(p.accent_soft)
+                               .border_1()
+                               .border_color(p.accent_border)
+                               .cursor_pointer()
+                               .on_click([open_update_panel](const ClickEvent&, Window&, App&) {
+                                   open_update_panel();
+                               })
+                               .child(render_icon(UiIcon::UpdateArrow, p.accent, 15.0f))));
+        } else {
+            update_capsule = into_any_element(
+                div()
+                    .id("sb-update-capsule")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .h(px(28.0f))
+                    .px(px(9.0f))
+                    .mb(px(4.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.accent_soft)
+                    .border_1()
+                    .border_color(p.accent_border)
+                    .cursor_pointer()
+                    .on_click([open_update_panel](const ClickEvent&, Window&, App&) {
+                        open_update_panel();
+                    })
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .gap(px(6.0f))
+                               .min_w(px(0.0f))
+                               .opacity(sb_label_opacity)
+                               .child(render_icon(UiIcon::UpdateArrow, p.accent, 13.5f))
+                               .child(text(lbl)
+                                          .size(px(11.5f))
+                                          .weight(FontWeight::SemiBold)
+                                          .color(p.accent)
+                                          .ellipsis()))
+                    .child(render_icon(UiIcon::ChevronRight, p.accent, 12.0f)));
+        }
+    } else if (const auto* dl = std::get_if<domain::update_state::Downloading>(&vm.settings.update_state)) {
+        const uint64_t eff_tot = std::max(dl->total, dl->info.asset_size);
+        const int pct_i = (eff_tot > 0)
+                              ? static_cast<int>(std::clamp((dl->downloaded * 100ULL) / eff_tot, 0ULL, 100ULL))
+                              : 0;
+        const float pct_f = static_cast<float>(pct_i);
+        const std::string pct_s = std::format("{}%", pct_i);
+        if (is_rail) {
+            update_capsule = into_any_element(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .mb(px(4.0f))
+                    .child(div()
+                               .id("sb-update-capsule")
+                               .flex()
+                               .flex_col()
+                               .items_center()
+                               .justify_between()
+                               .w(px(40.0f))
+                               .h(px(36.0f))
+                               .py(px(5.0f))
+                               .rounded(px(7.0f))
+                               .bg(p.accent_soft)
+                               .border_1()
+                               .border_color(p.accent_border)
+                               .cursor_pointer()
+                               .on_click([open_update_panel](const ClickEvent&, Window&, App&) {
+                                   open_update_panel();
+                               })
+                               .child(text(pct_s)
+                                          .size(px(10.0f))
+                                          .weight(FontWeight::SemiBold)
+                                          .color(p.accent)
+                                          .no_wrap())
+                               .child(div()
+                                          .w(px(26.0f))
+                                          .h(px(4.0f))
+                                          .rounded(px(2.0f))
+                                          .bg(p.accent_border.with_alpha(0.55f))
+                                          .overflow_hidden()
+                                          .child(div()
+                                                     .h_full()
+                                                     .w(pct(pct_f))
+                                                     .rounded(px(2.0f))
+                                                     .bg(p.accent)))));
+        } else {
+            update_capsule = into_any_element(
+                div()
+                    .id("sb-update-capsule")
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .w_full()
+                    .h(px(36.0f))
+                    .px(px(9.0f))
+                    .py(px(5.0f))
+                    .mb(px(4.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.accent_soft)
+                    .border_1()
+                    .border_color(p.accent_border)
+                    .cursor_pointer()
+                    .on_click([open_update_panel](const ClickEvent&, Window&, App&) {
+                        open_update_panel();
+                    })
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .justify_between()
+                               .w_full()
+                               .opacity(sb_label_opacity)
+                               .child(text(tr("下载中", "Downloading"))
+                                          .size(px(11.0f))
+                                          .weight(FontWeight::SemiBold)
+                                          .color(p.accent)
+                                          .no_wrap())
+                               .child(text(pct_s)
+                                          .size(px(10.5f))
+                                          .weight(FontWeight::SemiBold)
+                                          .color(p.accent)
+                                          .no_wrap()))
+                    .child(div()
+                               .w_full()
+                               .h(px(4.0f))
+                               .rounded(px(2.0f))
+                               .bg(p.accent_border.with_alpha(0.55f))
+                               .overflow_hidden()
+                               .child(div()
+                                          .h_full()
+                                          .w(pct(pct_f))
+                                          .rounded(px(2.0f))
+                                          .bg(p.accent))));
+        }
+    } else if (std::holds_alternative<domain::update_state::Ready>(vm.settings.update_state)) {
+        if (is_rail) {
+            update_capsule = into_any_element(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .mb(px(4.0f))
+                    .child(div()
+                               .id("sb-update-capsule")
+                               .flex()
+                               .items_center()
+                               .justify_center()
+                               .w(px(40.0f))
+                               .h(px(28.0f))
+                               .rounded(px(7.0f))
+                               .bg(p.success_bg)
+                               .border_1()
+                               .border_color(p.success_border)
+                               .cursor_pointer()
+                               .on_click([open_update_panel](const ClickEvent&, Window&, App&) {
+                                   open_update_panel();
+                               })
+                               .child(render_icon(UiIcon::Restart, p.success, 15.0f))));
+        } else {
+            update_capsule = into_any_element(
+                div()
+                    .id("sb-update-capsule")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .h(px(28.0f))
+                    .px(px(9.0f))
+                    .mb(px(4.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.success_bg)
+                    .border_1()
+                    .border_color(p.success_border)
+                    .cursor_pointer()
+                    .on_click([open_update_panel](const ClickEvent&, Window&, App&) {
+                        open_update_panel();
+                    })
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .gap(px(6.0f))
+                               .min_w(px(0.0f))
+                               .opacity(sb_label_opacity)
+                               .child(render_icon(UiIcon::Restart, p.success, 13.5f))
+                               .child(text(tr("重启以更新", "Restart to Update"))
+                                          .size(px(11.5f))
+                                          .weight(FontWeight::SemiBold)
+                                          .color(p.success)
+                                          .ellipsis()))
+                    .child(render_icon(UiIcon::ChevronRight, p.success, 12.0f)));
+        }
+    }
+
+    auto bottom_pinned =
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .px(px(is_rail ? 8.0f : 10.0f))
+            .pb(px(10.0f))
+            .gap(px(6.0f))
+            .flex_shrink_0();
+    if (update_capsule.has_value()) {
+        bottom_pinned.child(std::move(*update_capsule));
+    }
+    bottom_pinned
+        .child(div().h(px(1.0f)).mx(px(2.0f)).mb(px(2.0f)).bg(p.divider))
+        .child(make_nav_row(UiTab::Settings, UiIcon::Settings, tr("设置")))
+        .child(div()
+                   .id("sb-endpoint-pill")
+                   .flex()
+                   .flex_row()
+                   .items_center()
+                   .when(is_rail, [](auto& d) { d.justify_center(); })
+                   .w_full()
+                   .h(px(28.0f))
+                   .px(px(is_rail ? 0.0f : 12.0f))
+                   .gap(px(10.0f))
+                   .rounded(px(7.0f))
+                   .bg(p.subtle)
+                   .cursor_pointer()
+                   .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
+                   .on_click([&handles](const ClickEvent&, Window& w, App&) {
+                       handles.endpoint_popover_open = !handles.endpoint_popover_open;
+                       w.refresh();
+                   })
+                   .child(div()
+                              .flex()
+                              .items_center()
+                              .justify_center()
+                              .w(px(16.0f))
+                              .h(px(16.0f))
+                              .flex_shrink_0()
+                              .child(div()
+                                         .flex()
+                                         .items_center()
+                                         .justify_center()
+                                         .w(px(12.0f))
+                                         .h(px(12.0f))
+                                         .rounded_full()
+                                         .bg(ep_dot.with_alpha(0.22f))
+                                         .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(ep_dot))))
+                   .when(!is_rail, [&](auto& d) {
+                       d.child(div()
+                                   .flex()
+                                   .items_center()
+                                   .overflow_hidden()
+                                   .opacity(sb_label_opacity)
+                                   .child(text(":" + std::to_string(vm.mixed_port))
+                                              .size(px(11.5f))
+                                              .weight(FontWeight::Medium)
+                                              .color(p.text_secondary)
+                                              .no_wrap()));
+                   }));
+
+    // 9+1 Sidebar Nav Items (CCL-01 Exact Order, Zero-Shift Bottom-Anchored Update Capsule)
     auto sidebar =
         div()
             .id("cclash-sidebar")
@@ -424,82 +788,32 @@ cgui::AnyElement render_workbench_impl(
             .overflow_hidden()
             .bg(p.sidebar)
             .border_r_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .child(std::move(brand_header))
             .child(div()
+                       .id("sb-nav-scroll")
                        .flex()
                        .flex_col()
                        .flex_1()
+                       .min_h(px(0.0f))
                        .w_full()
                        .px(px(10.0f))
                        .pt(px(2.0f))
                        .gap(px(3.0f))
-                       .child(make_nav_row(UiTab::Overview, CIcon::Overview, tr("概览")))
-                       .child(make_nav_row(UiTab::Nodes, CIcon::Nodes, tr("节点")))
-                       .child(make_nav_row(UiTab::Profiles, CIcon::Profiles, tr("订阅")))
-                       .child(div().h(px(1.0f)).mx(px(2.0f)).my(px(5.0f)).bg(p.div))
-                       .child(make_nav_row(UiTab::Rules, CIcon::Rules, tr("规则", "Rules")))
-                       .child(make_nav_row(UiTab::Dns, CIcon::Dns, tr("DNS", "DNS")))
-                       .child(make_nav_row(UiTab::Connections, CIcon::Connections, tr("连接", "Connections")))
-                       .child(div().h(px(1.0f)).mx(px(2.0f)).my(px(5.0f)).bg(p.div))
-                       .child(make_nav_row(UiTab::Diagnostics, CIcon::Diagnostics, tr("诊断")))
-                       .child(make_nav_row(UiTab::Logs, CIcon::Logs, tr("日志")))
-                       .child(make_nav_row(UiTab::Sync, CIcon::Sync, tr("同步"))))
-            .child(div()
-                       .flex()
-                       .flex_col()
-                       .w_full()
-                       .px(px(10.0f))
-                       .pb(px(10.0f))
-                       .gap(px(6.0f))
-                       .child(div().h(px(1.0f)).mx(px(2.0f)).mb(px(2.0f)).bg(p.div))
-                       .child(make_nav_row(UiTab::Settings, CIcon::Settings, tr("设置")))
-                       .child(div()
-                                  .id("sb-endpoint-pill")
-                                  .flex()
-                                  .flex_row()
-                                  .items_center()
-                                  .when(is_rail, [](auto& d) { d.justify_center(); })
-                                  .w_full()
-                                  .h(px(28.0f))
-                                  .px(px(is_rail ? 0.0f : 12.0f))
-                                  .gap(px(10.0f))
-                                  .rounded(px(7.0f))
-                                  .bg(p.subtle)
-                                  .cursor_pointer()
-                                  .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
-                                  .on_click([&handles](const ClickEvent&, Window& w, App&) {
-                                      handles.endpoint_popover_open = !handles.endpoint_popover_open;
-                                      w.refresh();
-                                  })
-                                  .child(div()
-                                             .flex()
-                                             .items_center()
-                                             .justify_center()
-                                             .w(px(16.0f))
-                                             .h(px(16.0f))
-                                             .flex_shrink_0()
-                                             .child(div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .w(px(12.0f))
-                                                        .h(px(12.0f))
-                                                        .rounded_full()
-                                                        .bg(ep_dot.with_alpha(0.22f))
-                                                        .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(ep_dot))))
-                                  .when(!is_rail, [&](auto& d) {
-                                      d.child(div()
-                                                  .flex()
-                                                  .items_center()
-                                                  .overflow_hidden()
-                                                  .opacity(sb_label_opacity)
-                                                  .child(text(":" + std::to_string(vm.mixed_port))
-                                                             .size(px(11.5f))
-                                                             .weight(FontWeight::Medium)
-                                                             .color(p.sec)
-                                                             .no_wrap()));
-                                  })));
+                       .overflow_y_scroll()
+                       .child(make_nav_row(UiTab::Overview, UiIcon::Overview, tr("概览")))
+                       .child(make_nav_row(UiTab::Nodes, UiIcon::Nodes, tr("节点")))
+                       .child(make_nav_row(UiTab::Profiles, UiIcon::Profiles, tr("订阅")))
+                       .child(div().h(px(1.0f)).mx(px(2.0f)).my(px(5.0f)).bg(p.divider))
+                       .child(make_nav_row(UiTab::Rules, UiIcon::Rules, tr("规则", "Rules")))
+                       .child(make_nav_row(UiTab::Dns, UiIcon::Dns, tr("DNS", "DNS")))
+                       .child(make_nav_row(UiTab::Connections, UiIcon::Connections, tr("连接", "Connections")))
+                       .child(make_nav_row(UiTab::Stats, UiIcon::Stats, tr("统计", "Stats")))
+                       .child(div().h(px(1.0f)).mx(px(2.0f)).my(px(5.0f)).bg(p.divider))
+                       .child(make_nav_row(UiTab::Diagnostics, UiIcon::Diagnostics, tr("诊断")))
+                       .child(make_nav_row(UiTab::Logs, UiIcon::Logs, tr("日志")))
+                       .child(make_nav_row(UiTab::Sync, UiIcon::Sync, tr("同步"))))
+            .child(std::move(bottom_pinned));
 
     // 36px Top Titlebar: ONLY [←][→] on left, ONLY Moon/Sun + Win11 [- □ ×] on right
     auto nav_back_btn =
@@ -519,7 +833,7 @@ cgui::AnyElement render_workbench_impl(
                         if (cb) cb();
                     });
             })
-            .child(cicon(CIcon::NavBack, p.sec, 15.0f));
+            .child(render_icon(UiIcon::NavBack, p.text_secondary, 15.0f));
 
     auto nav_fwd_btn =
         div()
@@ -538,7 +852,7 @@ cgui::AnyElement render_workbench_impl(
                         if (cb) cb();
                     });
             })
-            .child(cicon(CIcon::NavForward, p.sec, 15.0f));
+            .child(render_icon(UiIcon::NavForward, p.text_secondary, 15.0f));
 
     auto titlebar =
         div()
@@ -551,7 +865,7 @@ cgui::AnyElement render_workbench_impl(
             .flex_shrink_0()
             .bg(p.titlebar)
             .border_b_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .child(div()
                        .flex()
                        .flex_row()
@@ -585,7 +899,7 @@ cgui::AnyElement render_workbench_impl(
                                           cgui::kit::set_theme(a, cur_dark ? ThemePreset::FluentLight : ThemePreset::FluentDark);
                                       }
                                   })
-                                  .child(cicon(p.is_dark ? CIcon::Sun : CIcon::Moon, p.sec, 16.0f)))
+                                  .child(render_icon(p.is_dark ? UiIcon::Sun : UiIcon::Moon, p.text_secondary, 16.0f)))
                        .child(div()
                                   .id("tb-win-min")
                                   .flex()
@@ -596,7 +910,7 @@ cgui::AnyElement render_workbench_impl(
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([](const ClickEvent&, Window& w, App&) { w.minimize(); })
-                                  .child(cicon(CIcon::WinMin, p.sec, 16.0f)))
+                                  .child(render_icon(UiIcon::WinMin, p.text_secondary, 16.0f)))
                        .child(div()
                                   .id("tb-win-max")
                                   .flex()
@@ -607,7 +921,7 @@ cgui::AnyElement render_workbench_impl(
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([](const ClickEvent&, Window& w, App&) { w.toggle_maximize(); })
-                                  .child(cicon(CIcon::WinMax, p.sec, 16.0f)))
+                                  .child(render_icon(UiIcon::WinMax, p.text_secondary, 16.0f)))
                        .child(div()
                                   .id("tb-win-close")
                                   .flex()
@@ -621,7 +935,7 @@ cgui::AnyElement render_workbench_impl(
                                       if (cb) cb();
                                       else w.close();
                                   })
-                                  .child(cicon(CIcon::WinClose, p.sec, 16.0f))));
+                                  .child(render_icon(UiIcon::WinClose, p.text_secondary, 16.0f))));
 
     // 40px Exclusive Main-Content Page Header
     auto page_header =
@@ -648,6 +962,7 @@ cgui::AnyElement render_workbench_impl(
         case UiTab::Rules:       active_view = render_rules_view(vm, cbs, handles, p, rl, window, app); break;
         case UiTab::Dns:         active_view = render_dns_view(vm, cbs, handles, p, rl, window, app); break;
         case UiTab::Connections: active_view = render_connections_view(vm, cbs, handles, p, rl, window, app); break;
+        case UiTab::Stats:       active_view = render_stats_view(vm, cbs, handles, p, rl, window, app); break;
         case UiTab::Diagnostics: active_view = render_diagnostics_view(vm, cbs, handles, p, rl, window, app); break;
         case UiTab::Logs:        active_view = render_logs_view(vm, cbs, handles, p, rl, window, app); break;
         case UiTab::Sync:        active_view = render_sync_view(vm, cbs, handles, p, rl, window, app); break;
@@ -739,7 +1054,7 @@ cgui::AnyElement render_workbench_impl(
                            .rounded(px(18.0f))
                            .bg(p.card)
                            .border_1()
-                           .border_color(vm.toast.is_error ? p.danger_b : p.card_b)
+                           .border_color(vm.toast.is_error ? p.danger_border : p.card_border)
                            .shadow(t.shadow_sheet())
                            .opacity(0.2f + 0.8f * toast_p)
                            .paint_offset({px(0.0f), px((1.0f - toast_p) * 5.0f)})
@@ -747,8 +1062,8 @@ cgui::AnyElement render_workbench_impl(
                            .on_click([cb = cbs.on_dismiss_toast](const ClickEvent&, Window&, App&) {
                                if (cb) cb();
                            })
-                           .child(cicon(vm.toast.is_error ? CIcon::AlertCircle : CIcon::CheckCircle,
-                                        vm.toast.is_error ? p.danger : p.ok, 16.0f))
+                           .child(render_icon(vm.toast.is_error ? UiIcon::AlertCircle : UiIcon::CheckCircle,
+                                        vm.toast.is_error ? p.danger : p.success, 16.0f))
                            .child(text(vm.toast.message).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap())));
     }
 
@@ -756,7 +1071,7 @@ cgui::AnyElement render_workbench_impl(
     const bool near_edge = handles.sidebar_edge_hovered ||
                            (handles.pointer_x > 1.0f &&
                             std::abs(handles.pointer_x - anim_sb_w) <= 26.0f &&
-                            handles.pointer_y >= 68.0f);
+                            handles.pointer_y >= 54.0f);
     const float edge_opacity = animate_float(
         window,
         "__cclash_sb_edge_op",
@@ -775,14 +1090,14 @@ cgui::AnyElement render_workbench_impl(
                             handles.sidebar_edge_hovered ||
                             (handles.pointer_x > 1.0f &&
                              std::abs(handles.pointer_x - anim_sb_w) <= 26.0f &&
-                             handles.pointer_y >= 68.0f);
+                             handles.pointer_y >= 54.0f);
                         handles.pointer_x = ev.position.x.value;
                         handles.pointer_y = ev.position.y.value;
                         const bool next_near =
                             handles.sidebar_edge_hovered ||
                             (handles.pointer_x > 1.0f &&
                              std::abs(handles.pointer_x - anim_sb_w) <= 26.0f &&
-                             handles.pointer_y >= 68.0f);
+                             handles.pointer_y >= 54.0f);
                         if (prev_near != next_near) {
                             w.refresh();
                         }
@@ -805,7 +1120,7 @@ cgui::AnyElement render_workbench_impl(
                 .rounded(px(8.0f))
                 .bg(p.card)
                 .border_1()
-                .border_color(p.accent_b)
+                .border_color(p.accent_border)
                 .shadow(t.shadow_popover())
                 .opacity(edge_opacity)
                 .cursor_pointer()
@@ -820,7 +1135,7 @@ cgui::AnyElement render_workbench_impl(
                     ev.stop_propagation();
                     if (cb) cb();
                 })
-                .child(cicon(is_rail ? CIcon::ChevronRight : CIcon::ChevronLeft, p.accent, 12.0f)));
+                .child(render_icon(is_rail ? UiIcon::ChevronRight : UiIcon::ChevronLeft, p.accent, 12.0f)));
     }
 
     if (handles.endpoint_popover_open) {
@@ -844,7 +1159,7 @@ cgui::AnyElement render_workbench_impl(
 } // namespace
 
 extern "C++" cgui::AnyElement render_workbench(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     WorkbenchUiHandles& handles,
     cgui::Window& window,

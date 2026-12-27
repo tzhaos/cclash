@@ -1,11 +1,12 @@
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/domain/i18n.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -14,10 +15,14 @@
 #include <vector>
 
 import cgui.kit;
+import cclash.ui.common;
 
 #include "ui_internal.hpp"
 
 namespace cclash::ui {
+
+using cclash::i18n::is_zh;
+using cclash::i18n::tr;
 
 namespace {
 
@@ -46,174 +51,35 @@ domain::Language dropdown_idx_to_language(std::size_t idx) noexcept {
 } // namespace
 
 // ============================================================================
-// 7. Diagnostics View (CCL-06)
+// 7. Diagnostics View (Tab 1: 链路诊断 CCL-06 | Tab 2: 网站测速 CCL-33/34)
 // ============================================================================
 
 cgui::AnyElement render_diagnostics_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
     const cgui::kit::ResponsiveLayout& rl,
-    cgui::Window&,
+    cgui::Window& window,
     cgui::App&) {
     using namespace cgui;
     using namespace cgui::kit;
 
     const auto& dg = vm.diag;
-    const Hsla overall_col = status_color(dg.overall_status, p);
-    Hsla hero_border = p.card_b;
-    if (dg.overall_status == UiCheckStatus::Warn) hero_border = p.warn_b;
-    else if (dg.overall_status == UiCheckStatus::Error) hero_border = p.danger_b;
-    else if (dg.overall_status == UiCheckStatus::Ok) hero_border = p.ok_b;
+    const bool is_websites = (dg.active_tab == domain::DiagnosticsTab::Websites);
+    const std::array<std::string_view, 2> tab_opts{tr("链路诊断"), tr("网站测速")};
 
-    auto repair_btns = div().flex().flex_row().items_center().gap(px(10.0f));
-    for (std::size_t i = 0; i < dg.repairs.size(); ++i) {
-        const auto& rb = dg.repairs[i];
-        repair_btns.child(
-            div()
-                .id(ElementId::indexed("diag-repair", i))
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(px(32.0f))
-                .px(px(16.0f))
-                .rounded(px(8.0f))
-                .bg(rb.primary ? p.accent : p.subtle)
-                .when(!rb.primary, [&](auto& d) { d.border_1().border_color(p.card_b); })
-                .cursor_pointer()
-                .on_click([rid = rb.id, cb = cbs.on_run_repair](const ClickEvent&, Window&, App&) {
-                    if (cb) cb(rid);
-                })
-                .child(text(rb.label)
-                           .size(px(12.0f))
-                           .weight(FontWeight::SemiBold)
-                           .color(rb.primary ? p.on_accent : p.text)
-                           .no_wrap()));
-    }
-    repair_btns.child(
-        div()
-            .id("diag-recheck")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0f))
-            .h(px(32.0f))
-            .px(px(12.0f))
-            .rounded(px(8.0f))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card_b)
-            .cursor_pointer()
-            .hover([hv = p.subtle](auto& s) { s.bg(hv); })
-            .on_click([cb = cbs.on_run_diagnostics](const ClickEvent&, Window&, App&) {
-                if (cb) cb();
-            })
-            .child(cicon(CIcon::Refresh, p.sec, 14.0f))
-            .child(text(tr("重新检测")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()));
-
-    auto hops_row = div().flex().flex_row().items_center().w_full().gap(px(8.0f));
-    for (std::size_t i = 0; i < dg.hops.size(); ++i) {
-        const auto& h = dg.hops[i];
-        const bool is_err = (h.status == UiCheckStatus::Error);
-        const bool is_warn = (h.status == UiCheckStatus::Warn);
-        const Hsla bg = is_err ? p.danger_bg : (is_warn ? p.warn_bg : p.ok_bg);
-        const Hsla bd = is_err ? p.danger_b : (is_warn ? p.warn_b : p.ok_b);
-        const Hsla fg = is_err ? p.danger : (is_warn ? p.warn : p.ok);
-
-        if (i > 0) {
-            hops_row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(32.0f))
-                    .flex_shrink_0()
-                    .child(svg_icon_doc(cicon_svg(CIcon::ArrowRightLong))
-                               .w(px(30.0f))
-                               .h(px(14.0f))
-                               .text_color(fg)));
-        }
-        hops_row.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .flex_1()
-                .min_w(px(0.0f))
-                .h(px(38.0f))
-                .px(px(12.0f))
-                .rounded(px(9.0f))
-                .bg(bg)
-                .border_1()
-                .border_color(bd)
-                .child(div()
-                           .flex()
-                           .flex_row()
-                           .items_center()
-                           .gap(px(8.0f))
-                           .child(cicon(is_err ? CIcon::AlertCircle : CIcon::CheckCircle, fg, 15.0f))
-                           .child(text(h.title).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.text).no_wrap()))
-                .child(text(h.summary)
-                           .size(px(11.5f))
-                           .weight(FontWeight::SemiBold)
-                           .color(fg)
-                           .no_wrap()));
-    }
-
-    auto hero_card =
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .w_full()
-            .p(px(16.0f))
-            .gap(px(14.0f))
-            .flex_shrink_0()
-            .rounded(px(12.0f))
-            .bg(p.card)
-            .border_1()
-            .border_color(hero_border)
-            .child(div()
-                       .absolute()
-                       .left_0()
-                       .top(px(14.0f))
-                       .w(px(3.0f))
-                       .h(px(40.0f))
-                       .rounded(px(1.5f))
-                       .bg(overall_col))
-            .child(div()
-                       .flex()
-                       .flex_row()
-                       .items_center()
-                       .justify_between()
-                       .gap(px(12.0f))
-                       .child(div()
-                                  .flex()
-                                  .flex_row()
-                                  .items_center()
-                                  .gap(px(10.0f))
-                                  .min_w(px(0.0f))
-                                  .child(div()
-                                             .flex()
-                                             .items_center()
-                                             .justify_center()
-                                             .w(px(20.0f))
-                                             .h(px(20.0f))
-                                             .flex_shrink_0()
-                                             .rounded_full()
-                                             .bg(overall_col.with_alpha(0.20f))
-                                             .child(div().w(px(9.0f)).h(px(9.0f)).rounded_full().bg(overall_col)))
-                                  .child(text(dg.headline).size(px(14.5f)).weight(FontWeight::Bold).color(p.text).ellipsis())
-                                  .child(text(std::to_string(dg.elapsed_ms) + " ms")
-                                             .size(px(11.5f))
-                                             .color(p.muted)
-                                             .no_wrap()))
-                       .child(std::move(repair_btns)))
-            .child(div().h(px(1.0f)).w_full().bg(p.div))
-            .child(std::move(hops_row));
+    auto tab_seg = cclash_segmented(
+        window,
+        "diag-tab-seg",
+        tab_opts,
+        is_websites ? 1u : 0u,
+        p,
+        30.0f,
+        is_zh() ? 82.0f : 90.0f,
+        [cb = cbs.on_diag_set_tab](std::size_t idx) {
+            if (cb) cb(idx == 1u ? domain::DiagnosticsTab::Websites : domain::DiagnosticsTab::Link);
+        });
 
     auto page = div()
                     .id("view-diagnostics")
@@ -222,90 +88,897 @@ cgui::AnyElement render_diagnostics_view(
                     .size_full()
                     .px(px(24.0f))
                     .py(px(14.0f))
-                    .gap(px(12.0f))
+                    .gap(px(14.0f))
                     .bg(p.canvas)
                     .overflow_y_scroll()
-                    .track_scroll(handles.diag_scroll)
-                    .child(std::move(hero_card));
+                    .track_scroll(handles.diag_scroll);
 
-    const std::size_t diag_cols = (rl.content_w >= 1160.0f) ? rl.columns(360.0f, 12.0f, 1, 3) : 1u;
-    const float diag_lbl_w = (diag_cols > 1u) ? 88.0f : 144.0f;
-    std::vector<AnyElement> diag_cards;
-    diag_cards.reserve(dg.groups.size());
+    if (!is_websites) {
+        // ---- Tab 1: 链路诊断 (CCL-06 1:1) ----
+        auto right_actions = div().flex().flex_row().items_center().gap(px(8.0f)).flex_shrink_0();
+        for (std::size_t i = 0; i < dg.repairs.size(); ++i) {
+            const auto& rb = dg.repairs[i];
+            right_actions.child(
+                div()
+                    .id(ElementId::indexed("diag-repair", i))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(30.0f))
+                    .px(px(14.0f))
+                    .rounded(px(8.0f))
+                    .bg(rb.primary ? p.accent : p.subtle)
+                    .when(!rb.primary, [&](auto& d) { d.border_1().border_color(p.card_border); })
+                    .cursor_pointer()
+                    .on_click([rid = rb.id, cb = cbs.on_run_repair](const ClickEvent&, Window&, App&) {
+                        if (cb) cb(rid);
+                    })
+                    .child(text(rb.label)
+                               .size(px(12.0f))
+                               .weight(FontWeight::SemiBold)
+                               .color(rb.primary ? p.on_accent : p.text)
+                               .no_wrap()));
+        }
 
-    for (const auto& grp : dg.groups) {
-        auto gcard = div()
-                         .id(ElementId::from_string("diag-grp-" + grp.title))
-                         .animate_bounds()
-                         .flex()
-                         .flex_col()
-                         .w_full()
-                         .flex_shrink_0()
-                         .rounded(px(12.0f))
-                         .bg(p.card)
-                         .border_1()
-                         .border_color(grp.is_error ? p.danger_b : p.card_b)
-                         .overflow_hidden()
-                         .child(div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_between()
-                                    .w_full()
-                                    .h(px(36.0f))
-                                    .px(px(16.0f))
-                                    .child(text(grp.title).size(px(12.5f)).weight(FontWeight::Bold).color(p.text).no_wrap())
-                                    .child(status_pill(
-                                        grp.summary,
-                                        grp.is_error ? p.danger_bg : p.ok_bg,
-                                        grp.is_error ? p.danger : p.ok,
-                                        grp.is_error ? p.danger_b : p.ok_b,
-                                        p, false, 20.0f, 8.0f, 10.0f, 10.5f)));
+        const bool recheck_primary = dg.repairs.empty();
+        right_actions.child(
+            div()
+                .id("diag-recheck")
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0f))
+                .h(px(30.0f))
+                .px(px(12.0f))
+                .rounded(px(8.0f))
+                .bg(recheck_primary ? p.accent : p.card)
+                .when(!recheck_primary, [&](auto& d) { d.border_1().border_color(p.card_border); })
+                .cursor_pointer()
+                .hover([hv = recheck_primary ? p.accent.darken(0.05f) : p.subtle](auto& s) { s.bg(hv); })
+                .on_click([cb = cbs.on_run_diagnostics](const ClickEvent&, Window&, App&) {
+                    if (cb) cb();
+                })
+                .child(render_icon(UiIcon::Refresh, recheck_primary ? p.on_accent : p.text_secondary, 14.0f))
+                .child(text(tr("重新诊断"))
+                           .size(px(12.0f))
+                           .weight(recheck_primary ? FontWeight::SemiBold : FontWeight::Medium)
+                           .color(recheck_primary ? p.on_accent : p.text)
+                           .no_wrap()));
 
-        for (const auto& ck : grp.checks) {
-            const bool is_err = (ck.status == UiCheckStatus::Error);
-            const bool is_warn = (ck.status == UiCheckStatus::Warn);
-            const Hsla b_bg = is_err ? p.danger_bg : (is_warn ? p.warn_bg : p.ok_bg);
-            const Hsla b_fg = is_err ? p.danger : (is_warn ? p.warn : p.ok);
-            const Hsla b_bd = is_err ? p.danger_b : (is_warn ? p.warn_b : p.ok_b);
-            const bool b_mono = ck.badge_text.ends_with("ms");
+        page.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .h(px(32.0f))
+                .gap(px(12.0f))
+                .flex_shrink_0()
+                .child(std::move(tab_seg))
+                .child(std::move(right_actions)));
 
-            auto mid = div().flex().flex_row().items_center().flex_1().min_w(px(0.0f)).gap(px(8.0f));
-            if (!ck.region_code.empty()) {
-                mid.child(region_badge(ck.region_code, p, false))
-                    .child(text(ck.detail).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.text).ellipsis());
-            } else {
-                mid.child(text(ck.detail).size(px(12.0f)).color(p.text).ellipsis());
-            }
-
-            gcard.child(
+        // Neutral Summary Strip Card (h=58, rounded 12, neutral card_b border)
+        const Hsla overall_col = status_color(dg.overall_status, p);
+        auto inline_hops = div().flex().flex_row().items_center().gap(px(18.0f)).flex_shrink_0();
+        for (const auto& h : dg.hops) {
+            const bool h_err = (h.status == UiCheckStatus::Error);
+            const bool h_warn = (h.status == UiCheckStatus::Warning);
+            const Hsla dot_col = status_color(h.status, p);
+            const Hsla txt_col = h_err ? p.danger : (h_warn ? p.warn : p.text_secondary);
+            const std::string lbl = h.summary.empty() ? h.title : (h.title + " " + h.summary);
+            inline_hops.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
+                    .gap(px(6.0f))
+                    .child(div().w(px(6.5f)).h(px(6.5f)).rounded_full().bg(dot_col).flex_shrink_0())
+                    .child(text(lbl)
+                               .size(px(12.0f))
+                               .weight(h_err ? FontWeight::SemiBold : FontWeight::Medium)
+                               .color(txt_col)
+                               .no_wrap()));
+        }
+
+        auto summary_strip =
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .h(px(58.0f))
+                .px(px(16.0f))
+                .gap(px(16.0f))
+                .flex_shrink_0()
+                .rounded(px(12.0f))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.card_border)
+                .child(div()
+                           .flex()
+                           .flex_row()
+                           .items_center()
+                           .gap(px(10.0f))
+                           .flex_1()
+                           .min_w(px(0.0f))
+                           .child(div()
+                                      .flex()
+                                      .items_center()
+                                      .justify_center()
+                                      .w(px(20.0f))
+                                      .h(px(20.0f))
+                                      .flex_shrink_0()
+                                      .rounded_full()
+                                      .bg(overall_col.with_alpha(0.18f))
+                                      .child(div().w(px(9.0f)).h(px(9.0f)).rounded_full().bg(overall_col)))
+                           .child(text(dg.headline)
+                                      .size(px(14.5f))
+                                      .weight(FontWeight::Bold)
+                                      .color(p.text)
+                                      .ellipsis())
+                           .when(dg.elapsed_ms > 0u, [&](auto& d) {
+                               d.child(text(std::format("{} ms", dg.elapsed_ms))
+                                           .size(px(12.0f))
+                                           .color(p.muted)
+                                           .no_wrap());
+                           }))
+                .child(std::move(inline_hops));
+
+        page.child(std::move(summary_strip));
+
+        // 3 Spacious Layer Cards (本机配置 / 当前网络 / 代理节点)
+        const std::size_t diag_cols = (rl.content_w >= 1160.0f) ? rl.columns(360.0f, 14.0f, 1, 3) : 1u;
+        const float diag_lbl_w = (diag_cols > 1u) ? 92.0f : 144.0f;
+        std::vector<AnyElement> diag_cards;
+        diag_cards.reserve(dg.groups.size());
+
+        for (const auto& grp : dg.groups) {
+            const Hsla hdr_dot = grp.is_error ? p.danger : p.success;
+            const Hsla hdr_txt = grp.is_error ? p.danger : p.text_secondary;
+            auto gcard =
+                div()
+                    .id(ElementId::from_string("diag-grp-" + grp.title))
+                    .animate_bounds()
+                    .flex()
+                    .flex_col()
                     .w_full()
-                    .h(px(36.0f))
-                    .px(px(16.0f))
-                    .bg(is_err ? p.danger_bg : transparent_black())
-                    .border_t_1()
-                    .border_color(p.div)
-                    .child(div().w(px(diag_lbl_w)).flex_shrink_0().child(
-                        text(ck.label).size(px(12.0f)).weight(FontWeight::Medium).color(p.sec).no_wrap()))
-                    .child(std::move(mid))
-                    .child(status_pill(ck.badge_text, b_bg, b_fg, b_bd, p, b_mono, 22.0f, 8.0f, 6.0f, 11.0f)));
+                    .flex_shrink_0()
+                    .rounded(px(12.0f))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(grp.is_error ? p.danger_border : p.card_border)
+                    .overflow_hidden()
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .justify_between()
+                               .w_full()
+                               .h(px(38.0f))
+                               .px(px(16.0f))
+                               .child(text(grp.title).size(px(13.0f)).weight(FontWeight::Bold).color(p.text).no_wrap())
+                               .child(div()
+                                          .flex()
+                                          .flex_row()
+                                          .items_center()
+                                          .gap(px(6.0f))
+                                          .child(div().w(px(6.5f)).h(px(6.5f)).rounded_full().bg(hdr_dot))
+                                          .child(text(grp.summary)
+                                                     .size(px(12.0f))
+                                                     .weight(grp.is_error ? FontWeight::SemiBold : FontWeight::Medium)
+                                                     .color(hdr_txt)
+                                                     .no_wrap())));
+
+            for (const auto& ck : grp.checks) {
+                const bool is_err = (ck.status == UiCheckStatus::Error);
+                const bool is_warn = (ck.status == UiCheckStatus::Warning);
+                const bool is_pending = (ck.status == UiCheckStatus::Pending || ck.status == UiCheckStatus::Running);
+                const bool is_ms = ck.badge_text.ends_with("ms");
+
+                auto mid = div().flex().flex_row().items_center().flex_1().min_w(px(0.0f)).gap(px(6.0f));
+                if (!ck.region_code.empty()) {
+                    mid.child(region_flag(ck.region_code, p, 18.0f, 13.0f))
+                        .child(text(ck.detail).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.text).ellipsis());
+                } else {
+                    mid.child(text(ck.detail).size(px(12.0f)).color(p.text).ellipsis());
+                }
+
+                AnyElement right_status = [&]() -> AnyElement {
+                    if (is_ms) {
+                        const Hsla col = is_err ? p.danger : (is_warn ? p.warn : p.success);
+                        return into_any_element(
+                            text(ck.badge_text).size(px(12.0f)).weight(FontWeight::SemiBold).color(col).no_wrap());
+                    }
+                    if (is_err) {
+                        return into_any_element(
+                            text(ck.badge_text).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.danger).no_wrap());
+                    }
+                    if (is_pending) {
+                        return into_any_element(
+                            text(ck.badge_text).size(px(12.0f)).color(p.muted).no_wrap());
+                    }
+                    const Hsla dot_c = is_warn ? p.warn : p.success;
+                    const Hsla txt_c = is_warn ? p.warn : p.text_secondary;
+                    return into_any_element(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0f))
+                            .flex_shrink_0()
+                            .child(div().w(px(6.5f)).h(px(6.5f)).rounded_full().bg(dot_c))
+                            .child(text(ck.badge_text).size(px(12.0f)).weight(FontWeight::Medium).color(txt_c).no_wrap()));
+                }();
+
+                gcard.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .w_full()
+                        .h(px(34.0f))
+                        .px(px(16.0f))
+                        .bg(is_err ? p.danger_bg : transparent_black())
+                        .border_t_1()
+                        .border_color(p.divider)
+                        .child(div().w(px(diag_lbl_w)).flex_shrink_0().child(
+                            text(ck.label).size(px(12.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()))
+                        .child(std::move(mid))
+                        .child(std::move(right_status)));
+            }
+            diag_cards.push_back(into_any_element(std::move(gcard)));
         }
-        diag_cards.push_back(into_any_element(std::move(gcard)));
+
+        if (diag_cols > 1u) {
+            page.child(responsive_grid(diag_cols, px(14.0f), std::move(diag_cards)).flex_shrink_0());
+        } else {
+            for (auto& dc : diag_cards) {
+                page.child(std::move(dc));
+            }
+        }
+        return into_any_element(std::move(page));
     }
 
-    if (diag_cols > 1u) {
-        page.child(responsive_grid(diag_cols, px(12.0f), std::move(diag_cards)).flex_shrink_0());
+    // ---- Tab 2: 网站测速 (CCL-33 Cards / CCL-34 List — Left 7-Category Rail + Search + Dual Views) ----
+    const std::string q = domain::trim_copy(dg.site_search);
+    std::vector<const UiWebsiteProbeCard*> visible_sites;
+    visible_sites.reserve(dg.websites.size());
+    for (const auto& s : dg.websites) {
+        if (dg.site_category != domain::WebsiteCategory::All && s.category != dg.site_category) {
+            continue;
+        }
+        if (!q.empty()) {
+            const bool hit = domain::icontains(s.id, q) || domain::icontains(s.name, q) ||
+                             domain::icontains(s.host, q) ||
+                             domain::icontains(domain::website_category_label(s.category, true), q) ||
+                             domain::icontains(domain::website_category_label(s.category, false), q);
+            if (!hit) continue;
+        }
+        visible_sites.push_back(&s);
+    }
+
+    std::size_t reachable_cnt = 0;
+    std::size_t geo_cnt = 0;
+    std::size_t timeout_cnt = 0;
+    std::size_t probing_cnt = 0;
+    std::size_t untested_cnt = 0;
+    std::uint64_t sum_ms = 0;
+    for (const auto* s : visible_sites) {
+        switch (s->status) {
+            case domain::WebsiteProbeStatus::Reachable:
+                ++reachable_cnt;
+                sum_ms += s->latency_ms;
+                break;
+            case domain::WebsiteProbeStatus::GeoRestricted:
+                ++geo_cnt;
+                break;
+            case domain::WebsiteProbeStatus::Timeout:
+                ++timeout_cnt;
+                break;
+            case domain::WebsiteProbeStatus::Probing:
+                ++probing_cnt;
+                break;
+            case domain::WebsiteProbeStatus::Untested:
+                ++untested_cnt;
+                break;
+        }
+    }
+
+    std::string summary_text;
+    if (dg.websites_running || probing_cnt > 0u) {
+        summary_text = std::string(tr("测速中..."));
+    } else if (visible_sites.empty() || untested_cnt == visible_sites.size()) {
+        summary_text = std::string(tr("点击测速"));
+    } else if (geo_cnt == 0u && timeout_cnt == 0u && reachable_cnt > 0u) {
+        const std::uint64_t avg_ms = sum_ms / reachable_cnt;
+        summary_text = is_zh()
+                           ? std::format("{}/{} 可达 · 平均 {} ms", reachable_cnt, visible_sites.size(), avg_ms)
+                           : std::format("{}/{} reachable · avg {} ms", reachable_cnt, visible_sites.size(), avg_ms);
     } else {
-        for (auto& dc : diag_cards) {
-            page.child(std::move(dc));
+        summary_text = std::format("{}/{} {}", reachable_cnt, visible_sites.size(), tr("可达"));
+        if (geo_cnt > 0u) {
+            summary_text += std::format(" · {} {}", geo_cnt, tr("地区受限"));
+        }
+        if (timeout_cnt > 0u) {
+            summary_text += std::format(" · {} {}", timeout_cnt, tr("超时"));
         }
     }
 
-    return into_any_element(std::move(page));
+    const bool is_cards = (dg.site_view_mode == domain::WebsiteViewMode::Cards);
+    const float vthumb_x = animate_float(
+        window, "__diag_sites_view_x", is_cards ? 3.0f : 30.0f, std::chrono::milliseconds{155});
+
+    auto view_toggle =
+        div()
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .w(px(58.0f))
+            .h(px(30.0f))
+            .p(px(3.0f))
+            .gap(px(2.0f))
+            .flex_shrink_0()
+            .rounded(px(7.0f))
+            .bg(p.subtle)
+            .border_1()
+            .border_color(p.card_border)
+            .child(div()
+                       .absolute()
+                       .left(px(vthumb_x))
+                       .top(px(2.0f))
+                       .bottom(px(2.0f))
+                       .w(px(25.0f))
+                       .rounded(px(5.0f))
+                       .bg(p.card)
+                       .border_1()
+                       .border_color(p.card_border))
+            .child(div()
+                       .id("diag-sites-view-cards")
+                       .relative()
+                       .flex()
+                       .items_center()
+                       .justify_center()
+                       .w(px(25.0f))
+                       .h(px(24.0f))
+                       .rounded(px(5.0f))
+                       .cursor_pointer()
+                       .on_click([cb = cbs.on_diag_set_site_view_mode](const ClickEvent&, Window&, App&) {
+                           if (cb) cb(domain::WebsiteViewMode::Cards);
+                       })
+                       .child(render_icon(UiIcon::GridView, is_cards ? p.text : p.muted, 14.0f)))
+            .child(div()
+                       .id("diag-sites-view-list")
+                       .relative()
+                       .flex()
+                       .items_center()
+                       .justify_center()
+                       .w(px(25.0f))
+                       .h(px(24.0f))
+                       .rounded(px(5.0f))
+                       .cursor_pointer()
+                       .on_click([cb = cbs.on_diag_set_site_view_mode](const ClickEvent&, Window&, App&) {
+                           if (cb) cb(domain::WebsiteViewMode::List);
+                       })
+                       .child(render_icon(UiIcon::ListView, !is_cards ? p.text : p.muted, 14.0f)));
+
+    auto test_btn =
+        div()
+            .id("diag-test-all-sites")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(5.0f))
+            .h(px(30.0f))
+            .px(px(12.0f))
+            .flex_shrink_0()
+            .rounded(px(8.0f))
+            .bg(p.accent)
+            .cursor_pointer()
+            .hover([hv = p.accent.darken(0.05f)](auto& s) { s.bg(hv); })
+            .on_click([cb = cbs.on_diag_probe_websites](const ClickEvent&, Window&, App&) {
+                if (cb) cb();
+            })
+            .child(render_icon(UiIcon::Bolt, p.on_accent, 14.0f))
+            .child(text(tr("测速")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap());
+
+    auto top_bar =
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .h(px(32.0f))
+            .gap(px(10.0f))
+            .flex_shrink_0()
+            .child(std::move(tab_seg))
+            .child(div()
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .gap(px(8.0f))
+                       .min_w(px(0.0f))
+                       .child(text(summary_text).size(px(11.5f)).color(p.muted).ellipsis())
+                       .child(div()
+                                  .w(px(156.0f))
+                                  .flex_shrink_0()
+                                  .child(SearchField{
+                                      "diag-sites-search",
+                                      handles.diag_sites_search,
+                                      std::string{tr("搜索网站或域名...")}}
+                                             .small()
+                                             .h(px(30.0f))))
+                       .child(std::move(view_toggle))
+                       .child(std::move(test_btn)));
+
+    // Left 108px Category Rail (8 rows: 全部, 国内, AI, 开发, 影音, 社媒, 游戏, 学术)
+    static constexpr std::array<domain::WebsiteCategory, 8> kSiteCats = {
+        domain::WebsiteCategory::All,
+        domain::WebsiteCategory::Domestic,
+        domain::WebsiteCategory::Ai,
+        domain::WebsiteCategory::Dev,
+        domain::WebsiteCategory::Media,
+        domain::WebsiteCategory::Social,
+        domain::WebsiteCategory::Gaming,
+        domain::WebsiteCategory::Academic,
+    };
+
+    auto cat_rail =
+        div()
+            .id("diag-sites-cat-rail")
+            .flex()
+            .flex_col()
+            .w(px(116.0f))
+            .h_full()
+            .flex_shrink_0()
+            .pr(px(8.0f))
+            .gap(px(4.0f))
+            .border_r_1()
+            .border_color(p.divider)
+            .overflow_y_scroll()
+            .track_scroll(handles.diag_cat_rail_scroll);
+
+    for (std::size_t ci = 0; ci < kSiteCats.size(); ++ci) {
+        const auto cat = kSiteCats[ci];
+        const bool sel = (dg.site_category == cat);
+        auto row =
+            div()
+                .id(ElementId::indexed("diag-site-cat", ci))
+                .relative()
+                .flex()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .h(px(32.0f))
+                .px(px(14.0f))
+                .flex_shrink_0()
+                .rounded(px(7.0f))
+                .bg(sel ? p.nav_active : transparent_black())
+                .cursor_pointer()
+                .when(!sel, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
+                .on_click([cat, cb = cbs.on_diag_set_site_category](const ClickEvent&, Window&, App&) {
+                    if (cb) cb(cat);
+                })
+                .child(text(domain::website_category_label(cat, is_zh()))
+                           .size(px(12.5f))
+                           .weight(sel ? FontWeight::SemiBold : FontWeight::Normal)
+                           .color(sel ? p.text : p.text_secondary)
+                           .no_wrap());
+        if (sel) {
+            row.child(div()
+                          .absolute()
+                          .left_0()
+                          .top(px(8.0f))
+                          .w(px(3.0f))
+                          .h(px(16.0f))
+                          .rounded(px(1.5f))
+                          .bg(p.accent));
+        }
+        cat_rail.child(std::move(row));
+    }
+
+    // Right Scrollable Content Pane
+    auto right_pane =
+        div()
+            .id("diag-sites-content")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0f))
+            .h_full()
+            .pr(px(2.0f))
+            .overflow_y_scroll()
+            .track_scroll(handles.diag_sites_scroll);
+
+    if (visible_sites.empty()) {
+        right_pane.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w_full()
+                .h(px(160.0f))
+                .rounded(px(12.0f))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.card_border)
+                .child(text(tr("未找到匹配的网站")).size(px(13.0f)).color(p.muted).no_wrap()));
+    } else if (is_cards) {
+        const float right_w = std::max(220.0f, rl.content_w - 128.0f);
+        const std::size_t site_cols = (right_w >= 630.0f) ? 3u : ((right_w >= 420.0f) ? 2u : 1u);
+        std::vector<AnyElement> site_cards;
+        site_cards.reserve(visible_sites.size());
+
+        for (const auto* s : visible_sites) {
+            const bool is_dir = !s->overseas;
+            const Hsla r_bg = is_dir ? p.success_bg : p.accent_soft;
+            const Hsla r_fg = is_dir ? p.success : p.accent;
+            const Hsla r_bd = is_dir ? p.success_border : p.accent_border;
+
+            Hsla tile_border = p.card_border;
+            Hsla http_col = p.muted;
+            Hsla val_col = p.muted;
+            Hsla bar_col = p.success;
+            float bar_w = 0.0f;
+            std::string http_txt = "--";
+            std::string val_txt = "--";
+
+            switch (s->status) {
+                case domain::WebsiteProbeStatus::Untested:
+                    break;
+                case domain::WebsiteProbeStatus::Probing:
+                    http_txt = std::string(tr("检测中..."));
+                    val_txt = "...";
+                    break;
+                case domain::WebsiteProbeStatus::Reachable: {
+                    http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 200";
+                    val_txt = std::format("{} ms", s->latency_ms);
+                    const bool fast = (s->latency_ms <= 150u);
+                    val_col = fast ? p.success : p.warn;
+                    bar_col = fast ? p.success : p.warn;
+                    if (fast) {
+                        bar_w = std::clamp(
+                            108.0f * (1.0f - static_cast<float>(s->latency_ms) / 260.0f), 38.0f, 98.0f);
+                    } else {
+                        bar_w = std::clamp(
+                            108.0f * (1.0f - static_cast<float>(s->latency_ms) / 480.0f), 26.0f, 54.0f);
+                    }
+                    break;
+                }
+                case domain::WebsiteProbeStatus::GeoRestricted:
+                    tile_border = p.warning_border;
+                    http_col = p.warn;
+                    http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 403";
+                    val_col = p.warn;
+                    val_txt = std::string(tr("地区受限"));
+                    bar_col = p.warn;
+                    bar_w = 22.0f;
+                    break;
+                case domain::WebsiteProbeStatus::Timeout:
+                    tile_border = p.danger_border;
+                    http_col = p.danger;
+                    http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status)
+                                                   : std::string(tr("无响应"));
+                    val_col = p.danger;
+                    val_txt = std::string(tr("超时"));
+                    bar_col = p.danger;
+                    bar_w = 12.0f;
+                    break;
+            }
+
+            auto card =
+                div()
+                    .id(ElementId::from_string("diag-site-card-" + s->id))
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .h(px(96.0f))
+                    .px(px(12.0f))
+                    .py(px(12.0f))
+                    .rounded(px(11.0f))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(tile_border)
+                    .cursor_pointer()
+                    .hover([hb = (tile_border == p.card_border) ? p.accent_border : tile_border](auto& st) {
+                        st.border_color(hb);
+                    })
+                    .on_click([sid = s->id, cb = cbs.on_diag_probe_single_website](const ClickEvent&, Window&, App&) {
+                        if (cb) cb(sid);
+                    })
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .justify_between()
+                               .w_full()
+                               .gap(px(6.0f))
+                               .child(div()
+                                          .flex()
+                                          .flex_row()
+                                          .items_center()
+                                          .gap(px(7.0f))
+                                          .min_w(px(0.0f))
+                                          .child(site_brand_badge(*s, p, 24.0f))
+                                          .child(text(s->name)
+                                                     .size(px(12.5f))
+                                                     .weight(FontWeight::Bold)
+                                                     .color(p.text)
+                                                     .ellipsis()))
+                               .child(status_pill(
+                                   is_dir ? tr("直连") : tr("代理"),
+                                   r_bg, r_fg, r_bd, p, false, 18.0f, 6.0f, 5.0f, 10.0f)))
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .justify_between()
+                               .w_full()
+                               .mt(px(7.0f))
+                               .gap(px(6.0f))
+                               .child(text(s->host).size(px(11.0f)).color(p.muted).ellipsis())
+                               .child(text(http_txt).size(px(10.0f)).color(http_col).no_wrap()))
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .justify_between()
+                               .w_full()
+                               .mt_auto()
+                               .gap(px(8.0f))
+                               .child(div()
+                                          .w(px(108.0f))
+                                          .h(px(4.5f))
+                                          .rounded(px(2.25f))
+                                          .bg(p.subtle)
+                                          .overflow_hidden()
+                                          .when(bar_w > 0.0f, [&](auto& trk) {
+                                              trk.child(div().w(px(bar_w)).h_full().rounded(px(2.25f)).bg(bar_col));
+                                          }))
+                               .child(text(val_txt)
+                                          .size(px(13.0f))
+                                          .weight(FontWeight::Bold)
+                                          .color(val_col)
+                                          .no_wrap()));
+
+            site_cards.push_back(into_any_element(std::move(card)));
+        }
+
+        right_pane.child(responsive_grid(site_cols, px(12.0f), std::move(site_cards)).flex_shrink_0());
+    } else {
+        // List View (CCL-34 1:1 — single rounded table card, 36px header + 49px rows)
+        auto table =
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .flex_shrink_0()
+                .rounded(px(12.0f))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.card_border)
+                .overflow_hidden()
+                .child(div()
+                           .flex()
+                           .flex_row()
+                           .items_center()
+                           .w_full()
+                           .h(px(36.0f))
+                           .px(px(16.0f))
+                           .bg(p.sidebar)
+                           .child(div().w(px(180.0f)).flex_shrink_0().child(
+                               text(tr("网站")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                           .child(div().flex_1().min_w(px(0.0f)).child(
+                               text(tr("域名")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                           .child(div().w(px(70.0f)).flex_shrink_0().child(
+                               text(tr("路径")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                           .child(div().w(px(72.0f)).flex_shrink_0().child(
+                               text(tr("状态")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                           .child(div().w(px(122.0f)).flex_shrink_0().flex().justify_end().child(
+                               text(tr("延迟")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                           .child(div().w(px(36.0f)).flex_shrink_0()));
+
+        for (const auto* s : visible_sites) {
+            const bool is_dir = !s->overseas;
+            const Hsla r_bg = is_dir ? p.success_bg : p.accent_soft;
+            const Hsla r_fg = is_dir ? p.success : p.accent;
+            const Hsla r_bd = is_dir ? p.success_border : p.accent_border;
+
+            Hsla row_bg = transparent_black();
+            std::optional<Hsla> left_bar;
+            Hsla http_col = p.muted;
+            Hsla val_col = p.muted;
+            Hsla bar_col = p.success;
+            float bar_w = 0.0f;
+            std::string http_txt = "--";
+            std::string val_txt = "--";
+
+            switch (s->status) {
+                case domain::WebsiteProbeStatus::Untested:
+                    break;
+                case domain::WebsiteProbeStatus::Probing:
+                    http_txt = std::string(tr("检测中..."));
+                    val_txt = "...";
+                    break;
+                case domain::WebsiteProbeStatus::Reachable: {
+                    http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 200";
+                    val_txt = std::format("{} ms", s->latency_ms);
+                    const bool fast = (s->latency_ms <= 150u);
+                    val_col = fast ? p.success : p.warn;
+                    bar_col = fast ? p.success : p.warn;
+                    bar_w = fast
+                                ? std::clamp(54.0f * (1.0f - static_cast<float>(s->latency_ms) / 260.0f), 20.0f, 50.0f)
+                                : std::clamp(54.0f * (1.0f - static_cast<float>(s->latency_ms) / 480.0f), 14.0f, 26.0f);
+                    break;
+                }
+                case domain::WebsiteProbeStatus::GeoRestricted:
+                    row_bg = p.warn_bg;
+                    left_bar = p.warn;
+                    http_col = p.warn;
+                    http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 403";
+                    val_col = p.warn;
+                    val_txt = std::string(tr("地区受限"));
+                    bar_col = p.warn;
+                    bar_w = 14.0f;
+                    break;
+                case domain::WebsiteProbeStatus::Timeout:
+                    row_bg = p.danger_bg;
+                    left_bar = p.danger;
+                    http_col = p.danger;
+                    http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status)
+                                                   : std::string(tr("无响应"));
+                    val_col = p.danger;
+                    val_txt = std::string(tr("超时"));
+                    bar_col = p.danger;
+                    bar_w = 8.0f;
+                    break;
+            }
+
+            auto row =
+                div()
+                    .id(ElementId::from_string("diag-site-row-" + s->id))
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .h(px(49.0f))
+                    .px(px(16.0f))
+                    .bg(row_bg)
+                    .border_t_1()
+                    .border_color(p.divider)
+                    .when(!left_bar.has_value(), [hv = p.subtle.with_alpha(0.45f)](auto& d) {
+                        d.hover([hv](auto& st) { st.bg(hv); });
+                    });
+
+            if (left_bar.has_value()) {
+                row.child(div()
+                              .absolute()
+                              .left_0()
+                              .top(px(10.0f))
+                              .bottom(px(10.0f))
+                              .w(px(3.0f))
+                              .rounded(px(1.5f))
+                              .bg(*left_bar));
+            }
+
+            row.child(div()
+                          .flex()
+                          .flex_row()
+                          .items_center()
+                          .w(px(180.0f))
+                          .flex_shrink_0()
+                          .gap(px(8.0f))
+                          .pr(px(8.0f))
+                          .child(site_brand_badge(*s, p, 22.0f))
+                          .child(div()
+                                     .flex()
+                                     .flex_col()
+                                     .min_w(px(0.0f))
+                                     .gap(px(1.0f))
+                                     .child(text(s->name)
+                                                .size(px(12.5f))
+                                                .weight(FontWeight::SemiBold)
+                                                .color(p.text)
+                                                .ellipsis())
+                                     .child(text(domain::website_category_label(s->category, is_zh()))
+                                                .size(px(10.5f))
+                                                .color(p.muted)
+                                                .no_wrap())))
+                .child(div()
+                           .flex_1()
+                           .min_w(px(0.0f))
+                           .pr(px(8.0f))
+                           .child(text(s->host).size(px(12.0f)).color(p.text_secondary).ellipsis()))
+                .child(div()
+                           .flex()
+                           .items_center()
+                           .w(px(70.0f))
+                           .flex_shrink_0()
+                           .child(status_pill(
+                               is_dir ? tr("直连") : tr("代理"),
+                               r_bg, r_fg, r_bd, p, false, 19.0f, 7.0f, 5.0f, 10.0f)))
+                .child(div()
+                           .w(px(72.0f))
+                           .flex_shrink_0()
+                           .child(text(http_txt).size(px(11.0f)).color(http_col).no_wrap()))
+                .child(div()
+                           .flex()
+                           .flex_row()
+                           .items_center()
+                           .justify_between()
+                           .w(px(122.0f))
+                           .flex_shrink_0()
+                           .gap(px(6.0f))
+                           .child(div()
+                                      .w(px(54.0f))
+                                      .h(px(4.0f))
+                                      .rounded(px(2.0f))
+                                      .bg(p.subtle)
+                                      .overflow_hidden()
+                                      .when(bar_w > 0.0f, [&](auto& trk) {
+                                          trk.child(div().w(px(bar_w)).h_full().rounded(px(2.0f)).bg(bar_col));
+                                      }))
+                           .child(text(val_txt)
+                                      .size(px(12.5f))
+                                      .weight(FontWeight::Bold)
+                                      .color(val_col)
+                                      .no_wrap()))
+                .child(div()
+                           .flex()
+                           .items_center()
+                           .justify_end()
+                           .w(px(36.0f))
+                           .flex_shrink_0()
+                           .child(div()
+                                      .id(ElementId::from_string("diag-site-retest-" + s->id))
+                                      .flex()
+                                      .items_center()
+                                      .justify_center()
+                                      .w(px(24.0f))
+                                      .h(px(24.0f))
+                                      .rounded(px(6.0f))
+                                      .cursor_pointer()
+                                      .hover([hv = p.subtle](auto& st) { st.bg(hv); })
+                                      .on_click([sid = s->id, cb = cbs.on_diag_probe_single_website](
+                                                    const ClickEvent&, Window&, App&) {
+                                          if (cb) cb(sid);
+                                      })
+                                      .child(render_icon(UiIcon::Restart, p.muted, 13.0f))));
+
+            table.child(std::move(row));
+        }
+
+        right_pane.child(std::move(table));
+    }
+
+    auto split_page =
+        div()
+            .id("view-diagnostics-websites")
+            .flex()
+            .flex_col()
+            .size_full()
+            .px(px(24.0f))
+            .py(px(14.0f))
+            .gap(px(12.0f))
+            .bg(p.canvas)
+            .child(std::move(top_bar))
+            .child(div()
+                       .flex()
+                       .flex_row()
+                       .flex_1()
+                       .min_h(px(0.0f))
+                       .w_full()
+                       .gap(px(12.0f))
+                       .child(std::move(cat_rail))
+                       .child(std::move(right_pane)));
+
+    return into_any_element(std::move(split_page));
 }
 
 // ============================================================================
@@ -317,7 +990,7 @@ cgui::AnyElement render_diagnostics_view(
 // ============================================================================
 
 cgui::AnyElement render_settings_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -349,7 +1022,7 @@ cgui::AnyElement render_settings_view(
                      .px(px(16.0f))
                      .gap(px(12.0f));
         if (show_div) {
-            r.border_t_1().border_color(p.div);
+            r.border_t_1().border_color(p.divider);
         }
         r.child(text(label).size(px(12.5f)).weight(FontWeight::Normal).color(p.text).no_wrap())
             .child(std::move(right_ctrl));
@@ -369,7 +1042,7 @@ cgui::AnyElement render_settings_view(
             .rounded(px(6.0f))
             .bg(accent ? p.accent_soft : p.subtle)
             .border_1()
-            .border_color(accent ? p.accent_b : p.card_b)
+            .border_color(accent ? p.accent_border : p.card_border)
             .cursor_pointer()
             .hover([hv = accent ? p.accent_soft : p.nav_active](auto& s) { s.bg(hv); })
             .on_click([fn = std::move(fn)](const ClickEvent&, Window&, App&) {
@@ -391,7 +1064,7 @@ cgui::AnyElement render_settings_view(
                         .rounded(px(11.0f))
                         .bg(p.card)
                         .border_1()
-                        .border_color(p.card_b);
+                        .border_color(p.card_border);
         for (std::size_t i = 0; i < rows.size(); ++i) {
             card.child(setting_row(rows[i].first, std::move(rows[i].second), i > 0));
         }
@@ -491,7 +1164,7 @@ cgui::AnyElement render_settings_view(
                 .child(cclash_toggle(window, "set-scheme", st.register_clash_scheme, p, p.accent, cbs.on_set_register_clash_scheme))));
     rows_general.emplace_back(
         tr("初始化引导", "Setup Guide"),
-        into_any_element(small_btn("set-reopen-oobe", tr("重新打开"), false, cbs.on_reopen_onboarding)));
+        into_any_element(small_btn("set-reopen-onboarding", tr("重新打开"), false, cbs.on_reopen_onboarding)));
     auto sec_2 = make_section(tr("常规"), std::move(rows_general));
 
     // 3) 系统代理 (3 rows)
@@ -662,7 +1335,7 @@ cgui::AnyElement render_settings_view(
                            .flex_row()
                            .items_center()
                            .gap(px(6.0f))
-                           .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(st.service_installed ? p.ok : p.muted))
+                           .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(st.service_installed ? p.success : p.muted))
                            .child(text(st.service_installed ? tr("已安装") : tr("未安装"))
                                       .size(px(12.0f))
                                       .weight(FontWeight::Normal)
@@ -746,17 +1419,17 @@ cgui::AnyElement render_settings_view(
             .rounded(px(6.0f))
             .bg(on ? p.accent_soft : p.subtle)
             .border_1()
-            .border_color(on ? p.accent_b : p.card_b)
+            .border_color(on ? p.accent_border : p.card_border)
             .cursor_pointer()
             .on_click([k = std::string(key), next = !on, cb = cbs.on_sync_toggle_scope](
                           const ClickEvent&, Window&, App&) {
                 if (cb) cb(k, next);
             })
-            .child(cicon(on ? CIcon::Check : CIcon::Plus, on ? p.accent : p.muted, 10.5f))
+            .child(render_icon(on ? UiIcon::Check : UiIcon::Plus, on ? p.accent : p.muted, 10.5f))
             .child(text(lbl)
                        .size(px(11.0f))
                        .weight(on ? FontWeight::SemiBold : FontWeight::Normal)
-                       .color(on ? p.accent : p.sec)
+                       .color(on ? p.accent : p.text_secondary)
                        .no_wrap());
     };
     std::vector<std::pair<std::string_view, AnyElement>> rows_sync;
@@ -788,30 +1461,124 @@ cgui::AnyElement render_settings_view(
             &handles.last_synced_sync_hours));
     auto sec_sync = make_section(tr("同步"), std::move(rows_sync));
 
-    // 10) 更新 (4 rows)
-    const std::string_view upd_btn_lbl = std::visit(
-        Overloaded{
-            [](const domain::update_state::Idle&) { return tr("检查更新"); },
-            [](const domain::update_state::Checking&) { return tr("检查中...", "Checking..."); },
-            [](const domain::update_state::UpToDate&) { return tr("已是最新", "Up to Date"); },
-            [](const domain::update_state::Available&) { return tr("下载更新", "Download"); },
-            [](const domain::update_state::Downloading&) { return tr("下载中...", "Downloading..."); },
-            [](const domain::update_state::Ready&) { return tr("立即安装", "Install"); },
-            [](const domain::update_state::Failed&) { return tr("检查更新"); },
-        },
-        st.update_state);
+    // 10) 更新 (4 rows — Live Inline State Sync on 软件版本 row per CCL-15/28/29/30)
+    auto open_upd_panel = [cb = cbs.on_open_update_panel, open_m = cbs.on_open_modal]() {
+        if (cb) cb();
+        else if (open_m) open_m(UiModalState{UiModalKind::AppUpdate});
+    };
 
-    std::vector<std::pair<std::string_view, AnyElement>> rows_update;
-    rows_update.emplace_back(
-        tr("软件版本"),
-        into_any_element(
+    AnyElement app_version_ctrl;
+    if (const auto* avail = std::get_if<domain::update_state::Available>(&st.update_state)) {
+        const std::string lbl =
+            is_zh() ? std::format("发现 v{}", avail->info.version)
+                    : std::format("v{} available", avail->info.version);
+        app_version_ctrl = into_any_element(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(10.0f))
-                .child(text(st.app_version).size(px(11.5f)).color(p.sec).no_wrap())
-                .child(small_btn("set-chk-upd", upd_btn_lbl, true, cbs.on_check_update))));
+                .child(div()
+                           .flex()
+                           .flex_row()
+                           .items_center()
+                           .gap(px(6.0f))
+                           .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(p.accent))
+                           .child(text(lbl).size(px(11.5f)).weight(FontWeight::Medium).color(p.accent).no_wrap()))
+                .child(small_btn("set-chk-upd", tr("查看更新", "View Update"), true, open_upd_panel)));
+    } else if (const auto* dl = std::get_if<domain::update_state::Downloading>(&st.update_state)) {
+        const uint64_t eff_tot = std::max(dl->total, dl->info.asset_size);
+        const int pct_i = (eff_tot > 0)
+                              ? static_cast<int>(std::clamp((dl->downloaded * 100ULL) / eff_tot, 0ULL, 100ULL))
+                              : 0;
+        app_version_ctrl = into_any_element(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0f))
+                .child(div()
+                           .w(px(92.0f))
+                           .h(px(5.0f))
+                           .flex_shrink_0()
+                           .rounded(px(2.5f))
+                           .bg(p.subtle)
+                           .overflow_hidden()
+                           .child(div()
+                                      .h_full()
+                                      .w(pct(static_cast<float>(pct_i)))
+                                      .rounded(px(2.5f))
+                                      .bg(p.accent)))
+                .child(text(std::format("{}%", pct_i))
+                           .size(px(11.5f))
+                           .weight(FontWeight::SemiBold)
+                           .color(p.accent)
+                           .no_wrap())
+                .child(small_btn("set-chk-upd", tr("查看", "View"), true, open_upd_panel)));
+    } else if (const auto* ready = std::get_if<domain::update_state::Ready>(&st.update_state)) {
+        const std::string lbl =
+            is_zh() ? std::format("v{} 已就绪", ready->info.version)
+                    : std::format("v{} ready", ready->info.version);
+        app_version_ctrl = into_any_element(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0f))
+                .child(div()
+                           .flex()
+                           .flex_row()
+                           .items_center()
+                           .gap(px(6.0f))
+                           .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(p.success))
+                           .child(text(lbl).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.success).no_wrap()))
+                .child(div()
+                           .id("set-chk-upd")
+                           .flex()
+                           .items_center()
+                           .justify_center()
+                           .min_w(px(68.0f))
+                           .h(px(26.0f))
+                           .px(px(12.0f))
+                           .flex_shrink_0()
+                           .rounded(px(6.0f))
+                           .bg(p.success_bg)
+                           .border_1()
+                           .border_color(p.success_border)
+                           .cursor_pointer()
+                           .on_click([cb = cbs.on_install_update_now, open_upd_panel](const ClickEvent&, Window&, App&) {
+                               if (cb) cb();
+                               else open_upd_panel();
+                           })
+                           .child(text(tr("立即重启", "Restart Now"))
+                                      .size(px(11.5f))
+                                      .weight(FontWeight::SemiBold)
+                                      .color(p.success)
+                                      .no_wrap())));
+    } else {
+        const std::string_view upd_btn_lbl = std::visit(
+            Overloaded{
+                [](const domain::update_state::Idle&) { return tr("检查更新"); },
+                [](const domain::update_state::Checking&) { return tr("检查中...", "Checking..."); },
+                [](const domain::update_state::UpToDate&) { return tr("已是最新", "Up to Date"); },
+                [](const domain::update_state::Available&) { return tr("查看更新", "View Update"); },
+                [](const domain::update_state::Downloading&) { return tr("查看", "View"); },
+                [](const domain::update_state::Ready&) { return tr("立即重启", "Restart Now"); },
+                [](const domain::update_state::Failed&) { return tr("检查更新"); },
+            },
+            st.update_state);
+        app_version_ctrl = into_any_element(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0f))
+                .child(text(st.app_version).size(px(11.5f)).color(p.text_secondary).no_wrap())
+                .child(small_btn("set-chk-upd", upd_btn_lbl, true, cbs.on_check_update)));
+    }
+
+    std::vector<std::pair<std::string_view, AnyElement>> rows_update;
+    rows_update.emplace_back(tr("软件版本"), std::move(app_version_ctrl));
     rows_update.emplace_back(
         tr("自动检查更新"),
         hourly_schedule_control(
@@ -849,7 +1616,8 @@ cgui::AnyElement render_settings_view(
     rows_kernel.emplace_back(
         tr("内核版本"),
         into_any_element(
-            text("Mihomo " + st.kernel_version).size(px(11.5f)).color(p.muted).no_wrap()));
+            text(st.kernel_version.empty() ? std::string("cproxy 1.0.0") : st.kernel_version)
+                .size(px(11.5f)).color(p.muted).no_wrap()));
     rows_kernel.emplace_back(
         tr("日志级别"),
         into_any_element(
@@ -971,7 +1739,7 @@ cgui::AnyElement render_settings_view(
                             .rounded(px(11.0f))
                             .bg(p.card)
                             .border_1()
-                            .border_color(p.card_b)
+                            .border_color(p.card_border)
                             .shadow(t.shadow_popover())
                             .occlude()
                             .on_hover([&handles](bool hovered, Window& w, App&) {
@@ -985,7 +1753,7 @@ cgui::AnyElement render_settings_view(
                 const std::size_t dist = (i > active_sec) ? (i - active_sec) : (active_sec - i);
                 const float bw = is_act ? 24.0f : kCollapsedKeyW[i];
                 const float bh = is_act ? 3.0f : (dist <= 3 ? 2.2f : 2.0f);
-                const Hsla bcol = is_act ? p.accent : (dist <= 3 ? p.sec : p.muted);
+                const Hsla bcol = is_act ? p.accent : (dist <= 3 ? p.text_secondary : p.muted);
                 pill.child(div()
                                .w(px(bw))
                                .h(px(bh))
@@ -1008,7 +1776,7 @@ cgui::AnyElement render_settings_view(
                                 .rounded(px(12.0f))
                                 .bg(p.card)
                                 .border_1()
-                                .border_color(p.accent_b)
+                                .border_color(p.accent_border)
                                 .shadow(t.shadow_sheet())
                                 .occlude()
                                 .on_hover([&handles](bool hovered, Window& w, App&) {
@@ -1061,7 +1829,7 @@ cgui::AnyElement render_settings_view(
                                .child(text(sec_labels[i])
                                           .size(px(11.5f))
                                           .weight(is_act ? FontWeight::Bold : FontWeight::Normal)
-                                          .color(is_act ? p.accent : p.sec)
+                                          .color(is_act ? p.accent : p.text_secondary)
                                           .no_wrap());
                 exp_card.child(std::move(row));
             }

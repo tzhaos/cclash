@@ -14,8 +14,8 @@
 #include <thread>
 #include <vector>
 
-#include "caffe/app_identity.hpp"
-#include "caffe/install.hpp"
+#include "cbase/app_identity.hpp"
+#include "cbase/install.hpp"
 #include "cclash/domain/rules.hpp"
 #include "cclash/domain/terms.hpp"
 #include "cclash/domain/text.hpp"
@@ -24,17 +24,19 @@
 #include "cclash/engine/control_ops.hpp"
 #include "cclash/engine/diagnostics.hpp"
 #include "cclash/engine/dns_prober.hpp"
+#include "cclash/engine/favicon_cache.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
-#include "cclash/engine/mihomo_client.hpp"
+#include "cclash/engine/kernel_rpc_client.hpp"
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/engine/quota_monitor.hpp"
+#include "cclash/engine/traffic_stats.hpp"
 #include "cclash/engine/sync_snapshots.hpp"
 #include "cclash/engine/webdav_sync.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/json.hpp"
 #include "cclash/infra/net.hpp"
 #include "cclash/infra/task_runner.hpp"
-#include "cclash/infra/win_os.hpp"
+#include "cclash/infra/os.hpp"
 
 namespace {
 
@@ -99,12 +101,12 @@ void test_yyjson_roundtrip_and_stream_parsers() {
     EXPECT_TRUE(!parse("\"\\uD800\"").has_value());
 
     // Direct zero-copy yyjson stream parsers
-    auto tr = parse_traffic_yyjson(R"({"up":4096,"down":65536})");
+    auto tr = parse_traffic_json(R"({"up":4096,"down":65536})");
     EXPECT_TRUE(tr.has_value());
-    EXPECT_EQ(tr->up_bps, 4096ULL);
-    EXPECT_EQ(tr->down_bps, 65536ULL);
+    EXPECT_EQ(tr->upload_bps, 4096ULL);
+    EXPECT_EQ(tr->download_bps, 65536ULL);
 
-    auto lg = parse_log_yyjson(R"({"type":"warning","payload":"dns timeout"})", 1700000000);
+    auto lg = parse_log_json(R"({"type":"warning","payload":"dns timeout"})", 1700000000);
     EXPECT_TRUE(lg.has_value());
     EXPECT_EQ(lg->level, cclash::domain::LogLevel::Warning);
     EXPECT_EQ(lg->payload, "dns timeout");
@@ -136,7 +138,7 @@ void test_domain_helpers_sum_types_and_userinfo() {
 
     KernelLifecycle kl = kernel_state::Stopped{};
     EXPECT_TRUE(std::holds_alternative<kernel_state::Stopped>(kl));
-    kl = kernel_state::Running{CoreRunningInfo{"v1.19.36", "127.0.0.1:9090", "sec", 42, {}}};
+    kl = kernel_state::Running{KernelRunningInfo{"v1.19.36", "127.0.0.1:9090", "sec", 42, {}}};
     EXPECT_TRUE(std::holds_alternative<kernel_state::Running>(kl));
 
     auto full = parse_subscription_userinfo(
@@ -183,25 +185,25 @@ void test_domain_helpers_sum_types_and_userinfo() {
 
 void test_miniz_zip_and_ccsetup2_overlay() {
     using namespace cclash::infra;
-    const auto kMagic = caffe::AppIdentity::make_magic("CCSETUP2");
+    const auto kMagic = cbase::AppIdentity::make_magic("CCSETUP2");
     const std::string f1 = "hello cclash miniz!";
     const std::string f2 = "proxies:\n  - name: Node1\n";
-    const std::array<caffe::ZipEntryView, 2> entries = {{
+    const std::array<cbase::ZipEntryView, 2> entries = {{
         {"settings.json", std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(f1.data()), f1.size())},
         {"profiles/p1.yaml", std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(f2.data()), f2.size())},
     }};
-    auto zip_bytes = caffe::create_zip_from_entries(entries);
+    auto zip_bytes = cbase::create_zip_from_entries(entries);
     EXPECT_TRUE(zip_bytes.has_value());
     EXPECT_TRUE(zip_bytes->size() > 4 && (*zip_bytes)[0] == 'P' && (*zip_bytes)[1] == 'K');
 
     // Path traversal rejection on write
-    const std::array<caffe::ZipEntryView, 1> bad_entries = {{
+    const std::array<cbase::ZipEntryView, 1> bad_entries = {{
         {"../escape.txt", std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(f1.data()), f1.size())},
     }};
-    EXPECT_TRUE(!caffe::create_zip_from_entries(bad_entries).has_value());
+    EXPECT_TRUE(!cbase::create_zip_from_entries(bad_entries).has_value());
 
     // Roundtrip extract to memory map
-    auto map = caffe::extract_zip_bytes_to_map(*zip_bytes);
+    auto map = cbase::extract_zip_bytes_to_map(*zip_bytes);
     EXPECT_TRUE(map.has_value());
     EXPECT_EQ(map->size(), 2U);
     EXPECT_EQ(std::string(reinterpret_cast<const char*>(map->at("settings.json").data()),
@@ -211,24 +213,24 @@ void test_miniz_zip_and_ccsetup2_overlay() {
 
     // CCSETUP2 48-byte SHA-256 PE overlay pack -> inspect -> verify -> extract
     std::vector<uint8_t> fake_stub{'M', 'Z', 0x90, 0x00, 0x03, 0x00, 0x00, 0x00};
-    auto packed = caffe::pack_pe_overlay(fake_stub, *zip_bytes, kMagic);
+    auto packed = cbase::pack_pe_overlay(fake_stub, *zip_bytes, kMagic);
     EXPECT_TRUE(packed.has_value());
-    EXPECT_EQ(packed->size(), fake_stub.size() + zip_bytes->size() + caffe::OVERLAY_TRAILER_SIZE);
+    EXPECT_EQ(packed->size(), fake_stub.size() + zip_bytes->size() + cbase::kOverlayTrailerSize);
 
-    auto bounds = caffe::inspect_pe_overlay(*packed, kMagic);
+    auto bounds = cbase::inspect_pe_overlay(*packed, kMagic);
     EXPECT_TRUE(bounds.has_value());
     EXPECT_EQ(bounds->stub_len, fake_stub.size());
     EXPECT_EQ(bounds->zip_len, zip_bytes->size());
 
     TempDir out_dir("ccsetup2");
-    auto ext_bounds = caffe::extract_pe_overlay_to_dir(*packed, out_dir.path, kMagic);
+    auto ext_bounds = cbase::extract_pe_overlay_to_dir(*packed, out_dir.path, kMagic);
     EXPECT_TRUE(ext_bounds.has_value());
     EXPECT_EQ(read_text_file(out_dir.path / "settings.json").value_or(""), f1);
     EXPECT_EQ(read_text_file(out_dir.path / "profiles" / "p1.yaml").value_or(""), f2);
 
     // Tampering with 1 byte of the ZIP payload must fail SHA-256 verification!
     (*packed)[fake_stub.size() + 1] ^= 0xFF;
-    EXPECT_TRUE(!caffe::extract_pe_overlay_to_dir(*packed, out_dir.path, kMagic).has_value());
+    EXPECT_TRUE(!cbase::extract_pe_overlay_to_dir(*packed, out_dir.path, kMagic).has_value());
     ++g_passed;
 }
 
@@ -323,7 +325,7 @@ rules:
     EXPECT_EQ(endpoints[1].name, "JP-01");
     EXPECT_EQ(endpoints[1].port, 8443);
 
-    ClashSettings settings;
+    AppSettings settings;
     settings.mixed_port = 7897;
     settings.allow_lan = false;
     settings.mode = ProxyMode::Rule;
@@ -367,7 +369,7 @@ rules:
     if (auto core = discover_existing_core(mihomo_dir.path)) {
         const auto cfg_path = mihomo_dir.path / L"runtime.yaml";
         EXPECT_TRUE(cclash::infra::write_atomic_string(cfg_path, out).has_value());
-        auto chk = ClashCoreManager::test_config(core->path, mihomo_dir.path, cfg_path);
+        auto chk = KernelSupervisor::test_config(core->path, mihomo_dir.path, cfg_path);
         if (!chk) {
             std::cerr << "[mihomo -t error]: " << chk.error() << "\n";
         }
@@ -401,7 +403,7 @@ void test_profile_store_and_miniz_backup_zip() {
     EXPECT_EQ((*reordered)[0].id, p2->id);
     EXPECT_EQ((*reordered)[1].name, "Renamed Sub");
 
-    ClashSettings settings;
+    AppSettings settings;
     settings.mixed_port = 7899;
     settings.theme_preset = "Nord";
     settings.language = Language::EnUs;
@@ -438,8 +440,8 @@ void test_profile_store_and_miniz_backup_zip() {
 void test_api_client_mock_loopback() {
     using namespace cclash::domain;
     using namespace cclash::engine;
-    EXPECT_TRUE(!ClashApiClient::create("192.168.1.5:9090", "sec").has_value());
-    EXPECT_TRUE(!ClashApiClient::create("http://example.com:9090", "sec").has_value());
+    EXPECT_TRUE(!KernelRpcClient::create("192.168.1.5:9090", "sec").has_value());
+    EXPECT_TRUE(!KernelRpcClient::create("http://example.com:9090", "sec").has_value());
 
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -514,7 +516,7 @@ void test_api_client_mock_loopback() {
         closesocket(listen_sock);
     });
 
-    auto client = ClashApiClient::create(std::format("127.0.0.1:{}", port), "test-secret-42");
+    auto client = KernelRpcClient::create(std::format("127.0.0.1:{}", port), "test-secret-42");
     EXPECT_TRUE(client.has_value());
 
     auto ver = client->get_version();
@@ -688,10 +690,10 @@ void test_system_proxy_matcher_and_updater_and_sha256() {
 
     const std::string good_hex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
     const std::string manifest = std::format("# checksums\n{}  cclash-setup-windows-x64.exe\ndeadbeef  other.exe\n", good_hex);
-    EXPECT_EQ(parse_sha256_for_asset(manifest, SETUP_ASSET_NAME).value_or(""), good_hex);
+    EXPECT_EQ(parse_sha256_for_asset(manifest, kSetupAssetName).value_or(""), good_hex);
     EXPECT_TRUE(!parse_sha256_for_asset(manifest, "other.exe").has_value());
 
-    EXPECT_TRUE(is_allowed_release_url(GITHUB_RELEASES_API));
+    EXPECT_TRUE(is_allowed_release_url(kGithubReleasesApi));
     EXPECT_TRUE(is_allowed_release_url("https://objects.githubusercontent.com/release/asset"));
     EXPECT_TRUE(!is_allowed_release_url("http://github.com/tzhaos/cclash/releases/latest"));
     EXPECT_TRUE(!is_allowed_release_url("https://evil.example.com/cclash-setup.exe"));
@@ -703,7 +705,7 @@ void test_system_proxy_matcher_and_updater_and_sha256() {
 
 void test_mcp_protocol_and_single_instance() {
     using namespace cclash::infra::json;
-    using namespace cclash::ops;
+    using namespace cclash::engine;
 
     auto init = handle_mcp_request(Value::object({
         {"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
@@ -711,7 +713,7 @@ void test_mcp_protocol_and_single_instance() {
     EXPECT_TRUE(init.has_value());
     EXPECT_EQ(init->at_or_null("result").at_or_null("protocolVersion").as_string(), "2024-11-05");
     EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("name").as_string(), "cclash");
-    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.1.2");
+    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.2.0");
 
     auto notif = handle_mcp_request(Value::object({
         {"jsonrpc", "2.0"}, {"method", "notifications/initialized"},
@@ -844,7 +846,7 @@ void test_subscriptions_rollback_and_exit_ip() {
 
     TempDir dir("sub");
     ProfileStore store(dir.path);
-    ClashSettings settings;
+    AppSettings settings;
     const std::string url = std::format("http://127.0.0.1:{}/sub", port);
     auto imp = import_remote_profile(store, std::nullopt, url, std::nullopt, settings);
     EXPECT_TRUE(imp.has_value());
@@ -986,7 +988,7 @@ rules:
     std::vector<std::string> empty_groups;
     EXPECT_EQ(resolve_rule_pack_target_policy("github", RulePackMode::Proxy, "", empty_groups), "DIRECT");
 
-    ClashSettings st;
+    AppSettings st;
     st.tun_scope_mode = TunScopeMode::Whitelist;
     st.tun_scope_entries = {*e_proc_auto, *e_ipv4_cidr};
     st.rule_packs = norm;
@@ -1002,7 +1004,7 @@ rules:
     st.builtin_view_mode = BuiltinViewMode::List;
     st.builtin_detail_level = BuiltinDetailLevel::Detailed;
     const auto st_json = json::to_json(st);
-    const auto st_back = json::clash_settings_from_json(st_json);
+    const auto st_back = json::app_settings_from_json(st_json);
     EXPECT_EQ(st_back.tun_scope_mode, TunScopeMode::Whitelist);
     EXPECT_EQ(st_back.tun_scope_entries.size(), 2U);
     EXPECT_EQ(st_back.rule_packs.size(), 28U);
@@ -1019,7 +1021,7 @@ rules:
     EXPECT_EQ(st_back.builtin_view_mode, BuiltinViewMode::List);
     EXPECT_EQ(st_back.builtin_detail_level, BuiltinDetailLevel::Detailed);
 
-    const auto legacy = json::clash_settings_from_json(json::Value::object({{"mixed_port", 7898}}));
+    const auto legacy = json::app_settings_from_json(json::Value::object({{"mixed_port", 7898}}));
     EXPECT_EQ(legacy.mixed_port, 7898);
     EXPECT_EQ(legacy.rule_packs.size(), 28U);
     EXPECT_EQ(legacy.tun_scope_mode, TunScopeMode::Global);
@@ -1038,7 +1040,7 @@ rules:
     // Explicit round-trip via save_settings / load_settings + interval normalization
     {
         TempDir st_dir("settings_auto_flags");
-        ClashSettings fresh;
+        AppSettings fresh;
         EXPECT_EQ(fresh.auto_update_subscriptions, false);
         EXPECT_EQ(fresh.subscription_update_interval_hours, 24U);
         EXPECT_EQ(fresh.auto_failover_backup, false);
@@ -1053,7 +1055,7 @@ rules:
     }
 
     // YAML synthesis order + real mihomo -t verification on Whitelist & Blacklist
-    ClashSettings wl_st;
+    AppSettings wl_st;
     wl_st.tun_enabled = true;
     wl_st.tun_scope_mode = TunScopeMode::Whitelist;
     wl_st.tun_scope_entries = {
@@ -1076,7 +1078,7 @@ rules:
     EXPECT_TRUE(p_match != std::string::npos);
     EXPECT_TRUE(p_gate < p_custom && p_custom < p_priv && p_priv < p_tencent && p_tencent < p_github && p_github < p_match);
 
-    ClashSettings bl_st;
+    AppSettings bl_st;
     bl_st.tun_enabled = true;
     bl_st.tun_scope_mode = TunScopeMode::Blacklist;
     bl_st.tun_scope_entries = {
@@ -1087,7 +1089,7 @@ rules:
     EXPECT_TRUE(bl_yaml.find("  route-exclude-address:\n    - 10.0.0.0/8\n") != std::string::npos);
     EXPECT_TRUE(bl_yaml.find("AND,((IN-TYPE,TUN),(OR,((PROCESS-NAME,WeChat.exe),(IP-CIDR,10.0.0.0/8,no-resolve)))),DIRECT") != std::string::npos);
 
-    ClashSettings cidr_wl_st;
+    AppSettings cidr_wl_st;
     cidr_wl_st.tun_enabled = true;
     cidr_wl_st.tun_scope_mode = TunScopeMode::Whitelist;
     cidr_wl_st.tun_scope_entries = {TunScopeEntry{TunScopeEntryKind::Cidr, "140.82.112.0/20", ""}};
@@ -1101,7 +1103,7 @@ rules:
                  {L"wl.yaml", &wl_yaml}, {L"bl.yaml", &bl_yaml}, {L"cidr_wl.yaml", &cidr_wl_yaml}}}) {
             const auto p = mihomo_dir.path / tag;
             EXPECT_TRUE(write_atomic_string(p, *yml).has_value());
-            auto chk = ClashCoreManager::test_config(core->path, mihomo_dir.path, p);
+            auto chk = KernelSupervisor::test_config(core->path, mihomo_dir.path, p);
             if (!chk) {
                 std::cerr << "[mihomo -t error]: " << chk.error() << "\n";
             }
@@ -1166,7 +1168,7 @@ rules:
     EXPECT_TRUE(dev_l2.find("豁免直连") != std::string::npos);
 
     // 3. Default 3-stage pipeline: verify LAN/Mesh protections + Tier 2->6 topological priority
-    ClashSettings settings;
+    AppSettings settings;
     settings.tun_enabled = true;
     settings.custom_rules = {CustomRule{"DOMAIN-SUFFIX", "my-custom.corp", "DIRECT", true}};
     const std::string out = synthesize_runtime_yaml(base_yaml, settings, "127.0.0.1:41200", "sec");
@@ -1212,7 +1214,7 @@ rules:
     TempDir dir("v4_28packs_8combos");
     auto core = discover_existing_core(dir.path);
     for (int mask = 0; mask < 8; ++mask) {
-        ClashSettings s = settings;
+        AppSettings s = settings;
         s.custom_rules_enabled = (mask & 1) != 0;
         s.builtin_rules_enabled = (mask & 2) != 0;
         s.subscription_rules_enabled = (mask & 4) != 0;
@@ -1230,7 +1232,7 @@ rules:
         if (core) {
             const auto cfg = dir.path / std::format(L"combo_{}.yaml", mask);
             EXPECT_TRUE(write_atomic_string(cfg, yml).has_value());
-            auto chk = ClashCoreManager::test_config(core->path, dir.path, cfg);
+            auto chk = KernelSupervisor::test_config(core->path, dir.path, cfg);
             if (!chk) std::cerr << "[mihomo -t combo " << mask << "]: " << chk.error() << "\n";
             EXPECT_TRUE(chk.has_value());
         }
@@ -1289,11 +1291,11 @@ void test_v3_base64_uri_auto_conversion() {
     // Verify converted YAML passes real mihomo -t!
     TempDir dir("v3_uri_b64");
     if (auto core = discover_existing_core(dir.path)) {
-        ClashSettings settings;
+        AppSettings settings;
         const std::string synth = synthesize_runtime_yaml(*converted, settings, "127.0.0.1:41201", "sec");
         const auto cfg = dir.path / L"runtime.yaml";
         EXPECT_TRUE(write_atomic_string(cfg, synth).has_value());
-        auto chk = ClashCoreManager::test_config(core->path, dir.path, cfg);
+        auto chk = KernelSupervisor::test_config(core->path, dir.path, cfg);
         if (!chk) std::cerr << "[mihomo -t v3 uri]: " << chk.error() << "\n";
         EXPECT_TRUE(chk.has_value());
     }
@@ -1352,7 +1354,7 @@ rules:
   - MATCH,主节点
 )";
 
-    ClashSettings settings;
+    AppSettings settings;
     settings.custom_rules = {
         CustomRule{"DOMAIN-SUFFIX", "example.org", "不存在的策略组", true},
     };
@@ -1383,7 +1385,7 @@ rules:
     if (auto core = discover_existing_core(dir.path)) {
         const auto cfg = dir.path / L"runtime.yaml";
         EXPECT_TRUE(write_atomic_string(cfg, out).has_value());
-        auto chk = ClashCoreManager::test_config(core->path, dir.path, cfg);
+        auto chk = KernelSupervisor::test_config(core->path, dir.path, cfg);
         if (!chk) std::cerr << "[mihomo -t v3 sanitizer]: " << chk.error() << "\n";
         EXPECT_TRUE(chk.has_value());
     }
@@ -1445,17 +1447,17 @@ proxies:
     password: "p2"
 )";
 
-    ClashSettings settings;
+    AppSettings settings;
     settings.multi_sub_fusion_enabled = true;
-    settings.region_lock_scope = RegionLockScope::CrossSub;
+    settings.region_lock_scope = RegionLockScope::CrossSubscription;
     settings.region_lock_switch = RegionLockSwitchMode::FailoverOnly;
     settings.region_lock_exhausted = RegionLockExhaustedPolicy::FallbackOther;
     settings.sticky_guard_mode = StickyGuardMode::SameRegionFallback;
     settings.sticky_allowed_regions = "US,JP,SG";
     settings.smart_switch_tolerance_ms = 120;
 
-    const std::array<FusedSubscriptionSource, 1> extras = {{
-        {"p_backup", "Sakura", SubFusionRole::Backup, sub_backup, false},
+    const std::array<SubscriptionSource, 1> extras = {{
+        {"p_backup", "Sakura", SubscriptionFusionRole::Backup, sub_backup, false},
     }};
 
     // 0. Default auto_failover_backup == false: Backup subscription MUST NOT be leaked into active pools,
@@ -1496,8 +1498,8 @@ proxies:
 
     // 2b. CurrentSub + AutoFastest + StrictBlock (`REJECT` tail, zero cross-sub backup & zero other-region leak!)
     //     + sticky_target_region = "JP" + primary_locked_region = "US" (`__cclash_primary_lock__` hidden & prepended)
-    ClashSettings strict_st = settings;
-    strict_st.region_lock_scope = RegionLockScope::CurrentSub;
+    AppSettings strict_st = settings;
+    strict_st.region_lock_scope = RegionLockScope::CurrentSubscription;
     strict_st.region_lock_switch = RegionLockSwitchMode::AutoFastest;
     strict_st.region_lock_exhausted = RegionLockExhaustedPolicy::StrictBlock;
     strict_st.sticky_target_region = "JP";
@@ -1536,13 +1538,13 @@ proxies:
     if (auto core = discover_existing_core(dir.path)) {
         const auto cfg = dir.path / L"runtime.yaml";
         EXPECT_TRUE(write_atomic_string(cfg, out).has_value());
-        auto chk = ClashCoreManager::test_config(core->path, dir.path, cfg);
+        auto chk = KernelSupervisor::test_config(core->path, dir.path, cfg);
         if (!chk) std::cerr << "[mihomo -t v3 fusion]: " << chk.error() << "\n";
         EXPECT_TRUE(chk.has_value());
 
         const auto cfg2 = dir.path / L"runtime_strict.yaml";
         EXPECT_TRUE(write_atomic_string(cfg2, strict_out).has_value());
-        auto chk2 = ClashCoreManager::test_config(core->path, dir.path, cfg2);
+        auto chk2 = KernelSupervisor::test_config(core->path, dir.path, cfg2);
         if (!chk2) std::cerr << "[mihomo -t v3 strict region lock]: " << chk2.error() << "\n";
         EXPECT_TRUE(chk2.has_value());
     }
@@ -1563,7 +1565,7 @@ void test_v3_shadow_canary_and_last_known_good() {
 
     // 2. Shadow Canary Verifier (fast syntax mode: run_network_probes=false)
     if (auto core = discover_existing_core(dir.path)) {
-        ClashSettings settings;
+        AppSettings settings;
         const auto bad_rep = run_shadow_canary_probe(
             core->path, dir.path, "<html>502 Bad Gateway</html>", settings, {}, false);
         EXPECT_TRUE(!bad_rep.syntax_ok);
@@ -1583,11 +1585,11 @@ void test_v3_shadow_canary_and_last_known_good() {
     pe.id = "p1";
     pe.name = "BackupSub";
     pe.file_name = "p1.yaml";
-    pe.fusion_role = SubFusionRole::Backup;
+    pe.fusion_role = SubscriptionFusionRole::Backup;
     const auto pe_back = json::profile_entry_from_json(json::to_json(pe));
-    EXPECT_EQ(pe_back.fusion_role, SubFusionRole::Backup);
+    EXPECT_EQ(pe_back.fusion_role, SubscriptionFusionRole::Backup);
     const auto pe_legacy = json::profile_entry_from_json(json::Value::object({{"id", "p0"}, {"name", "Old"}}));
-    EXPECT_EQ(pe_legacy.fusion_role, SubFusionRole::Primary);
+    EXPECT_EQ(pe_legacy.fusion_role, SubscriptionFusionRole::Primary);
     ++g_passed;
 }
 
@@ -1694,12 +1696,12 @@ void test_v4_quota_monitor_authoritative_and_url_invalid() {
 
     // select_healthy_backup_profile_id: prefers healthy Backup, skips Exhausted/Expired/UrlInvalid/Excluded
     {
-        ProfileEntry cur; cur.id = "p_cur"; cur.fusion_role = SubFusionRole::Primary; cur.health.kind = ProfileHealthKind::Exhausted;
-        ProfileEntry dead_b1; dead_b1.id = "p_b_ex"; dead_b1.fusion_role = SubFusionRole::Backup; dead_b1.health.kind = ProfileHealthKind::Exhausted;
-        ProfileEntry dead_b2; dead_b2.id = "p_b_url"; dead_b2.fusion_role = SubFusionRole::Backup; dead_b2.health.kind = ProfileHealthKind::UrlInvalid;
-        ProfileEntry excl; excl.id = "p_excl"; excl.fusion_role = SubFusionRole::Excluded; excl.health.kind = ProfileHealthKind::Healthy;
-        ProfileEntry ok_pri; ok_pri.id = "p_pri_ok"; ok_pri.fusion_role = SubFusionRole::Primary; ok_pri.health.kind = ProfileHealthKind::Healthy;
-        ProfileEntry ok_bak; ok_bak.id = "p_bak_ok"; ok_bak.fusion_role = SubFusionRole::Backup; ok_bak.health.kind = ProfileHealthKind::Healthy;
+        ProfileEntry cur; cur.id = "p_cur"; cur.fusion_role = SubscriptionFusionRole::Primary; cur.health.kind = ProfileHealthKind::Exhausted;
+        ProfileEntry dead_b1; dead_b1.id = "p_b_ex"; dead_b1.fusion_role = SubscriptionFusionRole::Backup; dead_b1.health.kind = ProfileHealthKind::Exhausted;
+        ProfileEntry dead_b2; dead_b2.id = "p_b_url"; dead_b2.fusion_role = SubscriptionFusionRole::Backup; dead_b2.health.kind = ProfileHealthKind::UrlInvalid;
+        ProfileEntry excl; excl.id = "p_excl"; excl.fusion_role = SubscriptionFusionRole::Excluded; excl.health.kind = ProfileHealthKind::Healthy;
+        ProfileEntry ok_pri; ok_pri.id = "p_pri_ok"; ok_pri.fusion_role = SubscriptionFusionRole::Primary; ok_pri.health.kind = ProfileHealthKind::Healthy;
+        ProfileEntry ok_bak; ok_bak.id = "p_bak_ok"; ok_bak.fusion_role = SubscriptionFusionRole::Backup; ok_bak.health.kind = ProfileHealthKind::Healthy;
 
         std::array<ProfileEntry, 6> mix = {cur, dead_b1, dead_b2, excl, ok_pri, ok_bak};
         EXPECT_EQ(select_healthy_backup_profile_id(mix, "p_cur").value_or(""), "p_bak_ok");
@@ -1838,7 +1840,7 @@ void test_v4_quota_monitor_authoritative_and_url_invalid() {
     auto r_html = check_path("/html-parked");
     EXPECT_TRUE(r_html.has_value() && r_html->health.kind == ProfileHealthKind::UrlInvalid);
 
-    // 3. Verify updating a dead URL via update_profile_meta + update_remote_profile clears UrlInvalid & preserves id + SubFusionRole!
+    // 3. Verify updating a dead URL via update_profile_meta + update_remote_profile clears UrlInvalid & preserves id + SubscriptionFusionRole!
     TempDir dir("url_recover");
     ProfileStore store(dir.path);
     auto saved = store.save_profile(
@@ -1849,7 +1851,7 @@ void test_v4_quota_monitor_authoritative_and_url_invalid() {
     {
         auto list = store.list();
         EXPECT_TRUE(list.has_value() && list->size() == 1);
-        (*list)[0].fusion_role = SubFusionRole::Backup;
+        (*list)[0].fusion_role = SubscriptionFusionRole::Backup;
         (*list)[0].health = ProfileHealthStatus{ProfileHealthKind::UrlInvalid, "地址失效", "Invalid URL", now};
         json::Value arr = json::Value::array();
         arr.push_back(json::to_json((*list)[0]));
@@ -1858,11 +1860,11 @@ void test_v4_quota_monitor_authoritative_and_url_invalid() {
 
     auto meta_upd = store.update_profile_meta("p_keep_id", "MyBackup", std::format("http://127.0.0.1:{}/recovered-sub", port), 12);
     EXPECT_TRUE(meta_upd.has_value());
-    ClashSettings settings;
+    AppSettings settings;
     auto rec = update_remote_profile(store, "p_keep_id", std::nullopt, settings);
     EXPECT_TRUE(rec.has_value());
     EXPECT_EQ(rec->id, "p_keep_id");
-    EXPECT_EQ(rec->fusion_role, SubFusionRole::Backup);
+    EXPECT_EQ(rec->fusion_role, SubscriptionFusionRole::Backup);
     EXPECT_EQ(rec->health.kind, ProfileHealthKind::Healthy);
     ++g_passed;
 }
@@ -2005,7 +2007,7 @@ void test_v4_webdav_sync_end_to_end_and_security() {
     auto enc_pw = dpapi_protect_to_base64("super-secret-dav-pass");
     EXPECT_TRUE(enc_pw.has_value());
 
-    ClashSettings st_a;
+    AppSettings st_a;
     st_a.active_profile_id = p_a->id;
     st_a.core_path = std::filesystem::path(L"C:\\DeviceA\\mihomo.exe");
     st_a.autostart = false;
@@ -2019,7 +2021,7 @@ void test_v4_webdav_sync_end_to_end_and_security() {
     st_a.webdav.enabled = true;
     st_a.webdav.url = std::format("http://127.0.0.1:{}/dav/cclash/", port);
     st_a.webdav.username = "davuser";
-    st_a.webdav.password_dpapi = *enc_pw;
+    st_a.webdav.password_encrypted = *enc_pw;
     EXPECT_TRUE(save_settings(dev_a.path, st_a).has_value());
 
     // Test connection + push
@@ -2034,7 +2036,7 @@ void test_v4_webdav_sync_end_to_end_and_security() {
         std::lock_guard<std::mutex> lk(srv_mtx);
         const auto it = dav_files.find("/dav/cclash/cclash-sync-v1.zip");
         EXPECT_TRUE(it != dav_files.end());
-        auto extracted = caffe::extract_zip_bytes_to_map(std::span<const uint8_t>(
+        auto extracted = cbase::extract_zip_bytes_to_map(std::span<const uint8_t>(
             reinterpret_cast<const uint8_t*>(it->second.data()), it->second.size()));
         EXPECT_TRUE(extracted.has_value());
         const auto sit = extracted->find("portable_settings.json");
@@ -2053,7 +2055,7 @@ void test_v4_webdav_sync_end_to_end_and_security() {
 
     // Device B pull: preserves Device B's own core_path, tun_enabled, autostart, mixed_port, and creates pre-webdav-pull.zip!
     TempDir dev_b("webdav_dev_b");
-    ClashSettings st_b;
+    AppSettings st_b;
     st_b.core_path = std::filesystem::path(L"D:\\DeviceB\\mihomo.exe");
     st_b.autostart = true;
     st_b.tun_enabled = true;
@@ -2103,7 +2105,7 @@ void benchmark_yyjson_connections_and_unordered_dense() {
     payload += "]}";
 
     // Warm-up + correctness check
-    auto first = parse_connections_yyjson(payload);
+    auto first = parse_connections_json(payload);
     EXPECT_TRUE(first.has_value());
     EXPECT_EQ(first->connections.size(), static_cast<size_t>(kConnCount));
 
@@ -2111,7 +2113,7 @@ void benchmark_yyjson_connections_and_unordered_dense() {
     const auto t0 = std::chrono::steady_clock::now();
     size_t sink = 0;
     for (int it = 0; it < kIterations; ++it) {
-        auto snap = parse_connections_yyjson(payload);
+        auto snap = parse_connections_json(payload);
         if (!snap) {
             EXPECT_TRUE(false);
             return;
@@ -2132,7 +2134,7 @@ void benchmark_yyjson_connections_and_unordered_dense() {
     const double mb_per_sec = (elapsed_us > 0) ? (total_mb / (static_cast<double>(elapsed_us) / 1e6)) : 0.0;
 
     std::cout << std::format(
-        "[BENCH] parse_connections_yyjson + unordered_dense (500 conns, {:.1f} KB): {:.1f} us/snapshot, {:.1f} MB/s (groups={})\n",
+        "[BENCH] parse_connections_json + unordered_dense (500 conns, {:.1f} KB): {:.1f} us/snapshot, {:.1f} MB/s (groups={})\n",
         static_cast<double>(payload.size()) / 1024.0, us_per_snap, mb_per_sec, sink / kIterations);
     EXPECT_TRUE(sink > 0);
     ++g_passed;
@@ -2144,20 +2146,20 @@ void test_onboarding_completed_upgrade_compat() {
     using namespace cclash::infra;
 
     // 1. Brand-new data_dir with no settings.json -> onboarding_completed == false (triggers OOBE)
-    TempDir fresh_dir("oobe_fresh");
-    const ClashSettings fresh_st = load_settings(fresh_dir.path);
+    TempDir fresh_dir("onboarding_fresh");
+    const AppSettings fresh_st = load_settings(fresh_dir.path);
     EXPECT_TRUE(!fresh_st.onboarding_completed);
 
     // 2. Existing settings.json without onboarding_completed key (legacy upgrade) -> onboarding_completed == true
-    TempDir upgrade_dir("oobe_upgrade");
+    TempDir upgrade_dir("onboarding_upgrade");
     EXPECT_TRUE(write_atomic_string(
         upgrade_dir.path / L"settings.json",
         R"({"mixed_port": 7897, "mode": "rule"})").has_value());
-    const ClashSettings upgraded_st = load_settings(upgrade_dir.path);
+    const AppSettings upgraded_st = load_settings(upgrade_dir.path);
     EXPECT_TRUE(upgraded_st.onboarding_completed);
 
     // 3. Explicit saved onboarding_completed == false persists as false
-    ClashSettings saved_false;
+    AppSettings saved_false;
     saved_false.onboarding_completed = false;
     EXPECT_TRUE(save_settings(fresh_dir.path, saved_false).has_value());
     EXPECT_TRUE(!load_settings(fresh_dir.path).onboarding_completed);
@@ -2504,7 +2506,7 @@ proxy-groups:
 rules:
   - MATCH,节点选择
 )";
-    ClashSettings st;
+    AppSettings st;
     st.mixed_port = 7897;
     st.socks_port_enabled = true;
     st.socks_port = 7898;
@@ -2542,7 +2544,7 @@ rules:
     if (auto core = discover_existing_core(dir.path)) {
         const auto cfg_path = dir.path / L"runtime_v39.yaml";
         EXPECT_TRUE(write_atomic_string(cfg_path, synth).has_value());
-        auto chk = ClashCoreManager::test_config(core->path, dir.path, cfg_path);
+        auto chk = KernelSupervisor::test_config(core->path, dir.path, cfg_path);
         if (!chk) std::cerr << "[mihomo -t v39]: " << chk.error() << "\n";
         EXPECT_TRUE(chk.has_value());
     }
@@ -2563,7 +2565,7 @@ void test_v39_selective_sync_and_unified_snapshots() {
     auto p1 = store_src.save_profile("p_remote_1", "CloudSub", "https://cloud.example/sub", yaml_a, std::nullopt, 12);
     EXPECT_TRUE(p1.has_value());
 
-    ClashSettings remote_st;
+    AppSettings remote_st;
     remote_st.active_profile_id = p1->id;
     remote_st.custom_rules = {CustomRule{"DOMAIN-SUFFIX", "remote-rule.example", "DIRECT", true}};
     remote_st.dns.enhanced_mode = DnsEnhancedMode::RedirHost;
@@ -2597,7 +2599,7 @@ void test_v39_selective_sync_and_unified_snapshots() {
     EXPECT_TRUE(std::filesystem::is_regular_file(exported));
 
     // Device B local settings: sync_local_settings = false, sync_profiles/rules/dns = true
-    ClashSettings local_st;
+    AppSettings local_st;
     local_st.mixed_port = 7897;
     local_st.socks_port_enabled = false;
     local_st.socks_port = 7898;
@@ -2628,7 +2630,7 @@ void test_v39_selective_sync_and_unified_snapshots() {
     EXPECT_EQ(restored->sidebar_mode, SidebarMode::Expanded);
 
     // Now test disabling sync_dns & sync_rules keeps local values untouched
-    ClashSettings local_iso = local_st;
+    AppSettings local_iso = local_st;
     local_iso.dns.enhanced_mode = DnsEnhancedMode::FakeIp;
     local_iso.custom_rules = {CustomRule{"DOMAIN", "stay-local.example", "REJECT", true}};
     local_iso.webdav.sync_profiles = false;
@@ -2688,8 +2690,8 @@ void test_v39_sidebar_clamp_and_settings_json_roundtrip() {
     EXPECT_EQ(parse_sidebar_mode(2), SidebarMode::Expanded);
     EXPECT_EQ(parse_sidebar_mode(99), SidebarMode::Expanded);
 
-    // Full v3.9 ClashSettings JSON roundtrip + clamping
-    ClashSettings s;
+    // Full v3.9 AppSettings JSON roundtrip + clamping
+    AppSettings s;
     s.sidebar_mode = SidebarMode::Rail;
     s.system_proxy_guard = false;
     s.socks_port_enabled = true;
@@ -2723,7 +2725,7 @@ void test_v39_sidebar_clamp_and_settings_json_roundtrip() {
     s.webdav.sync_local_settings = true;
 
     const auto dumped = json::to_json(s);
-    const auto back = json::clash_settings_from_json(dumped);
+    const auto back = json::app_settings_from_json(dumped);
     EXPECT_EQ(back, s);
 
     // Out-of-range clamping verification (hours 1..720, tun_mtu 1280..9000)
@@ -2733,7 +2735,7 @@ void test_v39_sidebar_clamp_and_settings_json_roundtrip() {
     extreme["geodata_update_interval_hours"] = 0;
     extreme["subscription_update_interval_hours"] = 0;
     extreme["sidebar_mode"] = 2;
-    const auto clamped = json::clash_settings_from_json(extreme);
+    const auto clamped = json::app_settings_from_json(extreme);
     EXPECT_EQ(clamped.tun_mtu, 1280);
     EXPECT_EQ(clamped.app_update_interval_hours, 720U);
     EXPECT_EQ(clamped.geodata_update_interval_hours, 1U);
@@ -2745,6 +2747,471 @@ void test_v39_sidebar_clamp_and_settings_json_roundtrip() {
     const auto fresh_st = load_settings(fresh.path);
     EXPECT_EQ(fresh_st.language, Language::System);
     EXPECT_EQ(fresh_st.localize_terms, is_system_ui_language_zh());
+    EXPECT_TRUE(fresh_st.auto_check_app_update);
+    ++g_passed;
+}
+
+void test_w37_auto_update_settings_and_yaml_expiry_fallback() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+    using namespace cclash::infra;
+
+    // 1. AppSettings auto_check_app_update defaults to true (both struct default & missing JSON key)
+    {
+        AppSettings def;
+        EXPECT_TRUE(def.auto_check_app_update);
+        EXPECT_EQ(def.last_update_check_unix, 0LL);
+        EXPECT_TRUE(def.update_etag.empty());
+        EXPECT_TRUE(def.skipped_update_version.empty());
+
+        const auto empty_json = json::parse("{}");
+        EXPECT_TRUE(empty_json.has_value());
+        const auto parsed_def = json::app_settings_from_json(*empty_json);
+        EXPECT_TRUE(parsed_def.auto_check_app_update);
+
+        AppSettings st;
+        st.auto_check_app_update = false;
+        st.last_update_check_unix = 1798350000LL;
+        st.update_etag = "W/\"abc123def\"";
+        st.skipped_update_version = "0.1.3";
+        const auto roundtrip = json::app_settings_from_json(json::to_json(st));
+        EXPECT_EQ(roundtrip, st);
+        EXPECT_TRUE(!roundtrip.auto_check_app_update);
+        EXPECT_EQ(roundtrip.last_update_check_unix, 1798350000LL);
+        EXPECT_EQ(roundtrip.update_etag, "W/\"abc123def\"");
+        EXPECT_EQ(roundtrip.skipped_update_version, "0.1.3");
+    }
+
+    // 2. extract_expiry_unix_from_yaml_nodes: Chinese/English dates + permanent node exclusion
+    {
+        const std::string yaml_zh = R"(proxies:
+  - name: "套餐到期：2027-01-20"
+    type: ss
+    server: 1.1.1.1
+    port: 443
+  - name: "HK 01"
+    type: ss
+    server: 2.2.2.2
+    port: 443
+)";
+        const auto ts_zh = extract_expiry_unix_from_yaml_nodes(yaml_zh);
+        EXPECT_TRUE(ts_zh.has_value());
+        if (ts_zh) {
+            const std::time_t tt = static_cast<std::time_t>(*ts_zh);
+            const std::tm tm_loc = cclash::infra::local_time_safe(tt);
+            EXPECT_EQ(tm_loc.tm_year + 1900, 2027);
+            EXPECT_EQ(tm_loc.tm_mon + 1, 1);
+            EXPECT_EQ(tm_loc.tm_mday, 20);
+            EXPECT_EQ(tm_loc.tm_hour, 23);
+            EXPECT_EQ(tm_loc.tm_min, 59);
+            EXPECT_EQ(tm_loc.tm_sec, 59);
+        }
+
+        const std::string yaml_en = R"(proxies:
+  - name: "Valid Until 2028/03/15"
+    type: trojan
+    server: 1.1.1.1
+    port: 0
+)";
+        const auto ts_en = extract_expiry_unix_from_yaml_nodes(yaml_en);
+        EXPECT_TRUE(ts_en.has_value());
+        if (ts_en) {
+            const std::time_t tt = static_cast<std::time_t>(*ts_en);
+            const std::tm tm_loc = cclash::infra::local_time_safe(tt);
+            EXPECT_EQ(tm_loc.tm_year + 1900, 2028);
+            EXPECT_EQ(tm_loc.tm_mon + 1, 3);
+            EXPECT_EQ(tm_loc.tm_mday, 15);
+        }
+
+        const std::string yaml_perm = R"(proxies:
+  - name: "套餐到期：长期有效 2027-01-20"
+    type: ss
+    server: 1.1.1.1
+    port: 443
+  - name: "Never Expire 2028-05-01"
+    type: ss
+    server: 1.1.1.1
+    port: 443
+)";
+        EXPECT_TRUE(!extract_expiry_unix_from_yaml_nodes(yaml_perm).has_value());
+
+        // ProfileStore::save_profile fallback populates expire_unix when header omitted expire
+        TempDir dir("w37_expiry_store");
+        ProfileStore store(dir.path);
+        SubscriptionUserInfo partial_ui;
+        partial_ui.total = 100ULL * 1024 * 1024 * 1024;
+        auto saved = store.save_profile(std::nullopt, "TestSub", std::nullopt, yaml_zh, partial_ui, 24, false);
+        EXPECT_TRUE(saved.has_value());
+        EXPECT_TRUE(saved->userinfo.has_value() && saved->userinfo->expire_unix.has_value());
+        EXPECT_EQ(*saved->userinfo->expire_unix, *ts_zh);
+
+        // Explicitly permanent header (expire=0) must NOT be overridden by YAML fallback
+        auto saved_perm = store.save_profile(std::nullopt, "PermSub", std::nullopt, yaml_zh, partial_ui, 24, true);
+        EXPECT_TRUE(saved_perm.has_value());
+        EXPECT_TRUE(saved_perm->userinfo.has_value() && !saved_perm->userinfo->expire_unix.has_value());
+    }
+    ++g_passed;
+}
+
+void test_w40_traffic_stats_engine() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+
+    const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+
+    TrafficStatsEngine eng;
+
+    // Seed an old 45-day-ago connection first -> must be pruned once today's ticks arrive
+    ConnectionsSnapshot old_s;
+    old_s.connections = {
+        ActiveConnection{"old1", "legacy.exe", "old.example", "8.8.8.8", "443", "tcp", "HTTPS", "", "", {"DIRECT"}, 100, 900, ""},
+    };
+    eng.ingest_connections(old_s, now - 45LL * 86400LL);
+
+    // Tick 1: c1 (proxy, chrome.exe, github.com, 140.82.114.4) + c2 (direct, steam.exe, raw IP host 1.2.3.4)
+    ConnectionsSnapshot s1;
+    s1.connections = {
+        ActiveConnection{"c1", "C:\\Program Files\\Chrome\\Chrome.exe", "github.com:443", "140.82.114.4", "443", "tcp", "HTTPS", "DOMAIN-SUFFIX", "github.com", {"日本东京 01", "节点选择"}, 500, 1000, ""},
+        ActiveConnection{"c2", "steam.exe", "1.2.3.4:443", "1.2.3.4", "443", "tcp", "HTTPS", "GEOIP", "cn", {"DIRECT"}, 200, 2000, ""},
+    };
+    eng.ingest_connections(s1, now);
+
+    // Tick 2: c1 grows cumulatively to up=900, down=3000 (delta: +400 up, +2000 down); c2 closed (disappears!)
+    ConnectionsSnapshot s2;
+    s2.connections = {
+        ActiveConnection{"c1", "Chrome.exe", "github.com:443", "140.82.114.4", "443", "tcp", "HTTPS", "DOMAIN-SUFFIX", "github.com", {"日本东京 01", "节点选择"}, 900, 3000, ""},
+    };
+    eng.ingest_connections(s2, now + 5);
+
+    // Total must be c1(3900) + c2(2200) = 6100 B, NEVER double-counted, and 45-day-old old1 pruned!
+    {
+        auto snap = eng.build_snapshot(StatsTimeRange::Today, StatsTrafficScope::All, StatsDimension::App, StatsSortBy::TotalDesc, "", now + 5, true);
+        EXPECT_EQ(snap.total_bytes_text, format_bytes(6100));
+        EXPECT_EQ(snap.proxy_bytes_text, format_bytes(3900));
+        EXPECT_EQ(snap.direct_bytes_text, format_bytes(2200));
+        EXPECT_EQ(snap.trend_bars.size(), 12u);
+        EXPECT_EQ(snap.rows.size(), 2u);
+        EXPECT_EQ(snap.rows[0].target, "chrome.exe");
+        EXPECT_EQ(snap.rows[0].route_kind, StatsRouteKind::Proxy);
+        EXPECT_EQ(snap.rows[1].target, "steam.exe");
+        EXPECT_EQ(snap.rows[1].route_kind, StatsRouteKind::Direct);
+    }
+
+    // Domain dimension must include github.com and EXCLUDE raw IP literal 1.2.3.4
+    {
+        auto dom = eng.build_snapshot(StatsTimeRange::Today, StatsTrafficScope::All, StatsDimension::Domain, StatsSortBy::TotalDesc, "", now + 5, true);
+        EXPECT_EQ(dom.rows.size(), 1u);
+        EXPECT_EQ(dom.rows[0].target, "github.com");
+
+        auto ips = eng.build_snapshot(StatsTimeRange::Today, StatsTrafficScope::All, StatsDimension::DestinationIp, StatsSortBy::TotalDesc, "", now + 5, true);
+        EXPECT_EQ(ips.rows.size(), 2u);
+        EXPECT_EQ(ips.rows[0].target, "140.82.114.4");
+        EXPECT_EQ(ips.rows[1].target, "1.2.3.4");
+
+        auto nodes = eng.build_snapshot(StatsTimeRange::Today, StatsTrafficScope::All, StatsDimension::Node, StatsSortBy::TotalDesc, "", now + 5, true);
+        EXPECT_EQ(nodes.rows.size(), 2u);
+    }
+
+    // Scope & Search filtering
+    {
+        auto direct_only = eng.build_snapshot(StatsTimeRange::Today, StatsTrafficScope::DirectOnly, StatsDimension::App, StatsSortBy::TotalDesc, "", now + 5, false);
+        EXPECT_EQ(direct_only.total_bytes_text, format_bytes(2200));
+        EXPECT_EQ(direct_only.rows.size(), 1u);
+        EXPECT_EQ(direct_only.rows[0].target, "steam.exe");
+
+        auto searched = eng.build_snapshot(StatsTimeRange::Today, StatsTrafficScope::All, StatsDimension::App, StatsSortBy::TotalDesc, "chr", now + 5, true);
+        EXPECT_EQ(searched.rows.size(), 1u);
+        EXPECT_EQ(searched.rows[0].target, "chrome.exe");
+    }
+
+    // 30-day rolling retention + JSON persistence roundtrip + clear() baseline preservation
+    {
+        TempDir dir("w40_stats_persist");
+        const auto json_path = dir.path / "traffic_stats.json";
+
+        EXPECT_TRUE(eng.save_if_dirty(json_path).has_value());
+        EXPECT_TRUE(!eng.is_dirty());
+
+        TrafficStatsEngine reloaded;
+        EXPECT_TRUE(reloaded.load(json_path).has_value());
+        auto snap30 = reloaded.build_snapshot(StatsTimeRange::Last30Days, StatsTrafficScope::All, StatsDimension::App, StatsSortBy::TotalDesc, "", now + 10, true);
+        EXPECT_EQ(snap30.total_bytes_text, format_bytes(6100));
+        EXPECT_EQ(snap30.rows.size(), 2u);
+
+        // Critical clear() baseline test: clear while c1 is STILL open at up=900, down=3000
+        eng.clear(json_path);
+        EXPECT_TRUE(!std::filesystem::exists(json_path));
+        auto empty_snap = eng.build_snapshot(StatsTimeRange::Session, StatsTrafficScope::All, StatsDimension::App, StatsSortBy::TotalDesc, "", now + 12, true);
+        EXPECT_EQ(empty_snap.total_bytes_text, "0 B");
+        EXPECT_TRUE(empty_snap.rows.empty());
+
+        // Next tick: c1 grows from 900/3000 -> 1100/3500 => ONLY +200/+500 = 700 B credited!
+        ConnectionsSnapshot s3;
+        s3.connections = {
+            ActiveConnection{"c1", "Chrome.exe", "github.com:443", "140.82.114.4", "443", "tcp", "HTTPS", "DOMAIN-SUFFIX", "github.com", {"日本东京 01", "节点选择"}, 1100, 3500, ""},
+        };
+        eng.ingest_connections(s3, now + 15);
+        auto post_clear = eng.build_snapshot(StatsTimeRange::Session, StatsTrafficScope::All, StatsDimension::App, StatsSortBy::TotalDesc, "", now + 15, true);
+        EXPECT_EQ(post_clear.total_bytes_text, format_bytes(700));
+        EXPECT_EQ(post_clear.down_bytes_text, format_bytes(500));
+        EXPECT_EQ(post_clear.up_bytes_text, format_bytes(200));
+    }
+    ++g_passed;
+}
+
+void test_w43_mainstream_website_prober() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+
+    // 1. Default curated 32 mainstream websites across all 7 categories
+    const auto sites = default_mainstream_websites();
+    EXPECT_EQ(sites.size(), 32u);
+    std::array<size_t, 8> cat_counts{};
+    size_t domestic_route_cnt = 0;
+    size_t overseas_route_cnt = 0;
+    size_t geo_cnt = 0;
+    for (const auto& s : sites) {
+        EXPECT_TRUE(!s.id.empty());
+        EXPECT_TRUE(!s.name_zh.empty());
+        EXPECT_TRUE(!s.name_en.empty());
+        EXPECT_TRUE(!s.host.empty());
+        EXPECT_TRUE(s.probe_url.starts_with("https://"));
+        const auto ci = static_cast<size_t>(s.category);
+        EXPECT_TRUE(ci >= 1u && ci <= 7u);
+        ++cat_counts[ci];
+        if (s.overseas) ++overseas_route_cnt;
+        else ++domestic_route_cnt;
+        if (s.geo_sensitive) ++geo_cnt;
+    }
+    EXPECT_EQ(cat_counts[static_cast<size_t>(WebsiteCategory::Domestic)], 6u);
+    EXPECT_EQ(cat_counts[static_cast<size_t>(WebsiteCategory::Ai)], 5u);
+    EXPECT_EQ(cat_counts[static_cast<size_t>(WebsiteCategory::Dev)], 6u);
+    EXPECT_EQ(cat_counts[static_cast<size_t>(WebsiteCategory::Media)], 4u);
+    EXPECT_EQ(cat_counts[static_cast<size_t>(WebsiteCategory::Social)], 4u);
+    EXPECT_EQ(cat_counts[static_cast<size_t>(WebsiteCategory::Gaming)], 3u);
+    EXPECT_EQ(cat_counts[static_cast<size_t>(WebsiteCategory::Academic)], 4u);
+    EXPECT_EQ(domestic_route_cnt, 7u);
+    EXPECT_EQ(overseas_route_cnt, 25u);
+    EXPECT_EQ(geo_cnt, 5u);
+
+    // 2. HTTP status classification
+    EXPECT_EQ(classify_website_http_status(200, false), WebsiteProbeStatus::Reachable);
+    EXPECT_EQ(classify_website_http_status(204, true), WebsiteProbeStatus::Reachable);
+    EXPECT_EQ(classify_website_http_status(301, false), WebsiteProbeStatus::Reachable);
+    EXPECT_EQ(classify_website_http_status(403, false), WebsiteProbeStatus::Reachable);
+    EXPECT_EQ(classify_website_http_status(403, true), WebsiteProbeStatus::GeoRestricted);
+    EXPECT_EQ(classify_website_http_status(451, false), WebsiteProbeStatus::GeoRestricted);
+    EXPECT_EQ(classify_website_http_status(408, false), WebsiteProbeStatus::Timeout);
+    EXPECT_EQ(classify_website_http_status(500, false), WebsiteProbeStatus::Timeout);
+    EXPECT_EQ(classify_website_http_status(0, false), WebsiteProbeStatus::Timeout);
+
+    // 3. Real loopback HTTP probe (204 Reachable, 403 GeoRestricted, 405 HEAD->GET retry, bounded batch, closed Timeout)
+    WSADATA wsa{};
+    EXPECT_EQ(WSAStartup(MAKEWORD(2, 2), &wsa), 0);
+
+    SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    EXPECT_TRUE(listen_sock != INVALID_SOCKET);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    EXPECT_EQ(bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    int addr_len = sizeof(addr);
+    EXPECT_EQ(getsockname(listen_sock, reinterpret_cast<sockaddr*>(&addr), &addr_len), 0);
+    const uint16_t port = ntohs(addr.sin_port);
+    EXPECT_EQ(listen(listen_sock, 16), 0);
+
+    std::atomic<bool> stop_srv{false};
+    std::thread srv([&]() {
+        while (!stop_srv.load(std::memory_order_acquire)) {
+            SOCKET c = accept(listen_sock, nullptr, nullptr);
+            if (c == INVALID_SOCKET) break;
+            char buf[1024]{};
+            const int n = recv(c, buf, sizeof(buf) - 1, 0);
+            if (n > 0) {
+                std::string_view req(buf, static_cast<size_t>(n));
+                std::string resp;
+                if (req.find(" /ok204 ") != std::string_view::npos) {
+                    resp = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+                } else if (req.find(" /geo403 ") != std::string_view::npos) {
+                    resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                } else if (req.starts_with("HEAD /head405 ")) {
+                    resp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                } else if (req.starts_with("GET /head405 ")) {
+                    resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
+                } else {
+                    resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                }
+                send(c, resp.data(), static_cast<int>(resp.size()), 0);
+            }
+            closesocket(c);
+        }
+    });
+
+    WebsiteProbeTarget t_ok{"ok", "OK", "OK", "127.0.0.1", std::format("http://127.0.0.1:{}/ok204", port), WebsiteCategory::Social, true, false};
+    WebsiteProbeTarget t_geo{"geo", "Geo", "Geo", "127.0.0.1", std::format("http://127.0.0.1:{}/geo403", port), WebsiteCategory::Ai, true, true};
+    WebsiteProbeTarget t_retry{"retry", "Retry", "Retry", "127.0.0.1", std::format("http://127.0.0.1:{}/head405", port), WebsiteCategory::Dev, false, false};
+
+    std::vector<WebsiteProbeTarget> batch{t_ok, t_geo, t_retry};
+    std::atomic<size_t> streamed_cnt{0u};
+    auto batch_res = probe_websites_batch(
+        batch,
+        std::nullopt,
+        [&](const WebsiteProbeResult&) { streamed_cnt.fetch_add(1u, std::memory_order_relaxed); },
+        2000u,
+        2u);
+    EXPECT_EQ(batch_res.size(), 3u);
+    EXPECT_EQ(streamed_cnt.load(), 3u);
+    EXPECT_EQ(batch_res[0].status, WebsiteProbeStatus::Reachable);
+    EXPECT_EQ(batch_res[0].http_status, 204u);
+    EXPECT_TRUE(batch_res[0].latency_ms >= 1u);
+    EXPECT_EQ(batch_res[1].status, WebsiteProbeStatus::GeoRestricted);
+    EXPECT_EQ(batch_res[1].http_status, 403u);
+    EXPECT_EQ(batch_res[2].status, WebsiteProbeStatus::Reachable);
+    EXPECT_EQ(batch_res[2].http_status, 200u);
+
+    stop_srv.store(true, std::memory_order_release);
+    closesocket(listen_sock);
+    srv.join();
+
+    // Closed port -> Timeout
+    WebsiteProbeTarget t_closed{"closed", "Closed", "Closed", "127.0.0.1", std::format("http://127.0.0.1:{}/ok204", port), WebsiteCategory::Social, true, false};
+    auto r_closed = probe_single_website(t_closed, std::nullopt, 1000u);
+    EXPECT_EQ(r_closed.status, WebsiteProbeStatus::Timeout);
+    EXPECT_EQ(r_closed.http_status, 0u);
+    EXPECT_EQ(r_closed.latency_ms, 0u);
+
+    WSACleanup();
+    ++g_passed;
+}
+
+void test_w48_favicon_cache_and_wic() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+
+    // 1. Reject empty & HTML garbage cleanly
+    {
+        const std::vector<uint8_t> empty;
+        EXPECT_TRUE(!decode_favicon_bytes(empty).has_value());
+        constexpr std::string_view kHtml = "<!DOCTYPE html><html><body>404 Not Found</body></html>";
+        const std::span<const uint8_t> html_bytes(
+            reinterpret_cast<const uint8_t*>(kHtml.data()), kHtml.size());
+        EXPECT_TRUE(!decode_favicon_bytes(html_bytes).has_value());
+    }
+
+    // 2. Dark-glyph transparent logo -> dark_glyph == true, normalized to 48x48 BGRA
+    std::vector<uint8_t> dark_bgra(32u * 32u * 4u, 0u);
+    for (uint32_t y = 6u; y < 26u; ++y) {
+        for (uint32_t x = 6u; x < 26u; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * 32u + x) * 4u;
+            dark_bgra[idx + 0u] = 0x16u; // B
+            dark_bgra[idx + 1u] = 0x12u; // G
+            dark_bgra[idx + 2u] = 0x10u; // R
+            dark_bgra[idx + 3u] = 0xFFu; // A
+        }
+    }
+    auto dark_png = encode_bgra_to_png(32u, 32u, dark_bgra);
+    EXPECT_TRUE(dark_png.has_value());
+    EXPECT_TRUE(dark_png->size() > 32u);
+
+    auto decoded_dark = decode_favicon_bytes(*dark_png, 48u);
+    EXPECT_TRUE(decoded_dark.has_value());
+    EXPECT_TRUE(decoded_dark->valid());
+    EXPECT_EQ(decoded_dark->width, 48u);
+    EXPECT_EQ(decoded_dark->height, 48u);
+    EXPECT_EQ(decoded_dark->source_size, 32u);
+    EXPECT_TRUE(decoded_dark->dark_glyph);
+    EXPECT_TRUE(decoded_dark->cache_hash != 0ull);
+
+    // 3. Vibrant opaque logo -> dark_glyph == false
+    std::vector<uint8_t> bright_bgra(32u * 32u * 4u, 0u);
+    for (size_t i = 0u; i < 32u * 32u; ++i) {
+        bright_bgra[i * 4u + 0u] = 0xEBu; // B
+        bright_bgra[i * 4u + 1u] = 0x63u; // G
+        bright_bgra[i * 4u + 2u] = 0x25u; // R
+        bright_bgra[i * 4u + 3u] = 0xFFu; // A
+    }
+    auto bright_png = encode_bgra_to_png(32u, 32u, bright_bgra);
+    EXPECT_TRUE(bright_png.has_value());
+    auto decoded_bright = decode_favicon_bytes(*bright_png, 48u);
+    EXPECT_TRUE(decoded_bright.has_value());
+    EXPECT_TRUE(decoded_bright->valid());
+    EXPECT_TRUE(!decoded_bright->dark_glyph);
+
+    // 4. Loopback HTTP fetch_and_cache_favicon + disk cache roundtrip + 404 rejection
+    WSADATA wsa{};
+    EXPECT_EQ(WSAStartup(MAKEWORD(2, 2), &wsa), 0);
+
+    SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    EXPECT_TRUE(listen_sock != INVALID_SOCKET);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    EXPECT_EQ(bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    int addr_len = sizeof(addr);
+    EXPECT_EQ(getsockname(listen_sock, reinterpret_cast<sockaddr*>(&addr), &addr_len), 0);
+    const uint16_t port = ntohs(addr.sin_port);
+    EXPECT_EQ(listen(listen_sock, 8), 0);
+
+    std::atomic<bool> stop_srv{false};
+    std::thread srv([&]() {
+        while (!stop_srv.load(std::memory_order_acquire)) {
+            SOCKET c = accept(listen_sock, nullptr, nullptr);
+            if (c == INVALID_SOCKET) break;
+            char buf[1024]{};
+            const int n = recv(c, buf, sizeof(buf) - 1, 0);
+            if (n > 0) {
+                std::string_view req(buf, static_cast<size_t>(n));
+                if (req.find(" /icon.png ") != std::string_view::npos) {
+                    const std::string hdr = std::format(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bright_png->size());
+                    send(c, hdr.data(), static_cast<int>(hdr.size()), 0);
+                    send(c, reinterpret_cast<const char*>(bright_png->data()),
+                         static_cast<int>(bright_png->size()), 0);
+                } else {
+                    const std::string resp =
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found";
+                    send(c, resp.data(), static_cast<int>(resp.size()), 0);
+                }
+            }
+            closesocket(c);
+        }
+    });
+
+    TempDir tmp("favicons_w48");
+    const auto cache_dir = tmp.path / "favicons";
+
+    WebsiteProbeTarget t_ok{
+        "testok", "TestOK", "TestOK", "127.0.0.1",
+        std::format("http://127.0.0.1:{}/icon.png", port),
+        WebsiteCategory::Dev, false, false};
+    auto fetched = fetch_and_cache_favicon(t_ok, cache_dir, std::nullopt, true, 2000u);
+    EXPECT_TRUE(fetched.has_value());
+    EXPECT_TRUE(fetched->valid());
+    EXPECT_TRUE(std::filesystem::is_regular_file(cache_dir / "testok.png"));
+
+    auto reloaded = load_cached_favicon(cache_dir, "testok");
+    EXPECT_TRUE(reloaded.has_value());
+    EXPECT_EQ(reloaded->width, 48u);
+    EXPECT_EQ(reloaded->height, 48u);
+    EXPECT_EQ(reloaded->cache_hash, fetched->cache_hash);
+
+    WebsiteProbeTarget t_404{
+        "test404", "Test404", "Test404", "127.0.0.1",
+        std::format("http://127.0.0.1:{}/missing.ico", port),
+        WebsiteCategory::Dev, false, false};
+    auto missing = fetch_and_cache_favicon(t_404, cache_dir, std::nullopt, true, 2000u);
+    EXPECT_TRUE(!missing.has_value());
+    EXPECT_TRUE(!std::filesystem::exists(cache_dir / "test404.png"));
+
+    stop_srv.store(true, std::memory_order_release);
+    closesocket(listen_sock);
+    srv.join();
+    WSACleanup();
     ++g_passed;
 }
 
@@ -2782,6 +3249,10 @@ int main() {
     test_v39_selective_sync_and_unified_snapshots();
     test_v39_bilingual_terms_and_diagnostics();
     test_v39_sidebar_clamp_and_settings_json_roundtrip();
+    test_w37_auto_update_settings_and_yaml_expiry_fallback();
+    test_w40_traffic_stats_engine();
+    test_w43_mainstream_website_prober();
+    test_w48_favicon_cache_and_wic();
     benchmark_yyjson_connections_and_unordered_dense();
 
     std::cout << "cclash_core_tests: " << g_passed << " passed, " << g_failed << " failed\n";

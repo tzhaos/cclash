@@ -8,15 +8,16 @@
 #include <chrono>
 #include <format>
 
-#include "caffe/install.hpp"
-#include "caffe/os.hpp"
-#include "caffe/update.hpp"
+#include "cbase/crypto.hpp"
+#include "cbase/os.hpp"
+#include "cbase/update.hpp"
+#include "cbase/zip.hpp"
 #include "cclash/domain/text.hpp"
+#include "cclash/engine/control_ops.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/quota_monitor.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/net.hpp"
-#include "cclash/infra/win_os.hpp"
 
 namespace cclash::engine {
 
@@ -27,9 +28,9 @@ constexpr size_t kMaxSubscriptionBytes = 16 * 1024 * 1024;
 constexpr size_t kMaxGeodataBytes = 64 * 1024 * 1024;
 constexpr size_t kMinValidGeodataBytes = 64 * 1024;
 
-constexpr std::array<std::pair<const wchar_t*, const char*>, 2> kGeodataSources = {{
-    {L"geoip.metadb", "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.metadb"},
-    {L"geosite.dat", "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat"},
+constexpr std::array<std::pair<const char*, const char*>, 2> kGeodataSources = {{
+    {"geoip.metadb", "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geoip.metadb"},
+    {"geosite.dat", "https://github.com/MetaCubeX/meta-rules-dat/releases/latest/download/geosite.dat"},
 }};
 
 constexpr std::array<std::string_view, 5> kAllowedDownloadHosts = {
@@ -76,7 +77,7 @@ std::expected<void, std::string> precheck_yaml_with_core(
     const std::filesystem::path& data_dir,
     std::string_view yaml_content,
     const std::optional<std::filesystem::path>& core_exe,
-    const domain::ClashSettings& settings) {
+    const domain::AppSettings& settings) {
     std::error_code ec;
     if (!core_exe || !std::filesystem::is_regular_file(*core_exe, ec)) {
         return {};
@@ -84,22 +85,47 @@ std::expected<void, std::string> precheck_yaml_with_core(
     std::filesystem::create_directories(data_dir, ec);
     if (ec) return std::unexpected(std::format("Create cclash dir: {}", ec.message()));
     const uint64_t seq = g_precheck_seq.fetch_add(1, std::memory_order_relaxed);
-    const auto staged = data_dir / (L"precheck_" + std::to_wstring(seq) + L".yaml");
+    const auto staged = data_dir / cbase::path_from_utf8(std::format("precheck_{}.yaml", seq));
     const std::string synthesized = synthesize_runtime_yaml(yaml_content, settings, "127.0.0.1:0", "precheck");
-    if (auto wr = infra::write_atomic_string(staged, synthesized); !wr) {
+    if (auto wr = cbase::write_text_file_atomic(staged, synthesized); !wr) {
         return std::unexpected(std::format("Write precheck YAML: {}", wr.error()));
     }
-    auto res = ClashCoreManager::test_config(*core_exe, data_dir, staged);
+    auto res = KernelSupervisor::test_config(*core_exe, data_dir, staged);
     std::filesystem::remove(staged, ec);
     return res;
 }
 
-caffe::UpdateSourceConfig make_update_source_config(std::optional<uint16_t> local_proxy_port) {
-    caffe::UpdateSourceConfig cfg;
-    cfg.github_owner = std::string(GITHUB_OWNER);
-    cfg.github_repo = std::string(GITHUB_REPO);
-    cfg.target_asset_name = std::string(SETUP_ASSET_NAME);
-    cfg.checksums_asset_name = std::string(CHECKSUMS_ASSET_NAME);
+bool header_marks_permanent_expire(std::string_view header) noexcept {
+    size_t pos = 0;
+    while (pos <= header.size()) {
+        const size_t semi = header.find(';', pos);
+        const std::string_view part =
+            (semi == std::string_view::npos) ? header.substr(pos) : header.substr(pos, semi - pos);
+        if (const auto eq = part.find('='); eq != std::string_view::npos) {
+            const std::string_view key = domain::trim_sv(part.substr(0, eq));
+            const std::string_view val = domain::trim_sv(part.substr(eq + 1));
+            if (domain::iequals(key, "expire")) {
+                int64_t ts = -1;
+                const auto [p, ec] = std::from_chars(val.data(), val.data() + val.size(), ts);
+                if (ec == std::errc() && p == val.data() + val.size() && ts == 0) {
+                    return true;
+                }
+            }
+        }
+        if (semi == std::string_view::npos) break;
+        pos = semi + 1;
+    }
+    return false;
+}
+
+cbase::UpdateSourceConfig make_update_source_config(
+    std::optional<uint16_t> local_proxy_port,
+    std::string_view if_none_match_etag = {}) {
+    cbase::UpdateSourceConfig cfg;
+    cfg.github_owner = std::string(kGithubOwner);
+    cfg.github_repo = std::string(kGithubRepo);
+    cfg.target_asset_name = std::string(kSetupAssetName);
+    cfg.checksums_asset_name = std::string(kChecksumsAssetName);
     cfg.allowed_hosts = {
         "github.com",
         "api.github.com",
@@ -107,9 +133,10 @@ caffe::UpdateSourceConfig make_update_source_config(std::optional<uint16_t> loca
         "release-assets.githubusercontent.com",
         "github-releases.githubusercontent.com",
     };
-    cfg.user_agent = "cclash/0.1.2";
+    cfg.user_agent = std::format("cclash/{}", kAppVersion);
     cfg.local_proxy_port = local_proxy_port;
     cfg.timeout_ms = 15000;
+    cfg.if_none_match_etag = std::string(if_none_match_etag);
     return cfg;
 }
 
@@ -127,7 +154,7 @@ std::expected<std::vector<domain::ProfileEntry>, std::string> ProfileStore::list
     if (!std::filesystem::exists(path, ec)) {
         return std::vector<domain::ProfileEntry>{};
     }
-    auto raw = infra::read_text_file(path);
+    auto raw = cbase::read_text_file(path);
     if (!raw) return std::unexpected(std::format("Read profiles.json: {}", raw.error()));
     auto parsed = infra::json::parse(*raw);
     if (!parsed) return std::unexpected(std::format("Parse profiles.json: {}", parsed.error()));
@@ -147,7 +174,7 @@ std::expected<std::string, std::string> ProfileStore::read_yaml(std::string_view
     if (!entries) return std::unexpected(entries.error());
     for (const auto& p : *entries) {
         if (p.id == id) {
-            auto yaml = infra::read_text_file(profile_yaml_path(p.file_name));
+            auto yaml = cbase::read_text_file(profile_yaml_path(p.file_name));
             if (!yaml) return std::unexpected(std::format("Read profile YAML: {}", yaml.error()));
             return yaml;
         }
@@ -161,7 +188,8 @@ std::expected<domain::ProfileEntry, std::string> ProfileStore::save_profile(
     std::optional<std::string> url,
     std::string_view yaml_content,
     std::optional<domain::SubscriptionUserInfo> userinfo,
-    uint32_t update_interval_hours) {
+    uint32_t update_interval_hours,
+    bool expire_explicit_permanent) {
     std::error_code ec;
     std::filesystem::create_directories(profiles_dir(), ec);
     if (ec) return std::unexpected(std::format("Create profiles dir: {}", ec.message()));
@@ -176,8 +204,16 @@ std::expected<domain::ProfileEntry, std::string> ProfileStore::save_profile(
     std::string file_name = std::format("{}.yaml", profile_id);
     const auto yaml_path = profile_yaml_path(file_name);
 
-    if (auto wr = infra::write_atomic_string(yaml_path, yaml_content); !wr) {
+    if (auto wr = cbase::write_text_file_atomic(yaml_path, yaml_content); !wr) {
         return std::unexpected(wr.error());
+    }
+
+    if (!expire_explicit_permanent &&
+        (!userinfo || !userinfo->expire_unix || *userinfo->expire_unix <= 0)) {
+        if (auto fallback_exp = extract_expiry_unix_from_yaml_nodes(yaml_content)) {
+            if (!userinfo) userinfo = domain::SubscriptionUserInfo{};
+            userinfo->expire_unix = *fallback_exp;
+        }
     }
 
     std::string display_name = domain::trim_copy(name);
@@ -284,7 +320,7 @@ std::expected<std::vector<domain::ProfileEntry>, std::string> ProfileStore::refr
     bool found = false;
     for (auto& p : *entries) {
         if (p.id == id) {
-            auto raw = infra::read_text_file(profile_yaml_path(p.file_name));
+            auto raw = cbase::read_text_file(profile_yaml_path(p.file_name));
             if (!raw) return std::unexpected(std::format("Read profile YAML: {}", raw.error()));
             p.node_count = count_yaml_proxies(*raw);
             p.updated_at_unix = current_unix_secs();
@@ -299,7 +335,7 @@ std::expected<std::vector<domain::ProfileEntry>, std::string> ProfileStore::refr
 
 std::expected<std::vector<domain::ProfileEntry>, std::string> ProfileStore::set_fusion_role(
     std::string_view id,
-    domain::SubFusionRole role) {
+    domain::SubscriptionFusionRole role) {
     auto entries = list();
     if (!entries) return std::unexpected(entries.error());
     bool found = false;
@@ -362,23 +398,23 @@ std::expected<void, std::string> ProfileStore::write_index(
         arr.push_back(infra::json::to_json(e));
     }
     const infra::json::Value root = infra::json::Value::object({{"profiles", std::move(arr)}});
-    return infra::write_atomic_string(index_path(), root.dump(2));
+    return cbase::write_text_file_atomic(index_path(), root.dump(2));
 }
 
-domain::ClashSettings load_settings(const std::filesystem::path& data_dir) {
-    const auto settings_path = data_dir / L"settings.json";
+domain::AppSettings load_settings(const std::filesystem::path& data_dir, domain::TargetPlatform platform) {
+    const auto settings_path = data_dir / "settings.json";
     std::error_code ec;
     if (!std::filesystem::exists(settings_path, ec)) {
-        domain::ClashSettings st;
+        auto st = infra::json::app_settings_from_json({}, platform);
         st.language = domain::Language::System;
-        st.localize_terms = infra::is_system_ui_language_zh();
+        st.localize_terms = cbase::is_system_locale_zh();
         return st;
     }
-    auto raw = infra::read_text_file(settings_path);
-    if (!raw) return domain::ClashSettings{};
+    auto raw = cbase::read_text_file(settings_path);
+    if (!raw) return infra::json::app_settings_from_json({}, platform);
     auto parsed = infra::json::parse(*raw);
-    if (!parsed || !parsed->is_object()) return domain::ClashSettings{};
-    domain::ClashSettings s = infra::json::clash_settings_from_json(*parsed);
+    if (!parsed || !parsed->is_object()) return infra::json::app_settings_from_json({}, platform);
+    domain::AppSettings s = infra::json::app_settings_from_json(*parsed, platform);
     // Existing users upgrading from an earlier settings.json without onboarding_completed skip OOBE.
     if (!parsed->contains("onboarding_completed")) {
         s.onboarding_completed = true;
@@ -388,19 +424,19 @@ domain::ClashSettings load_settings(const std::filesystem::path& data_dir) {
 
 std::expected<void, std::string> save_settings(
     const std::filesystem::path& data_dir,
-    const domain::ClashSettings& settings) {
+    const domain::AppSettings& settings) {
     std::error_code ec;
     std::filesystem::create_directories(data_dir, ec);
     if (ec) return std::unexpected(std::format("Create cclash data dir: {}", ec.message()));
-    return infra::write_atomic_string(data_dir / L"settings.json", infra::json::to_json(settings).dump(2));
+    return cbase::write_text_file_atomic(data_dir / "settings.json", infra::json::to_json(settings).dump(2));
 }
 
 std::filesystem::path runtime_state_path(const std::filesystem::path& data_dir) {
-    return data_dir / L"runtime_state.json";
+    return data_dir / "runtime_state.json";
 }
 
-std::optional<domain::ClashRuntimeState> load_runtime_state(const std::filesystem::path& data_dir) {
-    auto raw = infra::read_text_file(runtime_state_path(data_dir));
+std::optional<domain::KernelRuntimeState> load_runtime_state(const std::filesystem::path& data_dir) {
+    auto raw = cbase::read_text_file(runtime_state_path(data_dir));
     if (!raw) return std::nullopt;
     auto parsed = infra::json::parse(*raw);
     if (!parsed) return std::nullopt;
@@ -409,11 +445,11 @@ std::optional<domain::ClashRuntimeState> load_runtime_state(const std::filesyste
 
 std::expected<void, std::string> save_runtime_state(
     const std::filesystem::path& data_dir,
-    const domain::ClashRuntimeState& state) {
+    const domain::KernelRuntimeState& state) {
     std::error_code ec;
     std::filesystem::create_directories(data_dir, ec);
     if (ec) return std::unexpected(std::format("Create cclash data dir: {}", ec.message()));
-    return infra::write_atomic_string(runtime_state_path(data_dir), infra::json::to_json(state).dump(2));
+    return cbase::write_text_file_atomic(runtime_state_path(data_dir), infra::json::to_json(state).dump(2));
 }
 
 std::expected<void, std::string> clear_runtime_state(const std::filesystem::path& data_dir) {
@@ -448,27 +484,27 @@ std::expected<void, std::string> export_backup_zip(
         owned.push_back(OwnedEntry{std::move(name), std::move(b)});
     };
 
-    if (auto raw = infra::read_binary_file(data_dir / L"settings.json")) {
+    if (auto raw = cbase::read_binary_file(data_dir / "settings.json")) {
         owned.push_back(OwnedEntry{"settings.json", std::move(*raw)});
     } else {
-        add_string("settings.json", infra::json::to_json(domain::ClashSettings{}).dump(2));
+        add_string("settings.json", infra::json::to_json(domain::AppSettings{}).dump(2));
     }
 
-    if (auto raw = infra::read_binary_file(data_dir / L"profiles.json")) {
+    if (auto raw = cbase::read_binary_file(data_dir / "profiles.json")) {
         owned.push_back(OwnedEntry{"profiles.json", std::move(*raw)});
     } else {
         add_string("profiles.json", "{\"profiles\":[]}");
     }
 
-    const auto profiles_dir_src = data_dir / L"profiles";
+    const auto profiles_dir_src = data_dir / "profiles";
     if (std::filesystem::is_directory(profiles_dir_src, ec)) {
         for (const auto& entry : std::filesystem::directory_iterator(profiles_dir_src, ec)) {
             if (!entry.is_regular_file(ec)) continue;
-            const std::string ext_u8 = caffe::wide_to_utf8(entry.path().extension().wstring());
+            const std::string ext_u8 = cbase::path_to_utf8(entry.path().extension());
             if (domain::iequals(ext_u8, ".yaml") || domain::iequals(ext_u8, ".yml")) {
-                if (auto raw = infra::read_binary_file(entry.path())) {
+                if (auto raw = cbase::read_binary_file(entry.path())) {
                     owned.push_back(OwnedEntry{
-                        std::format("profiles/{}", caffe::wide_to_utf8(entry.path().filename().wstring())),
+                        std::format("profiles/{}", cbase::path_to_utf8(entry.path().filename())),
                         std::move(*raw),
                     });
                 }
@@ -476,12 +512,12 @@ std::expected<void, std::string> export_backup_zip(
         }
     }
 
-    std::vector<caffe::ZipEntryView> views;
+    std::vector<cbase::ZipEntryView> views;
     views.reserve(owned.size());
     for (const auto& item : owned) {
-        views.push_back(caffe::ZipEntryView{item.name, item.bytes});
+        views.push_back(cbase::ZipEntryView{item.name, item.bytes});
     }
-    return caffe::write_zip_file(dest_zip_path, views);
+    return cbase::write_zip_file(dest_zip_path, views);
 }
 
 std::expected<void, std::string> import_backup_zip(
@@ -492,7 +528,7 @@ std::expected<void, std::string> import_backup_zip(
         return std::unexpected("Backup zip not found");
     }
 
-    auto files = caffe::extract_zip_file_to_map(src_zip_path);
+    auto files = cbase::extract_zip_file_to_map(src_zip_path);
     if (!files) {
         return std::unexpected(std::format("Backup extract failed: {}", files.error()));
     }
@@ -516,26 +552,26 @@ std::expected<void, std::string> import_backup_zip(
         return std::unexpected("Invalid settings.json in backup");
     }
 
-    std::filesystem::create_directories(data_dir / L"profiles", ec);
+    std::filesystem::create_directories(data_dir / "profiles", ec);
 
     // Atomically restore profiles/*.yaml first
     for (const auto& [name, bytes] : *files) {
         if (name.starts_with("profiles/") && name.size() > 9 && name.find('/', 9) == std::string::npos) {
             const std::string_view fname = std::string_view(name).substr(9);
-            if (auto wr = infra::write_atomic_bytes(data_dir / L"profiles" / infra::utf8_to_wide(fname), bytes); !wr) {
+            if (auto wr = cbase::write_binary_file_atomic(data_dir / "profiles" / cbase::path_from_utf8(fname), bytes); !wr) {
                 return std::unexpected(std::format("Failed restoring profile '{}': {}", fname, wr.error()));
             }
         }
     }
 
     if (has_profiles) {
-        if (auto wr = infra::write_atomic_bytes(data_dir / L"profiles.json", it_profiles->second); !wr) {
+        if (auto wr = cbase::write_binary_file_atomic(data_dir / "profiles.json", it_profiles->second); !wr) {
             return std::unexpected(std::format("Failed restoring profiles.json: {}", wr.error()));
         }
     }
 
     if (has_settings) {
-        if (auto wr = infra::write_atomic_bytes(data_dir / L"settings.json", it_settings->second); !wr) {
+        if (auto wr = cbase::write_binary_file_atomic(data_dir / "settings.json", it_settings->second); !wr) {
             return std::unexpected(std::format("Failed restoring settings.json: {}", wr.error()));
         }
     }
@@ -582,6 +618,7 @@ std::expected<FetchedSubscription, std::string> fetch_subscription_url(
     FetchedSubscription out;
     out.yaml = std::move(yaml_body);
     if (auto ui_hdr = resp->get_header("Subscription-Userinfo")) {
+        out.expire_explicit_permanent = header_marks_permanent_expire(*ui_hdr);
         out.userinfo = domain::parse_subscription_userinfo(*ui_hdr);
     }
     const auto cd = resp->get_header("Content-Disposition");
@@ -604,7 +641,7 @@ std::expected<domain::ProfileEntry, std::string> import_remote_profile(
     std::optional<std::string_view> name_override,
     std::string_view url,
     const std::optional<std::filesystem::path>& core_exe,
-    const domain::ClashSettings& settings) {
+    const domain::AppSettings& settings) {
     auto fetched = fetch_subscription_url(url, 20);
     if (!fetched) return std::unexpected(fetched.error());
     if (auto chk = precheck_yaml_with_core(store.data_dir(), fetched->yaml, core_exe, settings); !chk) {
@@ -621,14 +658,15 @@ std::expected<domain::ProfileEntry, std::string> import_remote_profile(
         domain::trim_copy(url),
         fetched->yaml,
         fetched->userinfo,
-        fetched->update_interval_hours);
+        fetched->update_interval_hours,
+        fetched->expire_explicit_permanent);
 }
 
 std::expected<domain::ProfileEntry, std::string> update_remote_profile(
     ProfileStore& store,
     std::string_view profile_id,
     const std::optional<std::filesystem::path>& core_exe,
-    const domain::ClashSettings& settings) {
+    const domain::AppSettings& settings) {
     auto entries = store.list();
     if (!entries) return std::unexpected(entries.error());
 
@@ -657,7 +695,8 @@ std::expected<domain::ProfileEntry, std::string> update_remote_profile(
         existing->url,
         fetched->yaml,
         fetched->userinfo ? fetched->userinfo : existing->userinfo,
-        fetched->update_interval_hours);
+        fetched->update_interval_hours,
+        fetched->expire_explicit_permanent);
 }
 
 std::expected<domain::ProfileEntry, std::string> import_local_yaml_profile(
@@ -665,8 +704,8 @@ std::expected<domain::ProfileEntry, std::string> import_local_yaml_profile(
     const std::filesystem::path& src_path,
     std::optional<std::string_view> name_override,
     const std::optional<std::filesystem::path>& core_exe,
-    const domain::ClashSettings& settings) {
-    auto yaml = infra::read_text_file(src_path);
+    const domain::AppSettings& settings) {
+    auto yaml = cbase::read_text_file(src_path);
     if (!yaml) return std::unexpected(std::format("Read local YAML: {}", yaml.error()));
     if (auto converted = try_convert_uri_subscription_to_yaml(*yaml)) {
         *yaml = std::move(*converted);
@@ -677,7 +716,7 @@ std::expected<domain::ProfileEntry, std::string> import_local_yaml_profile(
     if (auto chk = precheck_yaml_with_core(store.data_dir(), *yaml, core_exe, settings); !chk) {
         return std::unexpected(chk.error());
     }
-    std::string fallback_name = infra::wide_to_utf8(src_path.stem().wstring());
+    std::string fallback_name = cbase::path_to_utf8(src_path.stem());
     if (domain::trim_sv(fallback_name).empty()) fallback_name = "Local Profile";
     std::string name = fallback_name;
     if (name_override) {
@@ -734,7 +773,7 @@ std::expected<domain::ExitIpInfo, std::string> probe_exit_ip(uint16_t mixed_port
         infra::HttpRequest req;
         req.method = "GET";
         req.url = url;
-        req.headers.emplace_back("User-Agent", "cclash/0.1.2");
+        req.headers.emplace_back("User-Agent", "cclash/0.2.0");
         req.headers.emplace_back("Accept", "application/json");
         req.timeout_ms = 10000;
         req.max_response_bytes = 64 * 1024;
@@ -776,7 +815,7 @@ std::expected<size_t, std::string> update_geodata_files(
             infra::HttpRequest req;
             req.method = "GET";
             req.url = url;
-            req.headers.emplace_back("User-Agent", "cclash/0.1.2");
+            req.headers.emplace_back("User-Agent", "cclash/0.2.0");
             req.timeout_ms = 45000;
             req.max_response_bytes = kMaxGeodataBytes;
             if (use_proxy && mixed_port > 0) {
@@ -792,7 +831,7 @@ std::expected<size_t, std::string> update_geodata_files(
         if ((!resp || resp->status_code < 200 || resp->status_code >= 300) && mixed_port > 0) {
             resp = fetch_one(false);
         }
-        const std::string fname_utf8 = infra::wide_to_utf8(file_name);
+        const std::string fname_utf8(file_name);
         if (!resp) {
             return std::unexpected(std::format("Failed downloading {}: {}", fname_utf8, resp.error().message));
         }
@@ -803,7 +842,7 @@ std::expected<size_t, std::string> update_geodata_files(
             return std::unexpected(std::format("Downloaded {} is unexpectedly small ({} bytes)",
                                                fname_utf8, resp->body.size()));
         }
-        if (auto wr = infra::write_atomic_string(data_dir / file_name, resp->body); !wr) {
+        if (auto wr = cbase::write_text_file_atomic(data_dir / cbase::path_from_utf8(fname_utf8), resp->body); !wr) {
             return std::unexpected(std::format("Failed saving {}: {}", fname_utf8, wr.error()));
         }
         ++updated;
@@ -853,7 +892,7 @@ std::optional<std::tuple<uint64_t, uint64_t, uint64_t>> parse_semver(std::string
 }
 
 bool is_newer_version(std::string_view current, std::string_view candidate) {
-    return caffe::compare_semver(current, candidate) < 0;
+    return cbase::compare_semver(current, candidate) < 0;
 }
 
 bool is_allowed_release_url(std::string_view url) {
@@ -874,20 +913,26 @@ bool is_allowed_release_url(std::string_view url) {
 std::optional<std::string> parse_sha256_for_asset(
     std::string_view manifest,
     std::string_view asset_name) {
-    return caffe::parse_sha256sums_for_asset(manifest, asset_name);
+    return cbase::parse_sha256sums_for_asset(manifest, asset_name);
 }
 
 std::expected<domain::UpdateCheckResult, std::string> check_github_release(
     std::string_view current_version,
-    std::optional<uint16_t> local_proxy_port) {
-    const auto cfg = make_update_source_config(local_proxy_port);
-    auto res = caffe::check_for_update(cfg, current_version);
+    std::optional<uint16_t> local_proxy_port,
+    std::string_view if_none_match_etag) {
+    const auto cfg = make_update_source_config(local_proxy_port, if_none_match_etag);
+    auto res = cbase::check_for_update(cfg, current_version);
     if (!res) return std::unexpected(res.error());
 
     domain::UpdateCheckResult out;
     out.available = res->available;
+    out.not_modified = res->not_modified;
     out.current_version = std::move(res->current_version);
     out.latest_version = std::move(res->latest_version);
+    out.etag = std::move(res->etag);
+    if (out.not_modified) {
+        return out;
+    }
     if (res->available && res->release && !res->release->download_url.empty()) {
         if (!is_allowed_release_url(res->release->download_url)) {
             return std::unexpected("Release asset URL is not hosted on GitHub");
@@ -897,7 +942,7 @@ std::expected<domain::UpdateCheckResult, std::string> check_github_release(
         u.tag_name = res->release->tag_name;
         u.html_url = is_allowed_release_url(res->release->html_url)
                          ? res->release->html_url
-                         : std::string(GITHUB_RELEASES_PAGE);
+                         : std::string(kGithubReleasesPage);
         u.notes = res->release->notes;
         u.asset_name = res->release->asset_name;
         u.download_url = res->release->download_url;
@@ -907,9 +952,46 @@ std::expected<domain::UpdateCheckResult, std::string> check_github_release(
         }
         out.update = std::move(u);
     } else if (res->available) {
-        return std::unexpected(std::format("Release {} does not contain {}", out.latest_version, SETUP_ASSET_NAME));
+        return std::unexpected(std::format("Release {} does not contain {}", out.latest_version, kSetupAssetName));
     }
     return out;
+}
+
+std::optional<std::filesystem::path> find_verified_cached_installer(
+    const domain::ReleaseUpdateInfo& info,
+    const std::filesystem::path& updates_dir,
+    std::optional<uint16_t> local_proxy_port) {
+    if (info.asset_name.empty() || !info.checksums_url || info.checksums_url->empty()) {
+        return std::nullopt;
+    }
+    if (!is_allowed_release_url(*info.checksums_url)) {
+        return std::nullopt;
+    }
+    const auto candidate = updates_dir / cbase::path_from_utf8(info.asset_name);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(candidate, ec)) {
+        return std::nullopt;
+    }
+
+    const auto cfg = make_update_source_config(local_proxy_port);
+    cbase::ReleaseInfo rel;
+    rel.version = info.version;
+    rel.tag_name = info.tag_name;
+    rel.html_url = info.html_url;
+    rel.notes = info.notes;
+    rel.asset_name = info.asset_name;
+    rel.download_url = info.download_url;
+    rel.asset_size = info.asset_size;
+    rel.checksums_url = *info.checksums_url;
+
+    auto expected_sha = cbase::fetch_expected_asset_sha256(cfg, rel);
+    if (!expected_sha) return std::nullopt;
+    auto actual_sha = cbase::sha256_file_hex(candidate);
+    if (!actual_sha) return std::nullopt;
+    if (!domain::iequals(*actual_sha, *expected_sha)) {
+        return std::nullopt;
+    }
+    return candidate;
 }
 
 std::expected<std::filesystem::path, std::string> download_verified_installer(
@@ -922,7 +1004,7 @@ std::expected<std::filesystem::path, std::string> download_verified_installer(
         return std::unexpected("Blocked non-GitHub installer URL");
     }
     const auto cfg = make_update_source_config(local_proxy_port);
-    caffe::ReleaseInfo rel;
+    cbase::ReleaseInfo rel;
     rel.version = info.version;
     rel.tag_name = info.tag_name;
     rel.html_url = info.html_url;
@@ -931,7 +1013,7 @@ std::expected<std::filesystem::path, std::string> download_verified_installer(
     rel.download_url = info.download_url;
     rel.asset_size = info.asset_size;
     rel.checksums_url = info.checksums_url.value_or("");
-    return caffe::download_verified_update(cfg, rel, updates_dir, on_progress, &cancel);
+    return cbase::download_verified_update(cfg, rel, updates_dir, on_progress, &cancel);
 }
 
 } // namespace cclash::engine

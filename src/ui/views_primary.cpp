@@ -1,6 +1,6 @@
 #include "cclash/domain/text.hpp"
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/domain/i18n.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,10 +15,14 @@
 #include <ankerl/unordered_dense.h>
 
 import cgui.kit;
+import cclash.ui.common;
 
 #include "ui_internal.hpp"
 
 namespace cclash::ui {
+
+using cclash::i18n::is_zh;
+using cclash::i18n::tr;
 
 namespace {
 
@@ -78,8 +82,8 @@ cgui::AnyElement render_empty_profiles_state(
                        .rounded(px(15.0f))
                        .bg(p.accent_soft)
                        .border_1()
-                       .border_color(p.accent_b)
-                       .child(cicon(CIcon::Profiles, p.accent, 24.0f)))
+                       .border_color(p.accent_border)
+                       .child(render_icon(UiIcon::Profiles, p.accent, 24.0f)))
             .child(text(tr("尚未添加订阅", "No Subscriptions Yet"))
                        .size(px(15.0f))
                        .weight(FontWeight::Bold)
@@ -88,7 +92,7 @@ cgui::AnyElement render_empty_profiles_state(
             .child(text(tr("导入订阅链接、本地文件或已有 Clash 配置",
                            "Import from a URL, local file, or existing Clash app"))
                        .size(px(12.5f))
-                       .color(p.sec)
+                       .color(p.text_secondary)
                        .no_wrap())
             .child(div()
                        .pt(px(6.0f))
@@ -107,7 +111,7 @@ cgui::AnyElement render_empty_profiles_state(
                                   .on_click([cb = cbs.on_open_modal](const ClickEvent&, Window&, App&) {
                                       if (cb) cb(UiModalState{UiModalKind::ImportProfile});
                                   })
-                                  .child(cicon(CIcon::Plus, p.on_accent, 14.0f))
+                                  .child(render_icon(UiIcon::Plus, p.on_accent, 14.0f))
                                   .child(text(tr("导入订阅", "Import Subscription"))
                                              .size(px(12.5f))
                                              .weight(FontWeight::SemiBold)
@@ -122,7 +126,7 @@ cgui::AnyElement render_empty_profiles_state(
 // ============================================================================
 
 cgui::AnyElement render_overview_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState&,
     const UiPalette& p,
@@ -188,7 +192,7 @@ cgui::AnyElement render_overview_view(
                        .rounded(px(8.0f))
                        .bg(p.accent_soft)
                        .border_1()
-                       .border_color(p.accent_b)
+                       .border_color(p.accent_border)
                        .cursor_pointer()
                        .on_click([id = vm.active_profile_id, url = vm.active_profile_url, nm = vm.active_profile_name,
                                   cb = cbs.on_open_modal](const ClickEvent&, Window&, App&) {
@@ -214,13 +218,13 @@ cgui::AnyElement render_overview_view(
                        .rounded(px(8.0f))
                        .bg(p.subtle)
                        .border_1()
-                       .border_color(p.card_b)
+                       .border_color(p.card_border)
                        .cursor_pointer()
                        .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                        .on_click([cb = cbs.on_refresh_active_profile](const ClickEvent&, Window&, App&) {
                            if (cb) cb();
                        })
-                       .child(cicon(CIcon::Refresh, p.sec, 13.5f))
+                       .child(render_icon(UiIcon::Refresh, p.text_secondary, 13.5f))
                        .child(text(tr("刷新")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()));
 
         top_bar_card = into_any_element(
@@ -239,7 +243,7 @@ cgui::AnyElement render_overview_view(
                 .rounded(px(12.0f))
                 .bg(p.card)
                 .border_1()
-                .border_color(p.danger_b)
+                .border_color(p.danger_border)
                 .child(div()
                            .absolute()
                            .left_0()
@@ -285,7 +289,7 @@ cgui::AnyElement render_overview_view(
             dot_col = p.danger;
         } else if (vm.system_proxy || vm.tun_enabled) {
             status_title = tr("运行中");
-            dot_col = p.ok;
+            dot_col = p.success;
         }
 
         const std::array<std::string_view, 3> mode_labels{tr("规则", "Rule"), tr("全局"), tr("直连")};
@@ -304,9 +308,9 @@ cgui::AnyElement render_overview_view(
                             .h(px(32.0f))
                             .px(px(12.0f))
                             .rounded(px(16.0f))
-                            .bg(vm.system_proxy ? p.ok_bg : p.subtle)
+                            .bg(vm.system_proxy ? p.success_bg : p.subtle)
                             .border_1()
-                            .border_color(vm.system_proxy ? p.ok_b : p.card_b)
+                            .border_color(vm.system_proxy ? p.success_border : p.card_border)
                             .cursor_pointer()
                             .on_click([on = vm.system_proxy, cb = cbs.on_toggle_system_proxy](const ClickEvent&, Window&, App&) {
                                 if (cb) cb(!on);
@@ -314,9 +318,9 @@ cgui::AnyElement render_overview_view(
                             .child(text(tr("系统代理"))
                                        .size(px(12.0f))
                                        .weight(FontWeight::SemiBold)
-                                       .color(vm.system_proxy ? p.ok : p.sec)
+                                       .color(vm.system_proxy ? p.success : p.text_secondary)
                                        .no_wrap())
-                            .child(cclash_toggle(window, "ov-sw-sys", vm.system_proxy, p, p.ok, cbs.on_toggle_system_proxy));
+                            .child(cclash_toggle(window, "ov-sw-sys", vm.system_proxy, p, p.success, cbs.on_toggle_system_proxy));
 
         auto tun_pill = div()
                             .id("ov-pill-tun")
@@ -329,7 +333,7 @@ cgui::AnyElement render_overview_view(
                             .rounded(px(16.0f))
                             .bg(vm.tun_enabled ? p.accent_soft : p.subtle)
                             .border_1()
-                            .border_color(vm.tun_enabled ? p.accent_b : p.card_b)
+                            .border_color(vm.tun_enabled ? p.accent_border : p.card_border)
                             .cursor_pointer()
                             .on_click([on = vm.tun_enabled, cb = cbs.on_toggle_tun](const ClickEvent&, Window&, App&) {
                                 if (cb) cb(!on);
@@ -337,7 +341,7 @@ cgui::AnyElement render_overview_view(
                             .child(text("TUN")
                                        .size(px(12.0f))
                                        .weight(FontWeight::SemiBold)
-                                       .color(vm.tun_enabled ? p.accent : p.sec)
+                                       .color(vm.tun_enabled ? p.accent : p.text_secondary)
                                        .no_wrap())
                             .child(cclash_toggle(window, "ov-sw-tun", vm.tun_enabled, p, p.accent, cbs.on_toggle_tun));
 
@@ -373,7 +377,7 @@ cgui::AnyElement render_overview_view(
                 .rounded(px(12.0f))
                 .bg(p.card)
                 .border_1()
-                .border_color(p.card_b)
+                .border_color(p.card_border)
                 .child(div()
                            .flex()
                            .flex_row()
@@ -415,7 +419,7 @@ cgui::AnyElement render_overview_view(
             .rounded(px(12.0f))
             .bg(p.card)
             .border_1()
-            .border_color(p.card_b)
+            .border_color(p.card_border)
             .child(div()
                        .flex()
                        .flex_row()
@@ -427,15 +431,15 @@ cgui::AnyElement render_overview_view(
                                   .flex_row()
                                   .items_baseline()
                                   .gap(px(14.0f))
-                                  .child(text("↓ " + vm.dl_speed)
+                                  .child(text("↓ " + vm.download_speed)
                                              .size(px(15.0f))
                                              .weight(FontWeight::Bold)
                                              .color(is_quota_dead ? p.muted : p.accent)
                                              .no_wrap())
-                                  .child(text("↑ " + vm.ul_speed)
+                                  .child(text("↑ " + vm.upload_speed)
                                              .size(px(12.5f))
                                              .weight(FontWeight::Medium)
-                                             .color(is_quota_dead ? p.muted : p.sec)
+                                             .color(is_quota_dead ? p.muted : p.text_secondary)
                                              .no_wrap()))
                        .child(div()
                                   .flex()
@@ -457,7 +461,7 @@ cgui::AnyElement render_overview_view(
                                                         .weight(FontWeight::Medium)
                                                         .color(is_quota_dead ? p.muted : p.accent)
                                                         .no_wrap())
-                                             .child(cicon(CIcon::ChevronRight, is_quota_dead ? p.muted : p.accent, 14.0f)))
+                                             .child(render_icon(UiIcon::ChevronRight, is_quota_dead ? p.muted : p.accent, 14.0f)))
                                   .child(text(cumul_str)
                                              .size(px(11.0f))
                                              .color(p.muted)
@@ -474,7 +478,7 @@ cgui::AnyElement render_overview_view(
             .flex_1()
             .px(px(16.0f))
             .gap(px(12.0f))
-            .child(text(tr("出口地址")).size(px(12.5f)).weight(FontWeight::Medium).color(p.sec).no_wrap())
+            .child(text(tr("出口地址")).size(px(12.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())
             .child(div()
                        .flex()
                        .flex_row()
@@ -502,30 +506,35 @@ cgui::AnyElement render_overview_view(
                                   .on_click([cb = cbs.on_refresh_exit_ip](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(cicon(CIcon::Refresh, p.sec, 14.0f))));
+                                  .child(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f))));
 
     const float qfrac = is_quota_dead ? 1.0f : std::clamp(vm.active_profile_quota_fraction, 0.0f, 1.0f);
     const bool is_warn_q = (health_kind == domain::ProfileHealthKind::Warning);
     const Hsla qbar_col = is_quota_dead ? p.danger : (is_warn_q ? p.warn : p.accent);
-    const Hsla qtxt_col = is_quota_dead ? p.danger : (is_warn_q ? p.warn : p.sec);
+    const Hsla qtxt_col = is_quota_dead ? p.danger : (is_warn_q ? p.warn : p.text_secondary);
 
     auto sub_meta_line = div()
                              .flex()
                              .flex_row()
                              .items_center()
-                             .justify_between()
+                             .justify_end()
                              .w_full()
                              .gap(px(8.0f))
-                             .child(text(vm.active_profile_name)
-                                        .size(px(12.5f))
-                                        .weight(FontWeight::SemiBold)
-                                        .color(p.text)
-                                        .ellipsis());
+                             .child(div()
+                                        .min_w(px(0.0f))
+                                        .overflow_hidden()
+                                        .child(text(vm.active_profile_name)
+                                                   .size(px(12.5f))
+                                                   .weight(FontWeight::SemiBold)
+                                                   .color(p.text)
+                                                   .ellipsis()));
     if (!vm.active_profile_expiry_text.empty()) {
-        sub_meta_line.child(text(vm.active_profile_expiry_text)
-                                .size(px(11.0f))
-                                .color(p.muted)
-                                .no_wrap());
+        sub_meta_line.child(div()
+                                .flex_shrink_0()
+                                .child(text(vm.active_profile_expiry_text)
+                                           .size(px(11.0f))
+                                           .color(p.muted)
+                                           .no_wrap()));
     }
 
     auto sub_quota_line =
@@ -533,6 +542,7 @@ cgui::AnyElement render_overview_view(
             .flex()
             .flex_row()
             .items_center()
+            .justify_end()
             .gap(px(10.0f))
             .child(div()
                        .w(px(116.0f))
@@ -564,17 +574,20 @@ cgui::AnyElement render_overview_view(
             .on_click([cb = cbs.on_select_tab](const ClickEvent&, Window&, App&) {
                 if (cb) cb(UiTab::Profiles);
             })
-            .child(text(tr("当前订阅")).size(px(12.5f)).weight(FontWeight::Medium).color(p.sec).no_wrap())
+            .child(text(tr("当前订阅")).size(px(12.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())
             .child(div()
                        .flex()
                        .flex_row()
                        .items_center()
+                       .justify_end()
+                       .flex_1()
                        .gap(px(8.0f))
                        .min_w(px(0.0f))
                        .child(div()
                                   .flex()
                                   .flex_col()
                                   .items_end()
+                                  .flex_1()
                                   .gap(px(5.0f))
                                   .min_w(px(0.0f))
                                   .child(std::move(sub_meta_line))
@@ -595,7 +608,7 @@ cgui::AnyElement render_overview_view(
                                       ev.stop_propagation();
                                       if (cb) cb();
                                   })
-                                  .child(cicon(CIcon::Refresh, p.sec, 14.0f))));
+                                  .child(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f))));
 
     auto chain_card =
         div()
@@ -607,10 +620,10 @@ cgui::AnyElement render_overview_view(
             .rounded(px(12.0f))
             .bg(p.card)
             .border_1()
-            .border_color(is_sub_alert ? p.danger_b : p.card_b)
+            .border_color(is_sub_alert ? p.danger_border : p.card_border)
             .overflow_hidden()
             .child(std::move(chain_row_1))
-            .child(div().h(px(1.0f)).mx(px(16.0f)).bg(p.div))
+            .child(div().h(px(1.0f)).mx(px(16.0f)).bg(p.divider))
             .child(std::move(chain_row_2));
 
     auto mid_band = div()
@@ -650,13 +663,13 @@ cgui::AnyElement render_overview_view(
                                   .rounded(px(7.0f))
                                   .bg(p.card)
                                   .border_1()
-                                  .border_color(p.card_b)
+                                  .border_color(p.card_border)
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([cb = cbs.on_test_all_groups](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(cicon(CIcon::Bolt, p.accent, 14.0f))
+                                  .child(render_icon(UiIcon::Bolt, p.accent, 14.0f))
                                   .child(text(tr("测速")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()))
                        .child(div()
                                   .id("ov-all-nodes")
@@ -674,8 +687,8 @@ cgui::AnyElement render_overview_view(
                                   .on_click([cb = cbs.on_select_tab](const ClickEvent&, Window&, App&) {
                                       if (cb) cb(UiTab::Nodes);
                                   })
-                                  .child(text(tr("全部")).size(px(12.0f)).weight(FontWeight::Medium).color(p.sec).no_wrap())
-                                  .child(cicon(CIcon::ChevronRight, p.muted, 14.0f))));
+                                  .child(text(tr("全部")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())
+                                  .child(render_icon(UiIcon::ChevronRight, p.muted, 14.0f))));
 
     const std::size_t pg_cols = rl.columns(248.0f, 12.0f, 2, 4);
     const std::size_t show_count = std::min<std::size_t>(vm.groups.size(), pg_cols * 2u);
@@ -694,7 +707,7 @@ cgui::AnyElement render_overview_view(
                             .min_w(px(0.0f))
                             .child(text(grp_disp).size(px(13.0f)).weight(FontWeight::SemiBold).color(p.text).ellipsis());
         if (g.is_managed) {
-            top_left.child(status_pill(tr("托管", "Managed"), p.accent_soft, p.accent, p.accent_b, p, false, 18.0f, 6.0f, 4.0f, 10.0f));
+            top_left.child(status_pill(tr("托管", "Managed"), p.accent_soft, p.accent, p.accent_border, p, false, 18.0f, 6.0f, 4.0f, 10.0f));
         } else if (g.is_auto) {
             top_left.child(div()
                                .flex()
@@ -704,7 +717,7 @@ cgui::AnyElement render_overview_view(
                                .px(px(6.0f))
                                .rounded(px(4.0f))
                                .bg(p.subtle)
-                               .child(text(tr("自动")).size(px(10.0f)).weight(FontWeight::Medium).color(p.sec).no_wrap()));
+                               .child(text(tr("自动")).size(px(10.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()));
         }
 
         const bool is_to = is_quota_dead || (g.now_delay_ms < 0);
@@ -730,7 +743,7 @@ cgui::AnyElement render_overview_view(
                         .rounded(px(11.0f))
                         .bg(is_act ? p.accent_soft : p.card)
                         .border_1()
-                        .border_color(is_act ? p.accent : p.card_b)
+                        .border_color(is_act ? p.accent : p.card_border)
                         .cursor_pointer()
                         .hover([hv = is_act ? p.accent_soft : p.subtle.with_alpha(0.55f)](auto& s) { s.bg(hv); })
                         .on_click([gname = g.name, sel_grp = cbs.on_select_group, sel_tab = cbs.on_select_tab](
@@ -762,9 +775,9 @@ cgui::AnyElement render_overview_view(
                                               .child(text(g.now_node)
                                                          .size(px(12.0f))
                                                          .weight(is_act ? FontWeight::Medium : FontWeight::Normal)
-                                                         .color(is_quota_dead ? p.muted : p.sec)
+                                                         .color(is_quota_dead ? p.muted : p.text_secondary)
                                                          .ellipsis()))
-                                   .child(cicon(CIcon::ChevronRight, is_act ? p.accent : p.muted, 14.0f)));
+                                   .child(render_icon(UiIcon::ChevronRight, is_act ? p.accent : p.muted, 14.0f)));
         pg_cards.push_back(into_any_element(std::move(card)));
     }
     auto pg_grid = responsive_grid(pg_cols, px(14.0f), std::move(pg_cards));
@@ -792,7 +805,7 @@ cgui::AnyElement render_overview_view(
 // ============================================================================
 
 cgui::AnyElement render_nodes_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -828,7 +841,7 @@ cgui::AnyElement render_nodes_view(
             .flex_shrink_0()
             .bg(p.canvas)
             .border_b_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .child(std::move(mode_seg))
             .child(div()
                        .flex()
@@ -852,13 +865,13 @@ cgui::AnyElement render_nodes_view(
                                   .rounded(px(7.0f))
                                   .bg(p.card)
                                   .border_1()
-                                  .border_color(p.card_b)
+                                  .border_color(p.card_border)
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([cb = cbs.on_cycle_sort_mode](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(cicon(CIcon::SortUp, p.sec, 14.0f))
+                                  .child(render_icon(UiIcon::SortUp, p.text_secondary, 14.0f))
                                   .child(text(sort_lbl).size(px(11.5f)).weight(FontWeight::Medium).color(p.text).no_wrap()))
                        .child(div()
                                   .id("nodes-hide-to")
@@ -870,13 +883,13 @@ cgui::AnyElement render_nodes_view(
                                   .rounded(px(7.0f))
                                   .bg(vm.hide_timeout_nodes ? p.accent_soft : p.card)
                                   .border_1()
-                                  .border_color(vm.hide_timeout_nodes ? p.accent_b : p.card_b)
+                                  .border_color(vm.hide_timeout_nodes ? p.accent_border : p.card_border)
                                   .cursor_pointer()
                                   .on_click([cur = vm.hide_timeout_nodes, cb = cbs.on_toggle_hide_timeout](
                                                 const ClickEvent&, Window&, App&) {
                                       if (cb) cb(!cur);
                                   })
-                                  .child(cicon(CIcon::EyeOff, vm.hide_timeout_nodes ? p.accent : p.sec, 14.0f)))
+                                  .child(render_icon(UiIcon::EyeOff, vm.hide_timeout_nodes ? p.accent : p.text_secondary, 14.0f)))
                        .child(div()
                                   .id("nodes-test-btn")
                                   .flex()
@@ -889,7 +902,7 @@ cgui::AnyElement render_nodes_view(
                                   .rounded(px(7.0f))
                                   .bg(p.accent_soft)
                                   .border_1()
-                                  .border_color(p.accent_b)
+                                  .border_color(p.accent_border)
                                   .cursor_pointer()
                                   .on_click([grp = vm.selected_group, on_view = cbs.on_test_active_view,
                                              on_grp = cbs.on_test_group_latency](
@@ -897,7 +910,7 @@ cgui::AnyElement render_nodes_view(
                                       if (on_view) on_view();
                                       else if (on_grp) on_grp(grp);
                                   })
-                                  .child(cicon(CIcon::Bolt, p.accent, 14.0f))
+                                  .child(render_icon(UiIcon::Bolt, p.accent, 14.0f))
                                   .child(text(vm.speedtest_running ? tr("测速中", "Testing") : tr("测速"))
                                              .size(px(11.5f))
                                              .weight(FontWeight::SemiBold)
@@ -919,7 +932,7 @@ cgui::AnyElement render_nodes_view(
                     .gap(px(6.0f))
                     .bg(p.sidebar)
                     .border_r_1()
-                    .border_color(p.div)
+                    .border_color(p.divider)
                     .overflow_y_scroll()
                     .track_scroll(handles.nodes_rail_scroll);
 
@@ -950,12 +963,12 @@ cgui::AnyElement render_nodes_view(
                               .child(text(g.display_name.empty() ? std::string_view{g.name} : std::string_view{g.display_name})
                                          .size(px(12.5f))
                                          .weight(sel ? FontWeight::SemiBold : FontWeight::Medium)
-                                         .color(sel ? p.text : p.sec)
+                                         .color(sel ? p.text : p.text_secondary)
                                          .ellipsis());
         if (g.is_managed) {
-            rail_title.child(status_pill(tr("托管", "Managed"), p.accent_soft, p.accent, p.accent_b, p, false, 16.0f, 5.0f, 4.0f, 9.5f));
+            rail_title.child(status_pill(tr("托管", "Managed"), p.accent_soft, p.accent, p.accent_border, p, false, 16.0f, 5.0f, 4.0f, 9.5f));
         } else if (g.is_auto) {
-            rail_title.child(status_pill(tr("自动"), p.subtle, p.sec, std::nullopt, p, false, 16.0f, 5.0f, 4.0f, 9.5f));
+            rail_title.child(status_pill(tr("自动"), p.subtle, p.text_secondary, std::nullopt, p, false, 16.0f, 5.0f, 4.0f, 9.5f));
         }
 
         AnyElement rail_sub;
@@ -1053,7 +1066,7 @@ cgui::AnyElement render_nodes_view(
         pills_left.child(text(tr("锁定地区", "Lock Region"))
                              .size(px(11.5f))
                              .weight(FontWeight::SemiBold)
-                             .color(p.sec)
+                             .color(p.text_secondary)
                              .no_wrap());
         std::vector<std::pair<std::string, std::size_t>> sticky_opts = vm.sticky_regions;
         if (sticky_opts.empty()) {
@@ -1084,7 +1097,7 @@ cgui::AnyElement render_nodes_view(
                     .rounded(px(13.0f))
                     .bg(act ? p.accent_soft : p.card)
                     .border_1()
-                    .border_color(act ? p.accent_b : p.card_b)
+                    .border_color(act ? p.accent_border : p.card_border)
                     .cursor_pointer()
                     .on_click([code, cb = cbs.on_set_sticky_target_region](const ClickEvent&, Window&, App&) {
                         if (cb) cb(code);
@@ -1093,11 +1106,11 @@ cgui::AnyElement render_nodes_view(
                     .child(text(lbl)
                                .size(px(11.5f))
                                .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
-                               .color(act ? p.accent : p.sec)
+                               .color(act ? p.accent : p.text_secondary)
                                .no_wrap()));
         }
 
-        const bool cross_on = (vm.settings.region_lock_scope == domain::RegionLockScope::CrossSub);
+        const bool cross_on = (vm.settings.region_lock_scope == domain::RegionLockScope::CrossSubscription);
         const std::string scope_lbl =
             cross_on
                 ? (is_zh()
@@ -1106,7 +1119,7 @@ cgui::AnyElement render_nodes_view(
                 : std::string{tr("当前订阅守护", "Current Sub Guard")};
         pills_row
             .child(std::move(pills_left))
-            .child(status_pill(scope_lbl, p.accent_soft, p.accent, p.accent_b, p, false, 24.0f, 9.0f, 6.0f, 11.0f));
+            .child(status_pill(scope_lbl, p.accent_soft, p.accent, p.accent_border, p, false, 24.0f, 9.0f, 6.0f, 11.0f));
     } else {
         auto make_flt_pill = [&](std::string_view id, std::string label, std::string code, bool act) {
             const bool has_flag = !code.empty();
@@ -1122,7 +1135,7 @@ cgui::AnyElement render_nodes_view(
                             .rounded(px(13.0f))
                             .bg(act ? p.accent_soft : p.card)
                             .border_1()
-                            .border_color(act ? p.accent_b : p.card_b)
+                            .border_color(act ? p.accent_border : p.card_border)
                             .cursor_pointer();
             if (has_flag) {
                 pill.child(region_flag(code, p, 15.0f, 11.0f));
@@ -1133,7 +1146,7 @@ cgui::AnyElement render_nodes_view(
             pill.child(text(std::move(label))
                            .size(px(11.5f))
                            .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
-                           .color(act ? p.accent : p.sec)
+                           .color(act ? p.accent : p.text_secondary)
                            .no_wrap());
             return pill;
         };
@@ -1183,12 +1196,12 @@ cgui::AnyElement render_nodes_view(
                     .rounded(px(7.0f))
                     .bg(is_locked ? p.accent_soft : p.card)
                     .border_1()
-                    .border_color(is_locked ? p.accent_b : p.card_b)
+                    .border_color(is_locked ? p.accent_border : p.card_border)
                     .cursor_pointer()
                     .on_click([target_reg, cb = cbs.on_toggle_primary_region_lock](const ClickEvent&, Window&, App&) {
                         if (cb) cb(target_reg);
                     })
-                    .child(cicon(CIcon::ShieldCheck, is_locked ? p.accent : p.sec, 12.5f))
+                    .child(render_icon(UiIcon::ShieldCheck, is_locked ? p.accent : p.text_secondary, 12.5f))
                     .child(text(btn_lbl)
                                .size(px(11.5f))
                                .weight(is_locked ? FontWeight::SemiBold : FontWeight::Medium)
@@ -1269,7 +1282,7 @@ cgui::AnyElement render_nodes_view(
         AnyElement delay_pill;
         if (is_testing) {
             delay_pill = status_pill(
-                tr("测速中", "Testing"), p.accent_soft, p.accent, p.accent_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
+                tr("测速中", "Testing"), p.accent_soft, p.accent, p.accent_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
         } else {
             auto delay_txt = text(format_delay(n.delay_ms))
                                  .size(px(10.5f))
@@ -1312,7 +1325,7 @@ cgui::AnyElement render_nodes_view(
                 .rounded(px(9.0f))
                 .bg(n.selected ? p.accent_soft : p.card)
                 .border_1()
-                .border_color(n.selected ? p.accent : p.card_b)
+                .border_color(n.selected ? p.accent : p.card_border)
                 .cursor_pointer()
                 .hover([hv = n.selected ? p.accent_soft : p.subtle.with_alpha(0.55f)](auto& s) { s.bg(hv); })
                 .on_click([gname, nname = n.name, cb = cbs.on_select_node](const ClickEvent&, Window&, App&) {
@@ -1343,7 +1356,7 @@ cgui::AnyElement render_nodes_view(
                                       .gap(px(4.0f))
                                       .flex_shrink_0()
                                       .when(n.is_backup_sub, [&](auto& d) {
-                                          d.child(status_pill(tr("备用订阅", "Backup Sub"), p.subtle, p.sec, p.card_b, p, false, 18.0f, 5.0f, 4.0f, 9.5f));
+                                          d.child(status_pill(tr("备用订阅", "Backup Sub"), p.subtle, p.text_secondary, p.card_border, p, false, 18.0f, 5.0f, 4.0f, 9.5f));
                                       })
                                       .child(std::move(delay_pill))));
         node_cards.push_back(into_any_element(std::move(card)));
@@ -1389,7 +1402,7 @@ cgui::AnyElement render_nodes_view(
 // ============================================================================
 
 cgui::AnyElement render_profiles_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -1430,7 +1443,7 @@ cgui::AnyElement render_profiles_view(
             .flex_shrink_0()
             .bg(p.canvas)
             .border_b_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .child(std::move(sub_mode_seg))
             .child(div()
                        .flex()
@@ -1449,13 +1462,13 @@ cgui::AnyElement render_profiles_view(
                                   .rounded(px(7.0f))
                                   .bg(p.card)
                                   .border_1()
-                                  .border_color(p.card_b)
+                                  .border_color(p.card_border)
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([cb = cbs.on_update_all_profiles](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(cicon(CIcon::Refresh, p.sec, 14.0f))
+                                  .child(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f))
                                   .child(text(tr("更新全部")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()))
                        .child(div()
                                   .id("prof-btn-import")
@@ -1472,7 +1485,7 @@ cgui::AnyElement render_profiles_view(
                                   .on_click([cb = cbs.on_open_modal](const ClickEvent&, Window&, App&) {
                                       if (cb) cb(UiModalState{UiModalKind::ImportProfile});
                                   })
-                                  .child(cicon(CIcon::Plus, p.on_accent, 14.0f))
+                                  .child(render_icon(UiIcon::Plus, p.on_accent, 14.0f))
                                   .child(text(tr("导入")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()))
                        .child(div()
                                   .relative()
@@ -1485,7 +1498,7 @@ cgui::AnyElement render_profiles_view(
                                   .rounded(px(7.0f))
                                   .bg(p.subtle)
                                   .border_1()
-                                  .border_color(p.card_b)
+                                  .border_color(p.card_border)
                                   .child(div()
                                              .absolute()
                                              .left(px(view_thumb_x))
@@ -1495,7 +1508,7 @@ cgui::AnyElement render_profiles_view(
                                              .rounded(px(5.0f))
                                              .bg(p.card)
                                              .border_1()
-                                             .border_color(p.card_b))
+                                             .border_color(p.card_border))
                                   .child(div()
                                              .id("prof-view-list")
                                              .relative()
@@ -1510,7 +1523,7 @@ cgui::AnyElement render_profiles_view(
                                              .on_click([cb = cbs.on_set_profiles_grid_view](const ClickEvent&, Window&, App&) {
                                                  if (cb) cb(false);
                                              })
-                                             .child(cicon(CIcon::ListView, !vm.profiles_grid_view ? p.text : p.muted, 14.0f)))
+                                             .child(render_icon(UiIcon::ListView, !vm.profiles_grid_view ? p.text : p.muted, 14.0f)))
                                   .child(div()
                                              .id("prof-view-grid")
                                              .relative()
@@ -1525,13 +1538,13 @@ cgui::AnyElement render_profiles_view(
                                              .on_click([cb = cbs.on_set_profiles_grid_view](const ClickEvent&, Window&, App&) {
                                                  if (cb) cb(true);
                                              })
-                                             .child(cicon(CIcon::GridView, vm.profiles_grid_view ? p.text : p.muted, 14.0f)))));
+                                             .child(render_icon(UiIcon::GridView, vm.profiles_grid_view ? p.text : p.muted, 14.0f)))));
 
     auto make_role_seg = [&](const UiProfileItem& pr) -> AnyElement {
-        const std::array<std::pair<std::string_view, domain::SubFusionRole>, 3> opts{{
-            {tr("主力"), domain::SubFusionRole::Primary},
-            {tr("备用"), domain::SubFusionRole::Backup},
-            {tr("停用"), domain::SubFusionRole::Excluded},
+        const std::array<std::pair<std::string_view, domain::SubscriptionFusionRole>, 3> opts{{
+            {tr("主力"), domain::SubscriptionFusionRole::Primary},
+            {tr("备用"), domain::SubscriptionFusionRole::Backup},
+            {tr("停用"), domain::SubscriptionFusionRole::Excluded},
         }};
         auto bar = div()
                        .flex()
@@ -1543,18 +1556,18 @@ cgui::AnyElement render_profiles_view(
                        .rounded(px(6.0f))
                        .bg(p.subtle)
                        .border_1()
-                       .border_color(p.card_b);
+                       .border_color(p.card_border);
         for (const auto& [lbl, role] : opts) {
             const bool act = (pr.fusion_role == role);
             Hsla bg = transparent_black();
             std::optional<Hsla> bd;
             Hsla fg = p.muted;
-            if (act && role == domain::SubFusionRole::Primary) {
+            if (act && role == domain::SubscriptionFusionRole::Primary) {
                 bg = p.accent; fg = p.on_accent;
-            } else if (act && role == domain::SubFusionRole::Backup) {
-                bg = p.warn_bg; bd = p.warn_b; fg = p.warn;
-            } else if (act && role == domain::SubFusionRole::Excluded) {
-                bg = p.card; bd = p.card_b; fg = p.sec;
+            } else if (act && role == domain::SubscriptionFusionRole::Backup) {
+                bg = p.warn_bg; bd = p.warning_border; fg = p.warn;
+            } else if (act && role == domain::SubscriptionFusionRole::Excluded) {
+                bg = p.card; bd = p.card_border; fg = p.text_secondary;
             }
             auto seg = div()
                            .id(ElementId::indexed("prof-role-" + pr.id, static_cast<std::size_t>(role)))
@@ -1599,19 +1612,19 @@ cgui::AnyElement render_profiles_view(
                              .child(text(pr.name).size(px(14.0f)).weight(FontWeight::SemiBold).color(p.text).ellipsis());
         if (is_inv) {
             const std::string_view btxt = pr.health_badge_text.empty() ? tr("地址失效") : std::string_view{pr.health_badge_text};
-            title_row.child(status_pill(btxt, p.danger_bg, p.danger, p.danger_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
+            title_row.child(status_pill(btxt, p.danger_bg, p.danger, p.danger_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
         } else if (is_dead) {
             const std::string_view btxt = !pr.health_badge_text.empty()
                                               ? std::string_view{pr.health_badge_text}
                                               : (hk == domain::ProfileHealthKind::Expired ? tr("已到期") : tr("流量已用尽"));
-            title_row.child(status_pill(btxt, p.danger_bg, p.danger, p.danger_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
+            title_row.child(status_pill(btxt, p.danger_bg, p.danger, p.danger_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
         } else if (is_low) {
             const std::string_view btxt = pr.health_badge_text.empty() ? tr("余量不足", "Low") : std::string_view{pr.health_badge_text};
-            title_row.child(status_pill(btxt, p.warn_bg, p.warn, p.warn_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
+            title_row.child(status_pill(btxt, p.warn_bg, p.warn, p.warning_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
         } else if (pr.active) {
-            title_row.child(status_pill(tr("使用中"), p.ok_bg, p.ok, p.ok_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
+            title_row.child(status_pill(tr("使用中"), p.success_bg, p.success, p.success_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
         } else if (pr.is_local) {
-            title_row.child(status_pill(tr("本地"), p.subtle, p.sec, p.card_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
+            title_row.child(status_pill(tr("本地"), p.subtle, p.text_secondary, p.card_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
         }
 
         auto make_change_url_btn = [&]() {
@@ -1625,7 +1638,7 @@ cgui::AnyElement render_profiles_view(
                 .rounded(px(7.0f))
                 .bg(p.accent_soft)
                 .border_1()
-                .border_color(p.accent_b)
+                .border_color(p.accent_border)
                 .cursor_pointer()
                 .on_click([id = pr.id, url = pr.url, nm = pr.name, cb = cbs.on_open_modal](
                               const ClickEvent& ev, Window&, App&) {
@@ -1671,7 +1684,7 @@ cgui::AnyElement render_profiles_view(
                                   ev.stop_propagation();
                                   if (cb) cb(id);
                               })
-                              .child(cicon(CIcon::Refresh, p.sec, 14.0f)));
+                              .child(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f)));
         }
         actions.child(div()
                           .id(ElementId::indexed("prof-more", idx))
@@ -1692,7 +1705,7 @@ cgui::AnyElement render_profiles_view(
                                       UiContextMenuKind::Profile, id, nm, url, ev.position.x.value, ev.position.y.value});
                               }
                           })
-                          .child(cicon(CIcon::MoreH, p.sec, 14.0f)));
+                          .child(render_icon(UiIcon::MoreH, p.text_secondary, 14.0f)));
 
         auto quota_box = div()
                              .flex()
@@ -1707,7 +1720,7 @@ cgui::AnyElement render_profiles_view(
         if (!is_inv && pr.quota_fraction >= 0.0f) {
             const float pct_w = std::clamp(pr.quota_fraction, 0.0f, 1.0f) * 100.0f;
             const Hsla bar_col = is_dead ? p.danger : (is_low ? p.warn : p.accent);
-            const Hsla txt_col = is_dead ? p.danger : (is_low ? p.warn : p.sec);
+            const Hsla txt_col = is_dead ? p.danger : (is_low ? p.warn : p.text_secondary);
             quota_box
                 .child(div()
                            .w(px(grid_mode ? 96.0f : 104.0f))
@@ -1728,7 +1741,7 @@ cgui::AnyElement render_profiles_view(
             quota_box.child(make_change_url_btn());
         }
 
-        const Hsla card_bd = pr.active ? p.accent : (is_err ? p.danger_b : p.card_b);
+        const Hsla card_bd = pr.active ? p.accent : (is_err ? p.danger_border : p.card_border);
         auto card = div()
                         .id(ElementId::from_string("prof-card-" + pr.id))
                         .animate_bounds()
@@ -1772,7 +1785,7 @@ cgui::AnyElement render_profiles_view(
                             .gap(px(10.0f))
                             .flex_1()
                             .min_w(px(0.0f))
-                            .child(cicon(CIcon::Grip, p.muted, 15.0f))
+                            .child(render_icon(UiIcon::Grip, p.muted, 15.0f))
                             .child(div()
                                        .flex()
                                        .flex_col()

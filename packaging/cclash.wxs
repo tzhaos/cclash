@@ -37,7 +37,7 @@
               Id="StartMenuShortcut"
               Directory="ProgramMenuFolder"
               Name="cclash"
-              Description="Native C++23 Clash Meta Proxy Client"
+              Description="Native C++23 Proxy Client powered by cproxy"
               WorkingDirectory="INSTALLFOLDER"
               Icon="CclashIcon.exe"
               IconIndex="0"
@@ -49,9 +49,8 @@
         <File Id="CclashCliExe" Source="$(var.CliExe)" Name="cclash-cli.exe" KeyPath="yes" />
       </Component>
 
-      <Component Id="BundledMihomoKernel" Guid="6C91B3A4-2E7F-4D58-8A36-9B4C1E7F2D85" Directory="COREFOLDER">
-        <File Id="MihomoKernelExe" Source="$(var.CoreDir)\mihomo.exe" Name="mihomo.exe" KeyPath="yes" />
-        <File Id="BundledGeoipMetaDb" Source="$(var.CoreDir)\geoip.metadb" Name="geoip.metadb" />
+      <Component Id="BundledGeodata" Guid="6C91B3A4-2E7F-4D58-8A36-9B4C1E7F2D85" Directory="COREFOLDER">
+        <File Id="BundledGeoipMetaDb" Source="$(var.CoreDir)\geoip.metadb" Name="geoip.metadb" KeyPath="yes" />
         <File Id="BundledGeositeDat" Source="$(var.CoreDir)\geosite.dat" Name="geosite.dat" />
         <File Id="BundledCountryMmdb" Source="$(var.CoreDir)\country.mmdb" Name="country.mmdb" />
         <File Id="BundledGeoipDat" Source="$(var.CoreDir)\geoip.dat" Name="geoip.dat" />
@@ -68,7 +67,7 @@
         <Shortcut
             Id="CclashDesktopShortcut"
             Name="cclash"
-            Description="Native C++23 Clash Meta Proxy Client"
+            Description="Native C++23 Proxy Client powered by cproxy"
             Target="[INSTALLFOLDER]cclash.exe"
             WorkingDirectory="INSTALLFOLDER"
             Icon="CclashIcon.exe"

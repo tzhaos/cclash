@@ -34,12 +34,14 @@ struct BuiltinRuleEntry {
 [[nodiscard]] std::span<const BuiltinRulePackMeta> builtin_rule_packs() noexcept;
 [[nodiscard]] const BuiltinRulePackMeta* find_builtin_rule_pack(std::string_view id) noexcept;
 [[nodiscard]] std::span<const BuiltinRuleEntry> builtin_pack_entries(std::string_view pack_id) noexcept;
+[[nodiscard]] std::span<const std::string_view> builtin_pack_android_packages(std::string_view pack_id) noexcept;
 
 // Single-source-of-truth Clash rule line generator used by yaml_engine.
 [[nodiscard]] std::vector<std::string> emit_builtin_pack_clash_lines(
     std::string_view pack_id,
     RulePackMode mode,
-    std::string_view target_policy);
+    std::string_view target_policy,
+    TargetPlatform platform = default_target_platform());
 
 // White-box 2-line preview generated from the exact same `builtin_pack_entries` table for UI Detailed View.
 [[nodiscard]] std::pair<std::string, std::string> format_builtin_pack_detail_lines(

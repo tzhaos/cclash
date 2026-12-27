@@ -19,6 +19,10 @@ namespace cclash::engine {
     std::string_view yaml_body_if_any,
     int64_t now_unix);
 
+// Fallback expiry date extractor from YAML info-node names (e.g. "套餐到期：2027-01-20", "Expire: 2027/01/20").
+// Returns local end-of-day (23:59:59) Unix timestamp, ignoring lines explicitly marking permanent plans.
+[[nodiscard]] std::optional<int64_t> extract_expiry_unix_from_yaml_nodes(std::string_view yaml_body);
+
 struct RemoteQuotaRefreshResult {
     std::optional<domain::SubscriptionUserInfo> userinfo;
     domain::ProfileHealthStatus health;

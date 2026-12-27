@@ -1,24 +1,31 @@
 #include "cclash/domain/rules.hpp"
 #include "cclash/domain/terms.hpp"
 #include "cclash/domain/text.hpp"
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/engine/control_ops.hpp"
+#include "cclash/domain/i18n.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 import cgui.kit;
+import cclash.ui.common;
 
 #include "ui_internal.hpp"
 
 namespace cclash::ui {
+
+using cclash::i18n::is_zh;
+using cclash::i18n::tr;
 
 // ============================================================================
 // Non-Modal Free-Draggable Floating Panels
@@ -27,7 +34,7 @@ namespace cclash::ui {
 // ============================================================================
 
 cgui::AnyElement render_floating_panel(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -46,17 +53,18 @@ cgui::AnyElement render_floating_panel(
     const bool is_tun_scope = (m.kind == UiModalKind::EditTunScope);
     const bool is_webdav = (m.kind == UiModalKind::EditWebDav);
     const bool is_bypass = (m.kind == UiModalKind::EditProxyBypass);
+    const bool is_app_update = (m.kind == UiModalKind::AppUpdate);
 
     const float panel_w = is_yaml ? 540.0f
                         : (is_tun_scope ? 480.0f
-                        : (is_import ? 460.0f
-                        : (is_bypass ? 460.0f
-                        : (is_webdav ? 420.0f : 400.0f))));
+                        : (is_import || is_bypass || is_app_update ? 460.0f
+                        : (is_webdav ? 420.0f : 400.0f)));
     const float est_h = is_yaml ? 360.0f
                       : (is_tun_scope ? 448.0f
+                      : (is_app_update ? 344.0f
                       : (is_import ? 320.0f
                       : (is_bypass ? 316.0f
-                      : (is_webdav ? 302.0f : 232.0f))));
+                      : (is_webdav ? 302.0f : 232.0f)))));
 
     if (handles.last_modal_kind != m.kind || handles.last_modal_id != m.editing_id) {
         handles.last_modal_kind = m.kind;
@@ -119,8 +127,33 @@ cgui::AnyElement render_floating_panel(
     else if (is_tun_scope) title = tr("TUN 范围");
     else if (is_webdav) title = tr("WebDAV 连接", "WebDAV Connection");
     else if (is_bypass) title = tr("绕过地址", "Proxy Bypass");
+    else if (is_app_update) {
+        if (std::holds_alternative<domain::update_state::Available>(vm.settings.update_state)) {
+            title = tr("发现新版本", "Update Available");
+        } else if (std::holds_alternative<domain::update_state::Downloading>(vm.settings.update_state)) {
+            title = tr("正在下载更新", "Downloading Update");
+        } else if (std::holds_alternative<domain::update_state::Ready>(vm.settings.update_state)) {
+            title = tr("更新已就绪", "Update Ready");
+        } else if (std::holds_alternative<domain::update_state::Failed>(vm.settings.update_state)) {
+            title = tr("更新失败", "Update Failed");
+        } else {
+            title = tr("检查更新", "Check Update");
+        }
+    }
 
-    // 38px Draggable Title Header Bar (CIcon::Grip + Title + Close X)
+    // Draggable Title Header Bar (AppUpdate uses 22x22 Cat badge; others use UiIcon::Grip)
+    auto header_left = div().flex().flex_row().items_center().gap(px(is_app_update ? 9.0f : 8.0f));
+    if (is_app_update) {
+        header_left.child(brand_badge(p.accent, p.on_accent, 22.0f));
+    } else {
+        header_left.child(render_icon(UiIcon::Grip, p.muted, 15.0f));
+    }
+    header_left.child(text(title)
+                          .size(px(is_app_update ? 14.0f : 13.5f))
+                          .weight(FontWeight::Bold)
+                          .color(p.text)
+                          .no_wrap());
+
     auto header =
         div()
             .id("float-panel-drag-hdr")
@@ -129,13 +162,13 @@ cgui::AnyElement render_floating_panel(
             .items_center()
             .justify_between()
             .w_full()
-            .h(px(38.0f))
+            .h(px(is_app_update ? 44.0f : 38.0f))
             .pl(px(18.0f))
             .pr(px(14.0f))
             .flex_shrink_0()
             .bg(p.sidebar)
             .border_b_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .cursor_pointer()
             .on_mouse_down_bounds([&handles](const MouseDownEvent& ev, Bounds<Pixels>, Window&, App&) {
                 if (ev.button != MouseButton::Left) return;
@@ -154,13 +187,7 @@ cgui::AnyElement render_floating_panel(
                 handles.panel_pos_y = std::clamp(handles.drag_start_pos_y + dy, min_y, max_y);
                 w.refresh();
             })
-            .child(div()
-                       .flex()
-                       .flex_row()
-                       .items_center()
-                       .gap(px(8.0f))
-                       .child(cicon(CIcon::Grip, p.muted, 15.0f))
-                       .child(text(title).size(px(13.5f)).weight(FontWeight::Bold).color(p.text).no_wrap()))
+            .child(std::move(header_left))
             .child(div()
                        .id("modal-close-x")
                        .flex()
@@ -175,28 +202,30 @@ cgui::AnyElement render_floating_panel(
                            ev.stop_propagation();
                            close_panel();
                        })
-                       .child(cicon(CIcon::Close, p.muted, 14.0f)));
+                       .child(render_icon(UiIcon::Close, p.muted, 14.0f)));
 
     auto body = div().flex().flex_col().w_full().px(px(20.0f)).py(px(14.0f)).gap(px(12.0f));
     auto footer_left = div().flex().flex_row().items_center().gap(px(8.0f));
     auto footer_right = div().flex().flex_row().items_center().gap(px(10.0f));
 
-    footer_right.child(
-        div()
-            .id("modal-btn-cancel")
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(32.0f))
-            .px(px(16.0f))
-            .rounded(px(7.0f))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card_b)
-            .cursor_pointer()
-            .hover([hv = p.subtle](auto& s) { s.bg(hv); })
-            .on_click([close_panel](const ClickEvent&, Window&, App&) { close_panel(); })
-            .child(text(tr("取消")).size(px(12.0f)).weight(FontWeight::Medium).color(p.sec).no_wrap()));
+    if (!is_app_update) {
+        footer_right.child(
+            div()
+                .id("modal-btn-cancel")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(32.0f))
+                .px(px(16.0f))
+                .rounded(px(7.0f))
+                .bg(p.card)
+                .border_1()
+                .border_color(p.card_border)
+                .cursor_pointer()
+                .hover([hv = p.subtle](auto& s) { s.bg(hv); })
+                .on_click([close_panel](const ClickEvent&, Window&, App&) { close_panel(); })
+                .child(text(tr("取消")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()));
+    }
 
     if (is_import) {
         const std::array<std::string_view, 2> tab_lbls{
@@ -230,13 +259,13 @@ cgui::AnyElement render_floating_panel(
                     .rounded(px(7.0f))
                     .bg(p.subtle)
                     .border_1()
-                    .border_color(p.card_b)
+                    .border_color(p.card_border)
                     .cursor_pointer()
                     .on_click([cb = cbs.on_import_local_file, close_panel](const ClickEvent&, Window&, App&) {
                         close_panel();
                         if (cb) cb();
                     })
-                    .child(cicon(CIcon::Folder, p.sec, 14.0f))
+                    .child(render_icon(UiIcon::Folder, p.text_secondary, 14.0f))
                     .child(text(tr("本地文件...")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()));
 
             footer_right.child(
@@ -275,7 +304,7 @@ cgui::AnyElement render_floating_panel(
                         .rounded(px(10.0f))
                         .bg(p.canvas)
                         .border_1()
-                        .border_color(p.card_b)
+                        .border_color(p.card_border)
                         .child(div()
                                    .flex()
                                    .items_center()
@@ -285,8 +314,8 @@ cgui::AnyElement render_floating_panel(
                                    .rounded(px(12.0f))
                                    .bg(p.accent_soft)
                                    .border_1()
-                                   .border_color(p.accent_b)
-                                   .child(cicon(CIcon::ShieldCheck, p.accent, 20.0f)))
+                                   .border_color(p.accent_border)
+                                   .child(render_icon(UiIcon::ShieldCheck, p.accent, 20.0f)))
                         .child(text(tr("查找本机 Clash 配置", "Find Local Clash Profiles"))
                                    .size(px(13.0f))
                                    .weight(FontWeight::SemiBold)
@@ -330,13 +359,13 @@ cgui::AnyElement render_floating_panel(
                                               .rounded(px(7.0f))
                                               .bg(p.subtle)
                                               .border_1()
-                                              .border_color(p.card_b)
+                                              .border_color(p.card_border)
                                               .cursor_pointer()
                                               .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                                               .on_click([cb = cbs.on_pick_external_clash_dir](const ClickEvent&, Window&, App&) {
                                                   if (cb) cb();
                                               })
-                                              .child(cicon(CIcon::Folder, p.sec, 13.5f))
+                                              .child(render_icon(UiIcon::Folder, p.text_secondary, 13.5f))
                                               .child(text(tr("选择目录...", "Choose Folder..."))
                                                          .size(px(12.0f))
                                                          .weight(FontWeight::Medium)
@@ -377,7 +406,7 @@ cgui::AnyElement render_floating_panel(
                                     .rounded(px(9.0f))
                                     .bg(p.canvas)
                                     .border_1()
-                                    .border_color(p.card_b)
+                                    .border_color(p.card_border)
                                     .overflow_y_scroll()
                                     .track_scroll(handles.ext_import_scroll);
                 if (vm.external_scan_busy) {
@@ -418,7 +447,7 @@ cgui::AnyElement render_floating_panel(
                                                       const ClickEvent&, Window&, App&) {
                                             if (cb) cb(id, next);
                                         });
-                        if (i > 0) erow.border_t_1().border_color(p.div);
+                        if (i > 0) erow.border_t_1().border_color(p.divider);
                         erow.child(div()
                                        .flex()
                                        .flex_row()
@@ -436,9 +465,9 @@ cgui::AnyElement render_floating_panel(
                                                   .rounded(px(5.0f))
                                                   .bg(item.selected ? p.accent : p.card)
                                                   .border_1()
-                                                  .border_color(item.selected ? p.accent : p.card_b)
+                                                  .border_color(item.selected ? p.accent : p.card_border)
                                                   .when(item.selected, [&](auto& d) {
-                                                      d.child(cicon(CIcon::Check, p.on_accent, 11.0f));
+                                                      d.child(render_icon(UiIcon::Check, p.on_accent, 11.0f));
                                                   }))
                                        .child(div()
                                                   .flex()
@@ -460,7 +489,7 @@ cgui::AnyElement render_floating_panel(
                                                                  item.source_app,
                                                                  item.selected ? p.accent_soft : p.subtle,
                                                                  item.selected ? p.accent : p.muted,
-                                                                 item.selected ? p.accent_b : p.card_b,
+                                                                 item.selected ? p.accent_border : p.card_border,
                                                                  p, false, 18.0f, 6.0f, 4.0f, 10.0f)))))
                             .child(text(item.meta_text).size(px(11.5f)).color(p.muted).no_wrap());
                         list_box.child(std::move(erow));
@@ -481,13 +510,13 @@ cgui::AnyElement render_floating_panel(
                                .rounded(px(7.0f))
                                .bg(p.subtle)
                                .border_1()
-                               .border_color(p.card_b)
+                               .border_color(p.card_border)
                                .cursor_pointer()
                                .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                                .on_click([cb = cbs.on_pick_external_clash_dir](const ClickEvent&, Window&, App&) {
                                    if (cb) cb();
                                })
-                               .child(cicon(CIcon::Folder, p.sec, 13.5f))
+                               .child(render_icon(UiIcon::Folder, p.text_secondary, 13.5f))
                                .child(text(tr("选择目录...", "Choose Folder...")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()));
 
                 footer_right.child(
@@ -606,7 +635,7 @@ cgui::AnyElement render_floating_panel(
                 .child(text(tr("保存")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
     } else if (is_yaml) {
         body.child(TextArea{"modal-yaml-area", handles.yaml_override_input}
-                       .placeholder("# Mihomo YAML override...")
+                       .placeholder("# cproxy YAML override...")
                        .area_height(px(240.0f)));
 
         footer_right.child(
@@ -643,7 +672,7 @@ cgui::AnyElement render_floating_panel(
                 .rounded(px(7.0f))
                 .bg(p.subtle)
                 .border_1()
-                .border_color(p.card_b)
+                .border_color(p.card_border)
                 .cursor_pointer()
                 .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                 .on_click([ent = handles.proxy_bypass_input](const ClickEvent&, Window& w, App& a) {
@@ -655,7 +684,7 @@ cgui::AnyElement render_floating_panel(
                     }
                     w.refresh();
                 })
-                .child(text(tr("重置")).size(px(12.0f)).weight(FontWeight::Medium).color(p.sec).no_wrap()));
+                .child(text(tr("重置")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()));
 
         footer_right.child(
             div()
@@ -698,7 +727,7 @@ cgui::AnyElement render_floating_panel(
                              .rounded(px(8.0f))
                              .bg(p.subtle)
                              .border_1()
-                             .border_color(p.card_b)
+                             .border_color(p.card_border)
                              .child(div()
                                         .absolute()
                                         .left(px(scope_thumb_x))
@@ -708,7 +737,7 @@ cgui::AnyElement render_floating_panel(
                                         .rounded(px(6.0f))
                                         .bg(p.accent_soft)
                                         .border_1()
-                                        .border_color(p.accent_b));
+                                        .border_color(p.accent_border));
         for (std::uint8_t i = 0; i < 3; ++i) {
             const auto mode_i = static_cast<domain::TunScopeMode>(i);
             const bool act = (dmode == mode_i);
@@ -730,7 +759,7 @@ cgui::AnyElement render_floating_panel(
                            .child(text(scope_lbls[i])
                                       .size(px(12.0f))
                                       .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
-                                      .color(act ? p.accent : p.sec)
+                                      .color(act ? p.accent : p.text_secondary)
                                       .no_wrap());
             if (!act) {
                 seg.hover([hv = p.card.with_alpha(0.45f)](auto& s) { s.bg(hv); });
@@ -790,7 +819,7 @@ cgui::AnyElement render_floating_panel(
                     .rounded(px(13.0f))
                     .bg(all_present ? p.accent_soft : p.subtle)
                     .border_1()
-                    .border_color(all_present ? p.accent_b : p.card_b)
+                    .border_color(all_present ? p.accent_border : p.card_border)
                     .cursor_pointer()
                     .on_click([&handles, entries = pr.entries, all_present](const ClickEvent&, Window& w, App&) {
                         if (all_present) {
@@ -815,11 +844,11 @@ cgui::AnyElement render_floating_panel(
                         handles.tun_scope_error.clear();
                         w.refresh();
                     })
-                    .child(cicon(all_present ? CIcon::Check : CIcon::Plus, all_present ? p.accent : p.muted, 11.5f))
+                    .child(render_icon(all_present ? UiIcon::Check : UiIcon::Plus, all_present ? p.accent : p.muted, 11.5f))
                     .child(text(pr.label)
                                .size(px(11.5f))
                                .weight(all_present ? FontWeight::SemiBold : FontWeight::Normal)
-                               .color(all_present ? p.accent : p.sec)
+                               .color(all_present ? p.accent : p.text_secondary)
                                .no_wrap()));
         }
         body.child(std::move(chips));
@@ -833,7 +862,7 @@ cgui::AnyElement render_floating_panel(
                             .rounded(px(9.0f))
                             .bg(p.canvas)
                             .border_1()
-                            .border_color(p.card_b)
+                            .border_color(p.card_border)
                             .overflow_y_scroll()
                             .track_scroll(handles.tun_scope_scroll);
 
@@ -863,7 +892,7 @@ cgui::AnyElement render_floating_panel(
                                 .h(px(34.0f))
                                 .px(px(12.0f))
                                 .flex_shrink_0();
-                if (ei > 0) erow.border_t_1().border_color(p.div);
+                if (ei > 0) erow.border_t_1().border_color(p.divider);
 
                 auto left_part = div()
                                      .flex()
@@ -873,9 +902,9 @@ cgui::AnyElement render_floating_panel(
                                      .min_w(px(0.0f))
                                      .child(status_pill(
                                          is_cidr ? tr("网段") : tr("进程"),
-                                         is_cidr ? p.ok_bg : p.accent_soft,
-                                         is_cidr ? p.ok : p.accent,
-                                         is_cidr ? p.ok_b : p.accent_b,
+                                         is_cidr ? p.success_bg : p.accent_soft,
+                                         is_cidr ? p.success : p.accent,
+                                         is_cidr ? p.success_border : p.accent_border,
                                          p, false, 20.0f, 7.0f, 5.0f, 10.5f))
                                      .child(text(e.value)
                                                 .size(px(12.0f))
@@ -904,7 +933,7 @@ cgui::AnyElement render_floating_panel(
                                        w.refresh();
                                    }
                                })
-                               .child(cicon(CIcon::Close, p.muted, 12.0f)));
+                               .child(render_icon(UiIcon::Close, p.muted, 12.0f)));
                 list_box.child(std::move(erow));
             }
         }
@@ -966,7 +995,7 @@ cgui::AnyElement render_floating_panel(
                            .rounded(px(7.0f))
                            .bg(p.accent_soft)
                            .border_1()
-                           .border_color(p.accent_b)
+                           .border_color(p.accent_border)
                            .cursor_pointer()
                            .on_click([&handles](const ClickEvent&, Window& w, App& a) {
                                if (!handles.tun_scope_input.valid()) return;
@@ -1017,7 +1046,7 @@ cgui::AnyElement render_floating_panel(
                        .flex()
                        .flex_col()
                        .gap(px(4.0f))
-                       .child(text(tr("地址", "URL")).size(px(11.0f)).weight(FontWeight::Medium).color(p.sec))
+                       .child(text(tr("地址", "URL")).size(px(11.0f)).weight(FontWeight::Medium).color(p.text_secondary))
                        .child(TextInput{"modal-webdav-url", handles.modal_primary}
                                   .placeholder("https://dav.example.com/cclash")
                                   .h(px(34.0f))));
@@ -1025,7 +1054,7 @@ cgui::AnyElement render_floating_panel(
                        .flex()
                        .flex_col()
                        .gap(px(4.0f))
-                       .child(text(tr("账号", "Username")).size(px(11.0f)).weight(FontWeight::Medium).color(p.sec))
+                       .child(text(tr("账号", "Username")).size(px(11.0f)).weight(FontWeight::Medium).color(p.text_secondary))
                        .child(TextInput{"modal-webdav-user", handles.modal_secondary}
                                   .placeholder(std::string{tr("账号或邮箱", "Username or email")})
                                   .h(px(34.0f))));
@@ -1033,7 +1062,7 @@ cgui::AnyElement render_floating_panel(
                        .flex()
                        .flex_col()
                        .gap(px(4.0f))
-                       .child(text(tr("密码", "Password")).size(px(11.0f)).weight(FontWeight::Medium).color(p.sec))
+                       .child(text(tr("密码", "Password")).size(px(11.0f)).weight(FontWeight::Medium).color(p.text_secondary))
                        .child(TextInput{"modal-webdav-pass", handles.modal_tertiary}
                                   .placeholder(std::string{tr("应用专用密码", "App password")})
                                   .password(true)
@@ -1054,7 +1083,7 @@ cgui::AnyElement render_floating_panel(
                 .rounded(px(7.0f))
                 .bg(p.subtle)
                 .border_1()
-                .border_color(p.card_b)
+                .border_color(p.card_border)
                 .cursor_pointer()
                 .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                 .on_click([p_ent = handles.modal_primary, s_ent = handles.modal_secondary, t_ent = handles.modal_tertiary,
@@ -1077,7 +1106,7 @@ cgui::AnyElement render_floating_panel(
                     .flex_row()
                     .items_center()
                     .gap(px(6.0f))
-                    .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(p.ok))
+                    .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(p.success))
                     .child(text(m.info_text).size(px(11.5f)).color(p.text).no_wrap()));
         }
 
@@ -1101,6 +1130,359 @@ cgui::AnyElement render_floating_panel(
                     if (on_save) on_save(url, user, pass);
                 })
                 .child(text(tr("保存")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
+    } else if (is_app_update) {
+        const auto& ust = vm.settings.update_state;
+        const auto* avail_st = std::get_if<domain::update_state::Available>(&ust);
+        const auto* dl_st = std::get_if<domain::update_state::Downloading>(&ust);
+        const auto* ready_st = std::get_if<domain::update_state::Ready>(&ust);
+        const auto* fail_st = std::get_if<domain::update_state::Failed>(&ust);
+
+        const domain::ReleaseUpdateInfo* info_ptr = nullptr;
+        if (avail_st) info_ptr = &avail_st->info;
+        else if (dl_st) info_ptr = &dl_st->info;
+        else if (ready_st) info_ptr = &ready_st->info;
+        else if (vm.settings.last_update_info.has_value()) info_ptr = &*vm.settings.last_update_info;
+
+        const std::string cur_ver = std::format("v{}", engine::kAppVersion);
+        const std::string new_ver = (info_ptr && !info_ptr->version.empty())
+                                        ? std::format("v{}", info_ptr->version)
+                                        : cur_ver;
+        std::string meta_str;
+        if (info_ptr && info_ptr->asset_size > 0) {
+            meta_str = domain::format_bytes(info_ptr->asset_size) + " · ";
+        }
+        meta_str += ready_st ? std::string(tr("已校验", "Verified")) : std::string("SHA-256");
+
+        // Version transition header row: v0.1.2 -> [v0.1.3]    36.1 MB · SHA-256
+        body.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .child(div()
+                           .flex()
+                           .flex_row()
+                           .items_center()
+                           .gap(px(8.0f))
+                           .child(text(cur_ver).size(px(12.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())
+                           .child(render_icon(UiIcon::ArrowRight, p.muted, 13.0f))
+                           .child(status_pill(new_ver, p.accent_soft, p.accent, p.accent_border, p, false, 22.0f, 8.0f, 6.0f, 12.0f)))
+                .child(text(meta_str).size(px(11.5f)).color(p.muted).no_wrap()));
+
+        // Scrollable Release Notes box
+        const float notes_h = (dl_st || ready_st || fail_st) ? 104.0f : 136.0f;
+        auto notes_box = div()
+                             .id("update-notes-box")
+                             .flex()
+                             .flex_col()
+                             .w_full()
+                             .h(px(notes_h))
+                             .p(px(12.0f))
+                             .gap(px(7.0f))
+                             .rounded(px(9.0f))
+                             .bg(p.canvas)
+                             .border_1()
+                             .border_color(p.card_border)
+                             .overflow_y_scroll()
+                             .track_scroll(handles.update_notes_scroll);
+
+        std::vector<std::string> note_lines;
+        if (info_ptr && !info_ptr->notes.empty()) {
+            std::string_view sv = info_ptr->notes;
+            std::size_t pos = 0;
+            while (pos < sv.size()) {
+                const std::size_t nl = sv.find('\n', pos);
+                std::string_view line = (nl == std::string_view::npos) ? sv.substr(pos) : sv.substr(pos, nl - pos);
+                line = domain::trim_sv(line);
+                if (!line.empty()) {
+                    if (line.starts_with("- ") || line.starts_with("* ")) {
+                        line.remove_prefix(2);
+                        line = domain::trim_sv(line);
+                    } else if (line.starts_with("• ")) {
+                        line.remove_prefix(4);
+                        line = domain::trim_sv(line);
+                    }
+                    if (!line.empty()) {
+                        note_lines.emplace_back(line);
+                    }
+                }
+                if (nl == std::string_view::npos) break;
+                pos = nl + 1;
+            }
+        }
+        if (note_lines.empty()) {
+            note_lines.emplace_back(tr("包含性能优化与问题修复", "Includes performance improvements and bug fixes"));
+        }
+        for (std::size_t i = 0; i < note_lines.size(); ++i) {
+            notes_box.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(px(7.0f))
+                    .flex_shrink_0()
+                    .child(div()
+                               .w(px(4.0f))
+                               .h(px(4.0f))
+                               .mt(px(6.5f))
+                               .flex_shrink_0()
+                               .rounded_full()
+                               .bg(p.muted))
+                    .child(text(note_lines[i]).size(px(12.0f)).color(p.text_secondary)));
+        }
+        body.child(std::move(notes_box));
+
+        if (avail_st) {
+            footer_left.child(
+                div()
+                    .id("upd-btn-skip")
+                    .flex()
+                    .items_center()
+                    .h(px(32.0f))
+                    .px(px(4.0f))
+                    .cursor_pointer()
+                    .on_click([ver = avail_st->info.version, cb = cbs.on_ignore_update_version](
+                                  const ClickEvent&, Window&, App&) {
+                        if (cb) cb(ver);
+                    })
+                    .child(text(tr("忽略此版本", "Skip Version")).size(px(12.0f)).color(p.muted).no_wrap()));
+            footer_right
+                .child(div()
+                           .id("upd-btn-later")
+                           .flex()
+                           .items_center()
+                           .justify_center()
+                           .h(px(32.0f))
+                           .px(px(14.0f))
+                           .rounded(px(7.0f))
+                           .bg(p.card)
+                           .border_1()
+                           .border_color(p.card_border)
+                           .cursor_pointer()
+                           .hover([hv = p.subtle](auto& s) { s.bg(hv); })
+                           .on_click([close_panel](const ClickEvent&, Window&, App&) { close_panel(); })
+                           .child(text(tr("稍后提醒", "Remind Later")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()))
+                .child(div()
+                           .id("upd-btn-download")
+                           .flex()
+                           .items_center()
+                           .justify_center()
+                           .h(px(32.0f))
+                           .px(px(18.0f))
+                           .rounded(px(7.0f))
+                           .bg(p.accent)
+                           .cursor_pointer()
+                           .on_click([cb = cbs.on_start_update_download](const ClickEvent&, Window&, App&) {
+                               if (cb) cb();
+                           })
+                           .child(text(tr("下载更新", "Download")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
+        } else if (dl_st) {
+            const uint64_t eff_tot = std::max(dl_st->total, dl_st->info.asset_size);
+            const int pct_i = (eff_tot > 0)
+                                  ? static_cast<int>(std::clamp((dl_st->downloaded * 100ULL) / eff_tot, 0ULL, 100ULL))
+                                  : 0;
+            std::string left_stats =
+                (eff_tot > 0) ? domain::format_quota(dl_st->downloaded, eff_tot)
+                              : domain::format_bytes(dl_st->downloaded);
+            if (dl_st->speed_bps > 0) {
+                left_stats += " · " + domain::format_speed(dl_st->speed_bps);
+            }
+            std::string right_stats = std::format("{}%", pct_i);
+            if (dl_st->eta_seconds > 0) {
+                if (dl_st->eta_seconds >= 60u) {
+                    const uint32_t mins = (dl_st->eta_seconds + 30u) / 60u;
+                    right_stats += is_zh() ? std::format(" · 约 {} 分", mins) : std::format(" · ~{}m", mins);
+                } else {
+                    right_stats += is_zh() ? std::format(" · 约 {} 秒", dl_st->eta_seconds)
+                                           : std::format(" · ~{}s", dl_st->eta_seconds);
+                }
+            }
+
+            body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap(px(8.0f))
+                    .child(div()
+                               .w_full()
+                               .h(px(6.0f))
+                               .rounded(px(3.0f))
+                               .bg(p.subtle)
+                               .overflow_hidden()
+                               .child(div()
+                                          .h_full()
+                                          .w(pct(static_cast<float>(pct_i)))
+                                          .rounded(px(3.0f))
+                                          .bg(p.accent)))
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .justify_between()
+                               .w_full()
+                               .child(text(left_stats).size(px(11.5f)).color(p.text_secondary).no_wrap())
+                               .child(text(right_stats).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap())));
+
+            footer_left.child(
+                div()
+                    .id("upd-btn-bg")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.0f))
+                    .px(px(14.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.subtle)
+                    .border_1()
+                    .border_color(p.card_border)
+                    .cursor_pointer()
+                    .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
+                    .on_click([close_panel](const ClickEvent&, Window&, App&) { close_panel(); })
+                    .child(text(tr("后台下载", "Background")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()));
+            footer_right.child(
+                div()
+                    .id("upd-btn-cancel-dl")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.0f))
+                    .px(px(16.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.danger_bg)
+                    .border_1()
+                    .border_color(p.danger_border)
+                    .cursor_pointer()
+                    .on_click([cb = cbs.on_cancel_update_download](const ClickEvent&, Window&, App&) {
+                        if (cb) cb();
+                    })
+                    .child(text(tr("取消下载", "Cancel Download")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.danger).no_wrap()));
+        } else if (ready_st) {
+            body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .h(px(36.0f))
+                    .px(px(12.0f))
+                    .gap(px(8.0f))
+                    .rounded(px(8.0f))
+                    .bg(p.success_bg)
+                    .border_1()
+                    .border_color(p.success_border)
+                    .child(render_icon(UiIcon::CheckCircle, p.success, 15.0f))
+                    .child(text(tr("安装包校验通过，重启后自动恢复代理与配置",
+                                   "Package verified — proxy & settings will auto-restore"))
+                               .size(px(12.0f))
+                               .weight(FontWeight::Medium)
+                               .color(p.success)
+                               .ellipsis()));
+
+            footer_left.child(
+                div()
+                    .id("upd-btn-on-exit")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.0f))
+                    .px(px(14.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.card_border)
+                    .cursor_pointer()
+                    .hover([hv = p.subtle](auto& s) { s.bg(hv); })
+                    .on_click([cb = cbs.on_install_update_on_exit](const ClickEvent&, Window&, App&) {
+                        if (cb) cb();
+                    })
+                    .child(text(tr("退出时更新", "Install on Exit")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()));
+            footer_right.child(
+                div()
+                    .id("upd-btn-install-now")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.0f))
+                    .px(px(18.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.accent)
+                    .cursor_pointer()
+                    .on_click([cb = cbs.on_install_update_now](const ClickEvent&, Window&, App&) {
+                        if (cb) cb();
+                    })
+                    .child(text(tr("立即更新并重启", "Update & Restart")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
+        } else if (fail_st) {
+            body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .w_full()
+                    .px(px(12.0f))
+                    .py(px(9.0f))
+                    .gap(px(8.0f))
+                    .rounded(px(8.0f))
+                    .bg(p.danger_bg)
+                    .border_1()
+                    .border_color(p.danger_border)
+                    .child(render_icon(UiIcon::AlertCircle, p.danger, 15.0f))
+                    .child(text(fail_st->message).size(px(12.0f)).color(p.danger).ellipsis()));
+
+            footer_left.child(
+                div()
+                    .id("upd-btn-fail-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.0f))
+                    .px(px(14.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.card_border)
+                    .cursor_pointer()
+                    .hover([hv = p.subtle](auto& s) { s.bg(hv); })
+                    .on_click([close_panel](const ClickEvent&, Window&, App&) { close_panel(); })
+                    .child(text(tr("取消")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()));
+            footer_right.child(
+                div()
+                    .id("upd-btn-retry")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.0f))
+                    .px(px(18.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.accent)
+                    .cursor_pointer()
+                    .on_click([has_info = (info_ptr != nullptr),
+                               dl_cb = cbs.on_start_update_download,
+                               chk_cb = cbs.on_check_update](const ClickEvent&, Window&, App&) {
+                        if (has_info && dl_cb) dl_cb();
+                        else if (chk_cb) chk_cb();
+                    })
+                    .child(text(tr("重试", "Retry")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
+        } else {
+            footer_right.child(
+                div()
+                    .id("upd-btn-close-idle")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.0f))
+                    .px(px(16.0f))
+                    .rounded(px(7.0f))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.card_border)
+                    .cursor_pointer()
+                    .hover([hv = p.subtle](auto& s) { s.bg(hv); })
+                    .on_click([close_panel](const ClickEvent&, Window&, App&) { close_panel(); })
+                    .child(text(tr("取消")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()));
+        }
     }
 
     // Non-modal floating card: .occlude() ONLY on this card; NO backdrop!
@@ -1116,7 +1498,7 @@ cgui::AnyElement render_floating_panel(
             .rounded(px(12.0f))
             .bg(p.card)
             .border_1()
-            .border_color(p.accent_b)
+            .border_color(p.accent_border)
             .shadow(t.shadow_sheet())
             .overflow_hidden()
             .opacity(0.25f + 0.75f * modal_p)
@@ -1124,7 +1506,7 @@ cgui::AnyElement render_floating_panel(
             .occlude()
             .child(std::move(header))
             .child(std::move(body))
-            .child(div().h(px(1.0f)).w_full().bg(p.div))
+            .child(div().h(px(1.0f)).w_full().bg(p.divider))
             .child(div()
                        .flex()
                        .flex_row()

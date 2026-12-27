@@ -1,11 +1,22 @@
 #include "cclash/engine/diagnostics.hpp"
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <Windows.h>
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
@@ -17,10 +28,10 @@
 #include <vector>
 
 #include "cclash/domain/text.hpp"
-#include "cclash/engine/mihomo_client.hpp"
+#include "cclash/engine/kernel_rpc_client.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/net.hpp"
-#include "cclash/infra/win_os.hpp"
+#include "cclash/infra/os.hpp"
 
 namespace cclash::engine {
 
@@ -153,9 +164,79 @@ std::optional<int64_t> days_from_civil(int64_t y, int64_t m, int64_t d) noexcept
     return era * 146097 + doe - 719468;
 }
 
+#ifdef _WIN32
+using DiagSocket = SOCKET;
+constexpr DiagSocket kDiagInvalidSocket = INVALID_SOCKET;
+
+void ensure_diag_sockets() noexcept {
+    static struct WsaOnce {
+        WsaOnce() {
+            WSADATA wsa{};
+            WSAStartup(MAKEWORD(2, 2), &wsa);
+        }
+    } once;
+    (void)once;
+}
+
+void close_diag_socket(DiagSocket s) noexcept {
+    if (s != kDiagInvalidSocket) closesocket(s);
+}
+
+void set_diag_nonblocking(DiagSocket s) noexcept {
+    u_long nb = 1;
+    ioctlsocket(s, FIONBIO, &nb);
+}
+
+bool diag_connect_in_progress() noexcept {
+    return WSAGetLastError() == WSAEWOULDBLOCK;
+}
+
+bool diag_poll_writable(DiagSocket s, int timeout_ms) noexcept {
+    WSAPOLLFD pfd{};
+    pfd.fd = s;
+    pfd.events = POLLWRNORM;
+    if (WSAPoll(&pfd, 1, timeout_ms) <= 0) return false;
+    if (!(pfd.revents & POLLWRNORM) || (pfd.revents & (POLLERR | POLLHUP))) return false;
+    int so_err = 0;
+    int so_len = sizeof(so_err);
+    return getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &so_len) == 0 &&
+           so_err == 0;
+}
+#else
+using DiagSocket = int;
+constexpr DiagSocket kDiagInvalidSocket = -1;
+
+void ensure_diag_sockets() noexcept {}
+
+void close_diag_socket(DiagSocket s) noexcept {
+    if (s != kDiagInvalidSocket) ::close(s);
+}
+
+void set_diag_nonblocking(DiagSocket s) noexcept {
+    const int flags = ::fcntl(s, F_GETFL, 0);
+    if (flags >= 0) {
+        (void)::fcntl(s, F_SETFL, flags | O_NONBLOCK);
+    }
+}
+
+bool diag_connect_in_progress() noexcept {
+    return errno == EINPROGRESS || errno == EWOULDBLOCK;
+}
+
+bool diag_poll_writable(DiagSocket s, int timeout_ms) noexcept {
+    pollfd pfd{};
+    pfd.fd = s;
+    pfd.events = POLLOUT;
+    if (::poll(&pfd, 1, timeout_ms) <= 0) return false;
+    if (!(pfd.revents & POLLOUT) || (pfd.revents & (POLLERR | POLLHUP))) return false;
+    int so_err = 0;
+    socklen_t so_len = sizeof(so_err);
+    return ::getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &so_len) == 0 && so_err == 0;
+}
+#endif
+
 bool raw_tcp_reachable(const std::string& server, uint16_t port) {
-    WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    ensure_diag_sockets();
 
     addrinfo hints{};
     hints.ai_socktype = SOCK_STREAM;
@@ -182,36 +263,32 @@ bool raw_tcp_reachable(const std::string& server, uint16_t port) {
         }
     }
 
-    SOCKET s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (s != INVALID_SOCKET) {
-        u_long nb = 1;
-        ioctlsocket(s, FIONBIO, &nb);
-        const int rc = connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen));
+    DiagSocket s = ::socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (s != kDiagInvalidSocket) {
+        set_diag_nonblocking(s);
+        const int rc = ::connect(s, res->ai_addr, static_cast<int>(res->ai_addrlen));
         if (rc == 0) {
             ok = true;
-        } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
-            WSAPOLLFD pfd{};
-            pfd.fd = s;
-            pfd.events = POLLWRNORM;
-            if (WSAPoll(&pfd, 1, 2000) > 0 && (pfd.revents & POLLWRNORM) && !(pfd.revents & (POLLERR | POLLHUP))) {
-                int so_err = 0;
-                int so_len = sizeof(so_err);
-                if (getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&so_err), &so_len) == 0 && so_err == 0) {
-                    ok = true;
-                }
-            }
+        } else if (diag_connect_in_progress()) {
+            ok = diag_poll_writable(s, 2000);
         }
-        closesocket(s);
+        close_diag_socket(s);
     }
     freeaddrinfo(res);
     return ok;
 }
 
 std::optional<std::string> get_env_str(const char* name) {
-    char buf[512]{};
-    const DWORD n = GetEnvironmentVariableA(name, buf, static_cast<DWORD>(sizeof(buf)));
-    if (n > 0 && n < sizeof(buf)) {
-        std::string t = trim_copy(std::string_view(buf, n));
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+    const char* val = std::getenv(name);
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    if (val && val[0] != '\0') {
+        std::string t = trim_copy(val);
         if (!t.empty()) return t;
     }
     return std::nullopt;
@@ -626,14 +703,14 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
     std::vector<DiagnosisCheck> checks;
 
     // Layer 1: Core & local port
-    std::optional<ClashApiClient> live_client;
+    std::optional<KernelRpcClient> live_client;
     {
         const uint16_t port = input.settings.mixed_port;
         const bool port_open = infra::wait_for_local_port(port, std::chrono::milliseconds(250));
         signals.mixed_port_open = port_open;
         std::string version_label;
         if (input.controller_addr && !input.controller_addr->empty()) {
-            if (auto api = ClashApiClient::create(*input.controller_addr, input.controller_secret)) {
+            if (auto api = KernelRpcClient::create(*input.controller_addr, input.controller_secret)) {
                 if (auto ver = api->get_version()) {
                     if (auto cfg = api->get_configs_summary()) {
                         signals.mode = cfg->mode;
@@ -653,7 +730,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
             chk.status = CheckStatus::Pass;
             chk.detail = std::format("{} · :{}", version_label, port);
         } else if (signals.core_running) {
-            chk.status = CheckStatus::Warn;
+            chk.status = CheckStatus::Warning;
             chk.detail = zh ? std::format("{} · :{} 未监听", version_label, port)
                             : std::format("{} · :{} closed", version_label, port);
         } else {
@@ -698,7 +775,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                     }
                 } else if (const auto loop_port = extract_loopback_port(srv)) {
                     if (infra::wait_for_local_port(*loop_port, std::chrono::milliseconds(120))) {
-                        chk.status = CheckStatus::Warn;
+                        chk.status = CheckStatus::Warning;
                         chk.detail = zh ? std::format("其他本地代理: {}", srv)
                                         : std::format("Other local: {}", srv);
                     } else {
@@ -709,7 +786,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                     }
                 } else {
                     signals.corporate_proxy_detected = srv;
-                    chk.status = CheckStatus::Warn;
+                    chk.status = CheckStatus::Warning;
                     chk.detail = zh ? std::format("外部代理: {}", srv)
                                     : std::format("External: {}", srv);
                 }
@@ -717,7 +794,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                 chk.status = CheckStatus::Pass;
                 chk.detail = "TUN";
             } else {
-                chk.status = CheckStatus::Warn;
+                chk.status = CheckStatus::Warning;
                 chk.detail = tx("未开启", "Off");
             }
         }
@@ -781,8 +858,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
 
     // Concurrent Layers 2 & 3
     auto fut_dns = std::async(std::launch::async, [&]() {
-        WSADATA wsa{};
-        WSAStartup(MAKEWORD(2, 2), &wsa);
+        ensure_diag_sockets();
         bool dns_failed = true;
         bool dns_hijacked = false;
         std::optional<uint32_t> dns_ms;
@@ -818,7 +894,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
         }
         DiagnosisCheck chk{"dns", "network", tx("DNS 解析", "DNS Resolution"),
                            (dns_failed || dns_hijacked) ? CheckStatus::Fail
-                           : (dns_ms && *dns_ms > 400)  ? CheckStatus::Warn
+                           : (dns_ms && *dns_ms > 400)  ? CheckStatus::Warning
                                                         : CheckStatus::Pass,
                            dns_ms, detail};
         emit(chk);
@@ -835,7 +911,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
             req.proxy_kind = infra::HttpProxyKind::BypassProxy;
             req.max_redirects = 0;
             req.timeout_ms = 2500;
-            req.headers.emplace_back("User-Agent", "cclash/0.1.2");
+            req.headers.emplace_back("User-Agent", "cclash/0.2.0");
             const auto t0 = std::chrono::steady_clock::now();
             if (auto resp = infra::http_request(req)) {
                 const auto ms = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -880,7 +956,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                 req.proxy_kind = infra::HttpProxyKind::BypassProxy;
                 req.max_redirects = 1;
                 req.timeout_ms = 3000;
-                req.headers.emplace_back("User-Agent", "cclash/0.1.2");
+                req.headers.emplace_back("User-Agent", "cclash/0.2.0");
                 const auto t0 = std::chrono::steady_clock::now();
                 auto resp = infra::http_request(req);
                 if (resp) {
@@ -928,7 +1004,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
         DiagnosisCheck https_chk{
             "direct_https", "network", tx("直连互联网", "Direct Internet"),
             (best.offline || best.tls_err) ? CheckStatus::Fail
-            : (best.ms && *best.ms > kHighDirectLatencyMs) ? CheckStatus::Warn
+            : (best.ms && *best.ms > kHighDirectLatencyMs) ? CheckStatus::Warning
                                                            : CheckStatus::Pass,
             best.ms, best.detail};
         emit(https_chk);
@@ -1073,7 +1149,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
         if (cur_delay) {
             res.current_delay_ms = *cur_delay;
             DiagnosisCheck chk{"current_node", "subscription", tx("当前节点", "Current Node"),
-                               (*cur_delay > kElevatedLatencyMs) ? CheckStatus::Warn : CheckStatus::Pass,
+                               (*cur_delay > kElevatedLatencyMs) ? CheckStatus::Warning : CheckStatus::Pass,
                                *cur_delay, truncate_utf8(now, 24)};
             emit(chk);
             res.checks.push_back(std::move(chk));
@@ -1131,7 +1207,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                                            : (zh ? std::format("0/{} 可用", res.sampled_total)
                                                  : std::format("0/{} ok", res.sampled_total));
             const CheckStatus st = (res.sampled_ok == 0) ? CheckStatus::Fail
-                                   : (res.sampled_ok * 2 < res.sampled_total) ? CheckStatus::Warn
+                                   : (res.sampled_ok * 2 < res.sampled_total) ? CheckStatus::Warning
                                                                               : CheckStatus::Pass;
             DiagnosisCheck chk{"sample_nodes", "subscription", tx("其他节点抽检", "Sample Nodes"), st,
                                res.best_alt ? std::optional<uint32_t>(res.best_alt->second) : std::nullopt, detail};
@@ -1171,7 +1247,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                 res.raw_tcp_ok = ok_n;
                 DiagnosisCheck chk{"port_contrast", "network", tx("节点 TCP 连通性", "Node TCP Reachability"),
                                    (ok_n == 0) ? CheckStatus::Fail
-                                   : (ok_n < targets.size()) ? CheckStatus::Warn
+                                   : (ok_n < targets.size()) ? CheckStatus::Warning
                                                              : CheckStatus::Pass,
                                    std::nullopt,
                                    zh ? std::format("{}/{} TCP 连通", ok_n, targets.size())
@@ -1225,6 +1301,185 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
             std::chrono::steady_clock::now() - started)
             .count());
     return report;
+}
+
+std::span<const domain::WebsiteProbeTarget> default_mainstream_websites() noexcept {
+    using C = domain::WebsiteCategory;
+    static const std::array<domain::WebsiteProbeTarget, 32> kTargets = {{
+        // Domestic (6, overseas=false)
+        {"baidu",       "百度",         "Baidu",          "baidu.com",            "https://www.baidu.com/",                   C::Domestic, false, false},
+        {"bilibili",    "哔哩哔哩",     "Bilibili",       "bilibili.com",         "https://www.bilibili.com/",                C::Domestic, false, false},
+        {"wechat",      "微信",         "WeChat",         "weixin.qq.com",        "https://weixin.qq.com/",                   C::Domestic, false, false},
+        {"taobao",      "淘宝",         "Taobao",         "taobao.com",           "https://www.taobao.com/",                  C::Domestic, false, false},
+        {"zhihu",       "知乎",         "Zhihu",          "zhihu.com",            "https://www.zhihu.com/",                   C::Domestic, false, false},
+        {"netease",     "网易云音乐",   "NetEase Music",  "music.163.com",        "https://music.163.com/",                   C::Domestic, false, false},
+        // AI (5, overseas=true)
+        {"chatgpt",     "ChatGPT",      "ChatGPT",        "chatgpt.com",          "https://chatgpt.com/",                     C::Ai,       true,  true},
+        {"claude",      "Claude",       "Claude",         "claude.ai",            "https://claude.ai/",                       C::Ai,       true,  true},
+        {"gemini",      "Gemini",       "Gemini",         "gemini.google.com",    "https://gemini.google.com/",               C::Ai,       true,  true},
+        {"perplexity",  "Perplexity",   "Perplexity",     "perplexity.ai",        "https://www.perplexity.ai/",               C::Ai,       true,  false},
+        {"huggingface", "Hugging Face", "Hugging Face",   "huggingface.co",       "https://huggingface.co/",                  C::Ai,       true,  false},
+        // Dev (6)
+        {"github",      "GitHub",       "GitHub",         "github.com",           "https://github.com/",                      C::Dev,      true,  false},
+        {"cloudflare",  "Cloudflare",   "Cloudflare",     "cloudflare.com",       "https://www.cloudflare.com/cdn-cgi/trace", C::Dev,      true,  false},
+        {"docker",      "Docker Hub",   "Docker Hub",     "hub.docker.com",       "https://hub.docker.com/",                  C::Dev,      true,  false},
+        {"npm",         "npm",          "npm",            "registry.npmjs.org",   "https://registry.npmjs.org/",              C::Dev,      true,  false},
+        {"pypi",        "PyPI",         "PyPI",           "pypi.org",             "https://pypi.org/",                        C::Dev,      true,  false},
+        {"apple",       "Apple",        "Apple",          "apple.com",            "https://www.apple.com/",                   C::Dev,      false, false},
+        // Media (4, overseas=true)
+        {"youtube",     "YouTube",      "YouTube",        "youtube.com",          "https://www.youtube.com/generate_204",     C::Media,    true,  false},
+        {"netflix",     "Netflix",      "Netflix",        "netflix.com",          "https://www.netflix.com/",                 C::Media,    true,  true},
+        {"spotify",     "Spotify",      "Spotify",        "spotify.com",          "https://open.spotify.com/",                C::Media,    true,  true},
+        {"twitch",      "Twitch",       "Twitch",         "twitch.tv",            "https://www.twitch.tv/",                   C::Media,    true,  false},
+        // Social (4, overseas=true)
+        {"google",      "Google",       "Google",         "google.com",           "https://www.google.com/generate_204",      C::Social,   true,  false},
+        {"x",           "X",            "X",              "x.com",                "https://x.com/",                           C::Social,   true,  false},
+        {"telegram",    "Telegram",     "Telegram",       "telegram.org",         "https://telegram.org/",                    C::Social,   true,  false},
+        {"reddit",      "Reddit",       "Reddit",         "reddit.com",           "https://www.reddit.com/",                  C::Social,   true,  false},
+        // Gaming (3, overseas=true)
+        {"steam",       "Steam",        "Steam",          "steampowered.com",     "https://store.steampowered.com/",          C::Gaming,   true,  false},
+        {"discord",     "Discord",      "Discord",        "discord.com",          "https://discord.com/",                     C::Gaming,   true,  false},
+        {"epic",        "Epic Games",   "Epic Games",     "store.epicgames.com",  "https://store.epicgames.com/",             C::Gaming,   true,  false},
+        // Academic (4, overseas=true)
+        {"scholar",     "Google 学术",  "Google Scholar", "scholar.google.com",   "https://scholar.google.com/",              C::Academic, true,  false},
+        {"arxiv",       "arXiv",        "arXiv",          "arxiv.org",            "https://arxiv.org/",                       C::Academic, true,  false},
+        {"ieee",        "IEEE Xplore",  "IEEE Xplore",    "ieeexplore.ieee.org",  "https://ieeexplore.ieee.org/",             C::Academic, true,  false},
+        {"wikipedia",   "Wikipedia",    "Wikipedia",      "wikipedia.org",        "https://www.wikipedia.org/",               C::Academic, true,  false},
+    }};
+    return kTargets;
+}
+
+domain::WebsiteProbeStatus classify_website_http_status(
+    uint16_t http_status,
+    bool geo_sensitive) noexcept {
+    if (http_status == 0 || http_status == 408 || http_status >= 500) {
+        return domain::WebsiteProbeStatus::Timeout;
+    }
+    if (http_status == 451 || (geo_sensitive && http_status == 403)) {
+        return domain::WebsiteProbeStatus::GeoRestricted;
+    }
+    return domain::WebsiteProbeStatus::Reachable;
+}
+
+domain::WebsiteProbeResult probe_single_website(
+    const domain::WebsiteProbeTarget& target,
+    std::optional<uint16_t> local_proxy_port,
+    uint32_t timeout_ms) {
+    domain::WebsiteProbeResult result;
+    result.id = target.id;
+    result.status = domain::WebsiteProbeStatus::Timeout;
+
+    infra::HttpRequest req;
+    req.method = "HEAD";
+    req.url = target.probe_url;
+    req.timeout_ms = std::clamp<uint32_t>(timeout_ms, 500u, 15000u);
+    req.max_redirects = 2u;
+    req.max_response_bytes = 8192u;
+    req.https_only = false;
+    req.headers.emplace_back(
+        "User-Agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+
+    bool loopback_target = false;
+    {
+        std::string_view u = target.probe_url;
+        if (const auto scheme = u.find("://"); scheme != std::string_view::npos) {
+            u.remove_prefix(scheme + 3);
+        }
+        if (const auto slash = u.find('/'); slash != std::string_view::npos) {
+            u = u.substr(0, slash);
+        }
+        if (!u.empty() && u.front() == '[') {
+            if (const auto rb = u.find(']'); rb != std::string_view::npos) {
+                u = u.substr(1, rb - 1);
+            }
+        } else if (const auto colon = u.rfind(':'); colon != std::string_view::npos) {
+            u = u.substr(0, colon);
+        }
+        loopback_target = domain::is_loopback_host(u);
+    }
+
+    if (local_proxy_port && *local_proxy_port > 0 && !loopback_target) {
+        req.proxy_kind = infra::HttpProxyKind::NamedProxy;
+        req.proxy_host_port = std::format("127.0.0.1:{}", *local_proxy_port);
+    } else {
+        req.proxy_kind = infra::HttpProxyKind::BypassProxy;
+    }
+
+    auto execute_once = [&](const infra::HttpRequest& r)
+        -> std::pair<std::expected<infra::HttpResponse, infra::HttpError>, uint32_t> {
+        const auto t0 = std::chrono::steady_clock::now();
+        auto resp = infra::http_request(r);
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0)
+            .count();
+        const uint32_t ms = static_cast<uint32_t>(std::max<int64_t>(1, elapsed));
+        return {std::move(resp), ms};
+    };
+
+    auto [resp, ms] = execute_once(req);
+    if (resp && (resp->status_code == 405 || resp->status_code == 501)) {
+        req.method = "GET";
+        auto retry = execute_once(req);
+        resp = std::move(retry.first);
+        ms = retry.second;
+    }
+
+    if (!resp) {
+        result.status = domain::WebsiteProbeStatus::Timeout;
+        result.http_status = 0;
+        result.latency_ms = 0;
+        return result;
+    }
+
+    result.http_status = resp->status_code;
+    result.status = classify_website_http_status(resp->status_code, target.geo_sensitive);
+    result.latency_ms = (result.status == domain::WebsiteProbeStatus::Timeout) ? 0u : ms;
+    return result;
+}
+
+std::vector<domain::WebsiteProbeResult> probe_websites_batch(
+    std::span<const domain::WebsiteProbeTarget> targets,
+    std::optional<uint16_t> local_proxy_port,
+    const std::function<void(const domain::WebsiteProbeResult&)>& on_each,
+    uint32_t timeout_ms,
+    std::size_t max_concurrency) {
+    std::vector<domain::WebsiteProbeResult> results(targets.size());
+    if (targets.empty()) return results;
+
+    const std::size_t worker_count = std::clamp<std::size_t>(
+        max_concurrency == 0u ? 8u : max_concurrency, 1u, targets.size());
+    std::atomic<std::size_t> next_idx{0u};
+    std::mutex cb_mu;
+
+    std::vector<std::thread> workers;
+    workers.reserve(worker_count);
+    for (std::size_t w = 0; w < worker_count; ++w) {
+        workers.emplace_back([&]() {
+            for (;;) {
+                const std::size_t i = next_idx.fetch_add(1u, std::memory_order_relaxed);
+                if (i >= targets.size()) break;
+                auto r = probe_single_website(targets[i], local_proxy_port, timeout_ms);
+                results[i] = r;
+                if (on_each) {
+                    std::lock_guard lk(cb_mu);
+                    on_each(r);
+                }
+            }
+        });
+    }
+    for (auto& th : workers) {
+        if (th.joinable()) th.join();
+    }
+    return results;
+}
+
+std::vector<domain::WebsiteProbeResult> probe_mainstream_websites(
+    std::optional<uint16_t> local_proxy_port,
+    const std::function<void(const domain::WebsiteProbeResult&)>& on_each,
+    uint32_t timeout_ms) {
+    return probe_websites_batch(default_mainstream_websites(), local_proxy_port, on_each, timeout_ms, 8u);
 }
 
 } // namespace cclash::engine

@@ -1,6 +1,6 @@
 #include "cclash/domain/text.hpp"
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/domain/i18n.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,10 +13,14 @@
 #include <vector>
 
 import cgui.kit;
+import cclash.ui.common;
 
 #include "ui_internal.hpp"
 
 namespace cclash::ui {
+
+using cclash::i18n::is_zh;
+using cclash::i18n::tr;
 
 namespace {
 
@@ -63,7 +67,7 @@ std::string concise_dns_address(std::string_view raw) {
 // ============================================================================
 
 cgui::AnyElement render_dns_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -98,7 +102,7 @@ cgui::AnyElement render_dns_view(
             .rounded(px(12.0f))
             .bg(p.card)
             .border_1()
-            .border_color(p.card_b)
+            .border_color(p.card_border)
             .child(div()
                        .flex()
                        .flex_row()
@@ -112,7 +116,7 @@ cgui::AnyElement render_dns_view(
                                   .child(text(tr("接管", "Takeover")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap())
                                   .child(cclash_toggle(window, "dns-sw-takeover", dns.takeover_enabled, p, p.accent,
                                                        cbs.on_dns_set_takeover)))
-                       .child(div().w(px(1.0f)).h(px(16.0f)).bg(p.div))
+                       .child(div().w(px(1.0f)).h(px(16.0f)).bg(p.divider))
                        .child(cclash_segmented(
                            window, "dns-enh-seg", enh_lbls,
                            dns.enhanced_mode == domain::DnsEnhancedMode::RedirHost ? 1u : 0u,
@@ -120,7 +124,7 @@ cgui::AnyElement render_dns_view(
                            [cb = cbs.on_dns_set_enhanced_mode](std::size_t idx) {
                                if (cb) cb(idx == 1u ? domain::DnsEnhancedMode::RedirHost : domain::DnsEnhancedMode::FakeIp);
                            }))
-                       .child(div().w(px(1.0f)).h(px(16.0f)).bg(p.div))
+                       .child(div().w(px(1.0f)).h(px(16.0f)).bg(p.divider))
                        .child(div()
                                   .flex()
                                   .flex_row()
@@ -155,7 +159,7 @@ cgui::AnyElement render_dns_view(
                                   .on_click([cb = cbs.on_dns_run_probe](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(cicon(CIcon::Bolt, p.on_accent, 13.5f))
+                                  .child(render_icon(UiIcon::Bolt, p.on_accent, 13.5f))
                                   .child(text(dns.probing_all ? tr("测速中", "Testing") : tr("测速", "Test"))
                                              .size(px(11.5f))
                                              .weight(FontWeight::SemiBold)
@@ -176,7 +180,7 @@ cgui::AnyElement render_dns_view(
                         .rounded(px(12.0f))
                         .bg(p.card)
                         .border_1()
-                        .border_color(p.card_b)
+                        .border_color(p.card_border)
                         .overflow_hidden()
                         .child(div()
                                    .flex()
@@ -187,7 +191,7 @@ cgui::AnyElement render_dns_view(
                                    .h(px(38.0f))
                                    .px(px(16.0f))
                                    .border_b_1()
-                                   .border_color(p.div)
+                                   .border_color(p.divider)
                                    .child(text(title).size(px(13.0f)).weight(FontWeight::Bold).color(p.text).no_wrap()));
 
         for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -195,11 +199,11 @@ cgui::AnyElement render_dns_view(
 
             AnyElement status_el;
             if (r.probing) {
-                status_el = status_pill(tr("测速中", "Testing"), p.accent_soft, p.accent, p.accent_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
+                status_el = status_pill(tr("测速中", "Testing"), p.accent_soft, p.accent, p.accent_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
             } else if (r.polluted) {
-                status_el = status_pill(tr("受污染", "Polluted"), p.danger_bg, p.danger, p.danger_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
+                status_el = status_pill(tr("受污染", "Polluted"), p.danger_bg, p.danger, p.danger_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
             } else if (r.delay_ms < 0) {
-                status_el = status_pill(tr("超时", "Timeout"), p.danger_bg, p.danger, p.danger_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
+                status_el = status_pill(tr("超时", "Timeout"), p.danger_bg, p.danger, p.danger_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
             } else if (r.delay_ms > 0) {
                 status_el = into_any_element(
                     text(format_delay(r.delay_ms))
@@ -236,7 +240,7 @@ cgui::AnyElement render_dns_view(
                             ev.stop_propagation();
                             if (cb) cb(id);
                         })
-                        .child(cicon(CIcon::Close, p.muted, 11.5f)));
+                        .child(render_icon(UiIcon::Close, p.muted, 11.5f)));
             }
 
             auto row_el =
@@ -256,7 +260,7 @@ cgui::AnyElement render_dns_view(
                                   const ClickEvent&, Window&, App&) {
                         if (cb) cb(id, next);
                     });
-            if (i > 0) row_el.border_t_1().border_color(p.div);
+            if (i > 0) row_el.border_t_1().border_color(p.divider);
 
             row_el.child(div()
                              .flex()
@@ -275,9 +279,9 @@ cgui::AnyElement render_dns_view(
                                         .rounded(px(5.0f))
                                         .bg(r.enabled ? p.accent : p.card)
                                         .border_1()
-                                        .border_color(r.enabled ? p.accent : p.card_b)
+                                        .border_color(r.enabled ? p.accent : p.card_border)
                                         .when(r.enabled, [&](auto& d) {
-                                            d.child(cicon(CIcon::Check, p.on_accent, 11.0f));
+                                            d.child(render_icon(UiIcon::Check, p.on_accent, 11.0f));
                                         }))
                              .child(div()
                                         .flex()
@@ -294,13 +298,13 @@ cgui::AnyElement render_dns_view(
                                                    .child(text(r.name)
                                                               .size(px(12.5f))
                                                               .weight(FontWeight::SemiBold)
-                                                              .color(r.enabled ? p.text : p.sec)
+                                                              .color(r.enabled ? p.text : p.text_secondary)
                                                               .no_wrap())
                                                    .child(status_pill(
                                                        r.protocol_tag,
                                                        r.enabled ? p.accent_soft : p.subtle,
-                                                       r.enabled ? p.accent : p.sec,
-                                                       r.enabled ? p.accent_b : p.card_b,
+                                                       r.enabled ? p.accent : p.text_secondary,
+                                                       r.enabled ? p.accent_border : p.card_border,
                                                        p, true, 17.0f, 6.0f, 4.0f, 9.5f)))
                                         .child(text(concise_dns_address(r.address))
                                                    .size(px(11.0f))
@@ -323,7 +327,7 @@ cgui::AnyElement render_dns_view(
                 .py(px(10.0f))
                 .gap(px(8.0f))
                 .border_t_1()
-                .border_color(p.div)
+                .border_color(p.divider)
                 .child(div()
                            .flex_1()
                            .min_w(px(0.0f))
@@ -343,7 +347,7 @@ cgui::AnyElement render_dns_view(
                            .rounded(px(7.0f))
                            .bg(p.accent_soft)
                            .border_1()
-                           .border_color(p.accent_b)
+                           .border_color(p.accent_border)
                            .cursor_pointer()
                            .on_click([is_domestic, input_ent, cb = cbs.on_dns_add_upstream](
                                          const ClickEvent&, Window& w, App& a) {
@@ -392,7 +396,7 @@ cgui::AnyElement render_dns_view(
                 .rounded(px(6.0f))
                 .bg(p.subtle)
                 .border_1()
-                .border_color(p.card_b)
+                .border_color(p.card_border)
                 .child(text(dom).size(px(11.0f)).color(p.text).no_wrap())
                 .child(div()
                            .id(ElementId::indexed("dns-fip-del", i))
@@ -407,7 +411,7 @@ cgui::AnyElement render_dns_view(
                            .on_click([dom, cb = cbs.on_dns_remove_fakeip_filter](const ClickEvent&, Window&, App&) {
                                if (cb) cb(dom);
                            })
-                           .child(cicon(CIcon::Close, p.muted, 10.0f))));
+                           .child(render_icon(UiIcon::Close, p.muted, 10.0f))));
     }
 
     auto fakeip_card =
@@ -419,7 +423,7 @@ cgui::AnyElement render_dns_view(
             .rounded(px(12.0f))
             .bg(p.card)
             .border_1()
-            .border_color(p.card_b)
+            .border_color(p.card_border)
             .overflow_hidden()
             .child(div()
                        .flex()
@@ -430,7 +434,7 @@ cgui::AnyElement render_dns_view(
                        .h(px(38.0f))
                        .px(px(16.0f))
                        .border_b_1()
-                       .border_color(p.div)
+                       .border_color(p.divider)
                        .child(text(tr("Fake-IP 豁免", "Fake-IP Filter")).size(px(13.0f)).weight(FontWeight::Bold).color(p.text).no_wrap())
                        .child(div()
                                   .id("dns-fip-reset")
@@ -442,13 +446,13 @@ cgui::AnyElement render_dns_view(
                                   .rounded(px(6.0f))
                                   .bg(p.subtle)
                                   .border_1()
-                                  .border_color(p.card_b)
+                                  .border_color(p.card_border)
                                   .cursor_pointer()
                                   .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                                   .on_click([cb = cbs.on_dns_reset_fakeip_filter](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(text(tr("重置")).size(px(11.0f)).weight(FontWeight::Medium).color(p.sec).no_wrap())))
+                                  .child(text(tr("重置")).size(px(11.0f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())))
             .child(div()
                        .flex()
                        .flex_col()
@@ -481,7 +485,7 @@ cgui::AnyElement render_dns_view(
                                              .rounded(px(7.0f))
                                              .bg(p.accent_soft)
                                              .border_1()
-                                             .border_color(p.accent_b)
+                                             .border_color(p.accent_border)
                                              .cursor_pointer()
                                              .on_click([ent = handles.dns_fakeip_input, cb = cbs.on_dns_add_fakeip_filter](
                                                            const ClickEvent&, Window& w, App& a) {
@@ -520,7 +524,7 @@ cgui::AnyElement render_dns_view(
 // ============================================================================
 
 cgui::AnyElement render_sync_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -536,22 +540,22 @@ cgui::AnyElement render_sync_view(
     (void)app;
 
     const auto& sp = vm.sync_page;
-    const Hsla dot_col = sp.connected ? p.ok : (sp.configured ? p.warn : p.muted);
+    const Hsla dot_col = sp.connected ? p.success : (sp.configured ? p.warn : p.muted);
     const std::string_view url_lbl =
         sp.url_display.empty() ? tr("未配置 · 点击连接", "Not set · Click to connect") : std::string_view{sp.url_display};
 
     auto icon_action_btn = [&](std::string_view id,
                                std::string_view tooltip_key,
                                std::string_view tooltip_lbl,
-                               CIcon ic,
+                               UiIcon ic,
                                int kind /* 0=subtle, 1=card_pull, 2=primary_accent */,
                                std::function<void()> fn) {
         const bool is_hov = (handles.sync_hovered_action == tooltip_key);
         const Hsla btn_bg = (kind == 2)
                                 ? p.accent
                                 : ((kind == 1) ? (is_hov ? p.accent_soft : p.card) : p.subtle);
-        const Hsla btn_bd = (kind == 1 && is_hov) ? p.accent_b : p.card_b;
-        const Hsla ic_col = (kind == 2) ? p.on_accent : ((kind == 1) ? p.accent : p.sec);
+        const Hsla btn_bd = (kind == 1 && is_hov) ? p.accent_border : p.card_border;
+        const Hsla ic_col = (kind == 2) ? p.on_accent : ((kind == 1) ? p.accent : p.text_secondary);
 
         auto btn = div()
                        .id(id)
@@ -578,11 +582,11 @@ cgui::AnyElement render_sync_view(
                        .on_click([fn = std::move(fn)](const ClickEvent&, Window&, App&) {
                            if (fn) fn();
                        })
-                       .child(cicon(ic, ic_col, 15.0f));
+                       .child(render_icon(ic, ic_col, 15.0f));
         if (kind == 0) {
             btn.border_1().border_color(btn_bd).hover([hv = p.nav_active](auto& s) { s.bg(hv); });
         } else if (kind == 1) {
-            btn.border_1().border_color(btn_bd).hover([hv = p.accent_soft, bd = p.accent_b](auto& s) {
+            btn.border_1().border_color(btn_bd).hover([hv = p.accent_soft, bd = p.accent_border](auto& s) {
                 s.bg(hv).border_color(bd);
             });
         }
@@ -602,7 +606,7 @@ cgui::AnyElement render_sync_view(
                                 .px(px(9.0f))
                                 .rounded(px(6.0f))
                                 .bg(p.is_dark ? p.card : hex(0x181A1F))
-                                .when(p.is_dark, [&](auto& d) { d.border_1().border_color(p.card_b); })
+                                .when(p.is_dark, [&](auto& d) { d.border_1().border_color(p.card_border); })
                                 .child(text(tooltip_lbl)
                                            .size(px(11.0f))
                                            .weight(FontWeight::Medium)
@@ -637,7 +641,7 @@ cgui::AnyElement render_sync_view(
             .rounded(px(12.0f))
             .bg(p.card)
             .border_1()
-            .border_color(p.card_b)
+            .border_color(p.card_border)
             .child(div()
                        .flex()
                        .flex_row()
@@ -663,7 +667,7 @@ cgui::AnyElement render_sync_view(
                                   .rounded(px(7.0f))
                                   .bg(p.subtle)
                                   .border_1()
-                                  .border_color(p.card_b)
+                                  .border_color(p.card_border)
                                   .cursor_pointer()
                                   .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                                   .on_click([url = vm.settings.webdav_url, user = vm.settings.webdav_username,
@@ -678,20 +682,20 @@ cgui::AnyElement render_sync_view(
                                   })
                                   .child(text(url_lbl)
                                              .size(px(11.5f))
-                                             .color(sp.url_display.empty() ? p.sec : p.text)
+                                             .color(sp.url_display.empty() ? p.text_secondary : p.text)
                                              .ellipsis())
-                                  .child(cicon(CIcon::EditPen, p.sec, 12.5f))))
+                                  .child(render_icon(UiIcon::EditPen, p.text_secondary, 12.5f))))
             .child(div()
                        .flex()
                        .flex_row()
                        .items_center()
                        .gap(px(6.0f))
                        .flex_shrink_0()
-                       .child(icon_action_btn("sync-btn-exp", "exp", tr("导出"), CIcon::ExportBox, 0, cbs.on_export_backup))
-                       .child(icon_action_btn("sync-btn-res", "res", tr("恢复"), CIcon::ImportFolder, 0, cbs.on_restore_backup))
-                       .child(div().w(px(1.0f)).h(px(16.0f)).mx(px(4.0f)).bg(p.div))
-                       .child(icon_action_btn("sync-btn-pull", "pull", tr("拉取"), CIcon::CloudPull, 1, cbs.on_webdav_pull))
-                       .child(icon_action_btn("sync-btn-push", "push", tr("上传"), CIcon::CloudPush, 2, cbs.on_webdav_push)));
+                       .child(icon_action_btn("sync-btn-exp", "exp", tr("导出"), UiIcon::ExportBox, 0, cbs.on_export_backup))
+                       .child(icon_action_btn("sync-btn-res", "res", tr("恢复"), UiIcon::ImportFolder, 0, cbs.on_restore_backup))
+                       .child(div().w(px(1.0f)).h(px(16.0f)).mx(px(4.0f)).bg(p.divider))
+                       .child(icon_action_btn("sync-btn-pull", "pull", tr("拉取"), UiIcon::CloudPull, 1, cbs.on_webdav_pull))
+                       .child(icon_action_btn("sync-btn-push", "push", tr("上传"), UiIcon::CloudPush, 2, cbs.on_webdav_push)));
 
     // 2) Snapshots Section
     auto col = div()
@@ -722,7 +726,7 @@ cgui::AnyElement render_sync_view(
                 .rounded(px(12.0f))
                 .bg(p.card)
                 .border_1()
-                .border_color(p.card_b)
+                .border_color(p.card_border)
                 .child(text(tr("暂无同步快照", "No sync snapshots yet")).size(px(12.5f)).color(p.muted))
                 .child(div()
                            .id("sync-open-dir")
@@ -734,7 +738,7 @@ cgui::AnyElement render_sync_view(
                            .rounded(px(7.0f))
                            .bg(p.subtle)
                            .border_1()
-                           .border_color(p.card_b)
+                           .border_color(p.card_border)
                            .cursor_pointer()
                            .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                            .on_click([cb = cbs.on_open_config_dir](const ClickEvent&, Window&, App&) {
@@ -762,11 +766,11 @@ cgui::AnyElement render_sync_view(
                     .child(status_pill(
                         snap.is_cloud ? tr("云端", "Cloud") : tr("本地", "Local"),
                         snap.is_cloud ? p.accent_soft : p.subtle,
-                        snap.is_cloud ? p.accent : p.sec,
-                        snap.is_cloud ? p.accent_b : p.card_b,
+                        snap.is_cloud ? p.accent : p.text_secondary,
+                        snap.is_cloud ? p.accent_border : p.card_border,
                         p, false, 20.0f, 7.0f, 5.0f, 10.5f));
             if (snap.is_latest) {
-                title_row.child(status_pill(tr("最新", "Latest"), p.ok_bg, p.ok, p.ok_b, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
+                title_row.child(status_pill(tr("最新", "Latest"), p.success_bg, p.success, p.success_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f));
             }
 
             auto meta_row =
@@ -798,14 +802,14 @@ cgui::AnyElement render_sync_view(
                         .rounded(px(7.0f))
                         .bg(p.subtle)
                         .border_1()
-                        .border_color(p.card_b)
+                        .border_color(p.card_border)
                         .cursor_pointer()
                         .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                         .on_click([id = snap.id, cb = cbs.on_sync_export_snapshot](
                                       const ClickEvent&, Window&, App&) {
                             if (cb) cb(id);
                         })
-                        .child(cicon(CIcon::ExportBox, p.sec, 14.0f)));
+                        .child(render_icon(UiIcon::ExportBox, p.text_secondary, 14.0f)));
             } else {
                 snap_actions.child(
                     div()
@@ -818,14 +822,14 @@ cgui::AnyElement render_sync_view(
                         .rounded(px(7.0f))
                         .bg(p.subtle)
                         .border_1()
-                        .border_color(p.card_b)
+                        .border_color(p.card_border)
                         .cursor_pointer()
                         .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                         .on_click([id = snap.id, cb = cbs.on_sync_restore_snapshot](
                                       const ClickEvent&, Window&, App&) {
                             if (cb) cb(id);
                         })
-                        .child(cicon(CIcon::RestoreHistory, p.sec, 14.0f)));
+                        .child(render_icon(UiIcon::RestoreHistory, p.text_secondary, 14.0f)));
             }
             snap_actions.child(
                 div()
@@ -838,14 +842,14 @@ cgui::AnyElement render_sync_view(
                     .rounded(px(7.0f))
                     .bg(p.subtle)
                     .border_1()
-                    .border_color(p.card_b)
+                    .border_color(p.card_border)
                     .cursor_pointer()
                     .hover([hv = p.danger_bg](auto& s) { s.bg(hv); })
                     .on_click([id = snap.id, cb = cbs.on_sync_delete_snapshot](
                                   const ClickEvent&, Window&, App&) {
                         if (cb) cb(id);
                     })
-                    .child(cicon(CIcon::Close, p.sec, 13.0f)));
+                    .child(render_icon(UiIcon::Close, p.text_secondary, 13.0f)));
 
             auto snap_card =
                 div()
@@ -863,7 +867,7 @@ cgui::AnyElement render_sync_view(
                     .rounded(px(12.0f))
                     .bg(p.card)
                     .border_1()
-                    .border_color(snap.is_latest ? p.accent : p.card_b)
+                    .border_color(snap.is_latest ? p.accent : p.card_border)
                     .when(snap.is_latest, [&](auto& d) {
                         d.child(div()
                                     .absolute()

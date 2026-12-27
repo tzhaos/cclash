@@ -10,9 +10,9 @@
 #include <vector>
 
 #include "cclash/domain/types.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
-// Note: included by src/ui/*.cpp after `import cgui.kit;`
+// Note: included by src/ui/*.cpp after `import cgui.kit; import cclash.ui.common;`
 
 namespace cclash::ui {
 
@@ -22,8 +22,10 @@ struct HandlesState {
     bool initialized = false;
     cgui::Entity<cgui::kit::InputState> nodes_search{};
     cgui::Entity<cgui::kit::InputState> connections_search{};
+    cgui::Entity<cgui::kit::InputState> stats_search{};
     cgui::Entity<cgui::kit::InputState> rules_search{};
     cgui::Entity<cgui::kit::InputState> logs_search{};
+    cgui::Entity<cgui::kit::InputState> diag_sites_search{};
     cgui::Entity<cgui::kit::InputState> onboarding_url{};
     cgui::Entity<cgui::kit::InputState> modal_primary{};
     cgui::Entity<cgui::kit::InputState> modal_secondary{};
@@ -48,6 +50,7 @@ struct HandlesState {
     cgui::ScrollHandle nodes_grid_scroll{};
     cgui::ScrollHandle profiles_scroll{};
     cgui::ScrollHandle connections_scroll{};
+    cgui::ScrollHandle stats_scroll{};
     cgui::ScrollHandle rules_custom_scroll{};
     cgui::ScrollHandle rules_builtin_scroll{};
     cgui::ScrollHandle rules_sub_scroll{};
@@ -60,11 +63,14 @@ struct HandlesState {
     bool sub_rules_cache_loc = false;
     std::shared_ptr<const std::vector<std::size_t>> sub_rules_cache_indices;
     cgui::ScrollHandle diag_scroll{};
+    cgui::ScrollHandle diag_sites_scroll{};
+    cgui::ScrollHandle diag_cat_rail_scroll{};
     cgui::ScrollHandle settings_scroll{};
     cgui::ScrollHandle tun_scope_scroll{};
     cgui::ScrollHandle dns_scroll{};
     cgui::ScrollHandle sync_scroll{};
     cgui::ScrollHandle ext_import_scroll{};
+    cgui::ScrollHandle update_notes_scroll{};
 
     bool endpoint_popover_open = false;
     bool settings_outline_hovered = false;
@@ -122,44 +128,20 @@ struct HandlesState {
     std::function<void(std::string)> url_submit_cb;
     std::function<void(std::string)> nodes_search_cb;
     std::function<void(std::string)> conns_search_cb;
+    std::function<void(std::string)> stats_search_cb;
     std::function<void(std::string)> rules_search_cb;
     std::function<void(std::string)> logs_search_cb;
+    std::function<void(std::string)> diag_sites_search_cb;
     std::vector<cgui::Subscription> input_subs;
 };
 
 } // namespace detail
 
-enum class CIcon : std::uint8_t {
-    SidebarToggle, Overview, Nodes, Profiles, Connections, Rules, Dns, Logs, Diagnostics, Sync, Settings,
-    Sun, Moon, Bolt, Refresh, ChevronRight, ChevronLeft, ChevronDown, ChevronUp, NavBack, NavForward,
-    Search, SortUp, EyeOff, Plus, MoreH, Grip, ListView, GridView, Folder, Close, Pause, Play,
-    CheckCircle, AlertCircle, Copy, ShieldBlock, ShieldCheck, Globe, Direct,
-    WinMin, WinMax, WinClose, ArrowRightLong, ArrowRightSm, Check,
-    EditPen, ExportBox, ImportFolder, CloudPull, CloudPush, RestoreHistory,
-};
-
-struct UiPalette {
-    bool is_dark = false;
-    cgui::Hsla sidebar{}, titlebar{}, canvas{}, card{}, card_b{}, div{}, subtle{}, nav_active{};
-    cgui::Hsla text{}, sec{}, muted{}, accent{}, accent_soft{}, accent_b{}, on_accent{};
-    cgui::Hsla ok{}, ok_bg{}, ok_b{}, warn{}, warn_bg{}, warn_b{}, danger{}, danger_bg{}, danger_b{};
-    cgui::Hsla upload{}, switch_off{}, knob{}, backdrop{};
-    std::string font_ui = "Segoe UI Variable Text";
-    std::string font_mono = "Consolas";
-};
-
-// palette_and_icons.cpp
-[[nodiscard]] std::string_view cicon_svg(CIcon ic) noexcept;
-[[nodiscard]] std::string_view flag_svg(std::string_view code) noexcept;
-[[nodiscard]] cgui::SvgDocumentElement cicon(CIcon ic, cgui::Hsla color, float size_px);
-[[nodiscard]] cgui::AnyElement brand_badge(cgui::Hsla accent_bg, cgui::Hsla on_accent, float size_px = 36.0f);
-[[nodiscard]] UiPalette make_palette(const cgui::kit::Theme& t) noexcept;
-
 // widgets.cpp
 void init_handles_state(
     detail::HandlesState& handles,
     cgui::App& app,
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs);
 void sync_port_and_url_focus_commit(
     detail::HandlesState& handles,
@@ -256,8 +238,8 @@ void sync_port_and_url_focus_commit(
     bool flat_danger = false);
 
 // onboarding_oobe.cpp
-[[nodiscard]] cgui::AnyElement render_onboarding_oobe(
-    const WorkbenchVm& vm,
+[[nodiscard]] cgui::AnyElement render_onboarding(
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -267,7 +249,7 @@ void sync_port_and_url_focus_commit(
 
 // floating_panels.cpp
 [[nodiscard]] cgui::AnyElement render_floating_panel(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -278,7 +260,7 @@ void sync_port_and_url_focus_commit(
 
 // views_primary.cpp
 [[nodiscard]] cgui::AnyElement render_overview_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -286,7 +268,7 @@ void sync_port_and_url_focus_commit(
     cgui::Window& window,
     cgui::App& app);
 [[nodiscard]] cgui::AnyElement render_nodes_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -295,7 +277,7 @@ void sync_port_and_url_focus_commit(
     cgui::Window& window,
     cgui::App& app);
 [[nodiscard]] cgui::AnyElement render_profiles_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -305,7 +287,7 @@ void sync_port_and_url_focus_commit(
 
 // views_traffic.cpp
 [[nodiscard]] cgui::AnyElement render_connections_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -313,7 +295,7 @@ void sync_port_and_url_focus_commit(
     cgui::Window& window,
     cgui::App& app);
 [[nodiscard]] cgui::AnyElement render_rules_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -321,7 +303,17 @@ void sync_port_and_url_focus_commit(
     cgui::Window& window,
     cgui::App& app);
 [[nodiscard]] cgui::AnyElement render_logs_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
+    const WorkbenchCallbacks& cbs,
+    detail::HandlesState& handles,
+    const UiPalette& p,
+    const cgui::kit::ResponsiveLayout& rl,
+    cgui::Window& window,
+    cgui::App& app);
+
+// views_stats.cpp
+[[nodiscard]] cgui::AnyElement render_stats_view(
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -331,7 +323,7 @@ void sync_port_and_url_focus_commit(
 
 // views_dns_sync.cpp
 [[nodiscard]] cgui::AnyElement render_dns_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -339,7 +331,7 @@ void sync_port_and_url_focus_commit(
     cgui::Window& window,
     cgui::App& app);
 [[nodiscard]] cgui::AnyElement render_sync_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -349,7 +341,7 @@ void sync_port_and_url_focus_commit(
 
 // views_system.cpp
 [[nodiscard]] cgui::AnyElement render_diagnostics_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -357,7 +349,7 @@ void sync_port_and_url_focus_commit(
     cgui::Window& window,
     cgui::App& app);
 [[nodiscard]] cgui::AnyElement render_settings_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,

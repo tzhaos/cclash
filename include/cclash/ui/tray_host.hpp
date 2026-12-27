@@ -11,13 +11,6 @@
 
 namespace cclash::ui {
 
-enum class TrayMode : std::uint8_t {
-    Idle = 0,
-    SystemProxy = 1,
-    Tun = 2,
-    Dual = 3,
-};
-
 struct TrayQuickNode {
     std::string group_name;
     std::string node_name;
@@ -26,7 +19,7 @@ struct TrayQuickNode {
 };
 
 struct TrayStateSnapshot {
-    TrayMode mode = TrayMode::Idle;
+    domain::TrayMode mode = domain::TrayMode::Idle;
     domain::ProxyMode proxy_mode = domain::ProxyMode::Rule;
     bool system_proxy = false;
     bool tun_enabled = false;
@@ -49,15 +42,15 @@ struct TrayCallbacks {
 void hide_hwnd(void* hwnd) noexcept;
 void show_and_focus_hwnd(void* hwnd) noexcept;
 
-class ClashTrayHost {
+class TrayHost {
 public:
-    ClashTrayHost();
-    ~ClashTrayHost();
+    TrayHost();
+    ~TrayHost();
 
-    ClashTrayHost(const ClashTrayHost&) = delete;
-    ClashTrayHost& operator=(const ClashTrayHost&) = delete;
-    ClashTrayHost(ClashTrayHost&&) noexcept;
-    ClashTrayHost& operator=(ClashTrayHost&&) noexcept;
+    TrayHost(const TrayHost&) = delete;
+    TrayHost& operator=(const TrayHost&) = delete;
+    TrayHost(TrayHost&&) noexcept;
+    TrayHost& operator=(TrayHost&&) noexcept;
 
     bool start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSnapshot initial_state = {});
     void update_state(TrayStateSnapshot state);

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,10 +12,26 @@
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
+#include <yyjson.h>
 
 #include "cclash/domain/types.hpp"
 
 namespace cclash::infra::json {
+
+struct YyDocDeleter {
+    void operator()(yyjson_doc* doc) const noexcept {
+        if (doc) yyjson_doc_free(doc);
+    }
+};
+
+struct YyMutDocDeleter {
+    void operator()(yyjson_mut_doc* doc) const noexcept {
+        if (doc) yyjson_mut_doc_free(doc);
+    }
+};
+
+using YyDocPtr = std::unique_ptr<yyjson_doc, YyDocDeleter>;
+using YyMutDocPtr = std::unique_ptr<yyjson_mut_doc, YyMutDocDeleter>;
 
 class Value {
 public:
@@ -39,8 +56,8 @@ public:
     Value(unsigned int u) noexcept : data_(static_cast<uint64_t>(u)) {}
     Value(long l) noexcept : data_(static_cast<int64_t>(l)) {}
     Value(unsigned long ul) noexcept : data_(static_cast<uint64_t>(ul)) {}
-    Value(int64_t i) noexcept : data_(i) {}
-    Value(uint64_t u) noexcept : data_(u) {}
+    Value(long long ll) noexcept : data_(static_cast<int64_t>(ll)) {}
+    Value(unsigned long long ull) noexcept : data_(static_cast<uint64_t>(ull)) {}
     Value(double d) noexcept : data_(d) {}
     Value(const char* s) : data_(s ? std::string(s) : std::string()) {}
     Value(std::string_view s) : data_(std::string(s)) {}
@@ -116,19 +133,19 @@ private:
 [[nodiscard]] std::expected<Value, std::string> parse(std::string_view text);
 
 // Zero-copy direct yyjson parsers for hot Mihomo payloads (no intermediate Value tree!).
-[[nodiscard]] std::expected<domain::ConnectionsSnapshot, std::string> parse_connections_yyjson(
+[[nodiscard]] std::expected<domain::ConnectionsSnapshot, std::string> parse_connections_json(
     std::string_view raw);
-[[nodiscard]] std::expected<domain::TrafficTick, std::string> parse_traffic_yyjson(
+[[nodiscard]] std::expected<domain::TrafficTick, std::string> parse_traffic_json(
     std::string_view raw);
-[[nodiscard]] std::expected<domain::LogEntry, std::string> parse_log_yyjson(
+[[nodiscard]] std::expected<domain::LogEntry, std::string> parse_log_json(
     std::string_view raw,
     int64_t timestamp_secs = 0);
-[[nodiscard]] std::expected<domain::ProxiesSnapshot, std::string> parse_proxies_yyjson(
+[[nodiscard]] std::expected<domain::ProxiesSnapshot, std::string> parse_proxies_json(
     std::string_view raw);
-[[nodiscard]] std::expected<std::vector<domain::RuleItem>, std::string> parse_rules_yyjson(
+[[nodiscard]] std::expected<std::vector<domain::RuleItem>, std::string> parse_rules_json(
     std::string_view raw);
 [[nodiscard]] std::expected<ankerl::unordered_dense::map<std::string, uint32_t>, std::string>
-parse_group_delay_yyjson(std::string_view raw);
+parse_group_delay_json(std::string_view raw);
 
 // Domain codecs
 [[nodiscard]] Value to_json(const domain::CustomRule& rule);
@@ -141,22 +158,23 @@ parse_group_delay_yyjson(std::string_view raw);
 [[nodiscard]] domain::DnsUpstreamEntry dns_upstream_entry_from_json(const Value& v);
 [[nodiscard]] Value to_json(const domain::DnsConfig& cfg);
 [[nodiscard]] domain::DnsConfig dns_config_from_json(const Value& v);
-[[nodiscard]] Value to_json(const domain::FusedSubscriptionSource& src);
-[[nodiscard]] domain::FusedSubscriptionSource fused_subscription_source_from_json(const Value& v);
+[[nodiscard]] Value to_json(const domain::SubscriptionSource& src);
+[[nodiscard]] domain::SubscriptionSource subscription_source_from_json(const Value& v);
 [[nodiscard]] Value to_json(const domain::WebDavConfig& cfg);
 [[nodiscard]] domain::WebDavConfig webdav_config_from_json(const Value& v);
 [[nodiscard]] Value to_json(const domain::ProfileHealthStatus& health);
 [[nodiscard]] domain::ProfileHealthStatus profile_health_from_json(const Value& v);
-[[nodiscard]] Value to_json(const domain::ClashSettings& settings);
-[[nodiscard]] domain::ClashSettings clash_settings_from_json(const Value& v);
+[[nodiscard]] Value to_json(const domain::AppSettings& settings);
+[[nodiscard]] domain::AppSettings app_settings_from_json(
+    const Value& v, domain::TargetPlatform platform = domain::default_target_platform());
 [[nodiscard]] Value to_json(const domain::SubscriptionUserInfo& info);
 [[nodiscard]] std::optional<domain::SubscriptionUserInfo> subscription_userinfo_from_json(const Value& v);
 [[nodiscard]] Value to_json(const domain::ProfileEntry& entry);
 [[nodiscard]] domain::ProfileEntry profile_entry_from_json(const Value& v);
-[[nodiscard]] Value to_json(const domain::ClashRuntimeState& state);
-[[nodiscard]] domain::ClashRuntimeState runtime_state_from_json(const Value& v);
-[[nodiscard]] Value to_json(const domain::CoreRunningInfo& info);
-[[nodiscard]] std::optional<domain::CoreRunningInfo> core_running_info_from_json(const Value& v);
+[[nodiscard]] Value to_json(const domain::KernelRuntimeState& state);
+[[nodiscard]] domain::KernelRuntimeState runtime_state_from_json(const Value& v);
+[[nodiscard]] Value to_json(const domain::KernelRunningInfo& info);
+[[nodiscard]] std::optional<domain::KernelRunningInfo> kernel_running_info_from_json(const Value& v);
 [[nodiscard]] Value to_json(const domain::RepairAction& action);
 [[nodiscard]] Value to_json(const domain::DiagnosisCheck& chk);
 [[nodiscard]] Value to_json(const domain::DiagnosisReport& report);

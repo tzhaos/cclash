@@ -27,21 +27,21 @@ struct SyncSnapshotEntry {
 };
 
 // Selective merge helper honoring local_settings.webdav.{sync_profiles, sync_rules, sync_dns, sync_local_settings}.
-[[nodiscard]] domain::ClashSettings merge_selective_sync_settings(
-    const domain::ClashSettings& local_settings,
+[[nodiscard]] domain::AppSettings merge_selective_sync_settings(
+    const domain::AppSettings& local_settings,
     const infra::json::Value& remote_settings_json);
 
 // Builds a portable ZIP archive in memory (ZERO credentials, ZERO core_path).
 [[nodiscard]] std::expected<std::vector<uint8_t>, std::string> build_portable_sync_zip_bytes(
     const std::filesystem::path& data_dir,
-    const domain::ClashSettings& settings,
+    const domain::AppSettings& settings,
     uint32_t* out_profile_count = nullptr);
 
 // Validates & applies a sync/snapshot ZIP archive selectively (with optional mihomo -t precheck & pre-restore safety backup).
-[[nodiscard]] std::expected<domain::ClashSettings, std::string> apply_sync_zip_bytes(
+[[nodiscard]] std::expected<domain::AppSettings, std::string> apply_sync_zip_bytes(
     const std::filesystem::path& data_dir,
     std::span<const uint8_t> zip_bytes,
-    const domain::ClashSettings& current_local_settings,
+    const domain::AppSettings& current_local_settings,
     const std::optional<std::filesystem::path>& core_exe = std::nullopt,
     std::filesystem::path* out_safety_backup = nullptr);
 
@@ -52,15 +52,15 @@ struct SyncSnapshotEntry {
     const std::filesystem::path& data_dir,
     std::string_view title,
     bool is_cloud,
-    const domain::ClashSettings& settings,
+    const domain::AppSettings& settings,
     uint32_t profile_count,
     std::span<const uint8_t> zip_bytes,
     bool is_zh = true);
 
-[[nodiscard]] std::expected<domain::ClashSettings, std::string> restore_sync_snapshot(
+[[nodiscard]] std::expected<domain::AppSettings, std::string> restore_sync_snapshot(
     const std::filesystem::path& data_dir,
     std::string_view snapshot_id,
-    const domain::ClashSettings& current_local_settings,
+    const domain::AppSettings& current_local_settings,
     const std::optional<std::filesystem::path>& core_exe = std::nullopt);
 
 [[nodiscard]] std::expected<void, std::string> export_sync_snapshot_to_file(

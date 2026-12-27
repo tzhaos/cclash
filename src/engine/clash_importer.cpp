@@ -19,7 +19,7 @@
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/json.hpp"
 #include "cclash/infra/net.hpp"
-#include "cclash/infra/win_os.hpp"
+#include "cclash/infra/os.hpp"
 
 namespace cclash::engine {
 

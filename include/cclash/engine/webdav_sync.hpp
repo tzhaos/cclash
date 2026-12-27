@@ -21,7 +21,7 @@ struct WebDavRemoteMeta {
 };
 
 struct WebDavPullResult {
-    domain::ClashSettings merged_settings;
+    domain::AppSettings merged_settings;
     WebDavRemoteMeta meta;
     std::filesystem::path local_backup_zip;
 };
@@ -33,7 +33,7 @@ struct WebDavPullResult {
 
 [[nodiscard]] std::expected<WebDavRemoteMeta, std::string> webdav_push(
     const std::filesystem::path& data_dir,
-    const domain::ClashSettings& settings,
+    const domain::AppSettings& settings,
     std::optional<uint16_t> local_proxy_port = std::nullopt);
 
 [[nodiscard]] std::expected<std::optional<WebDavRemoteMeta>, std::string> webdav_peek_remote_meta(
@@ -42,7 +42,7 @@ struct WebDavPullResult {
 
 [[nodiscard]] std::expected<WebDavPullResult, std::string> webdav_pull(
     const std::filesystem::path& data_dir,
-    const domain::ClashSettings& current_local_settings,
+    const domain::AppSettings& current_local_settings,
     const std::optional<std::filesystem::path>& core_exe = std::nullopt,
     std::optional<uint16_t> local_proxy_port = std::nullopt);
 

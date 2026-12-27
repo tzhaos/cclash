@@ -1,24 +1,41 @@
 #include "cclash/infra/net.hpp"
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <Windows.h>
-#include <bcrypt.h>
 #include <winhttp.h>
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <format>
 #include <fstream>
 
-#include "caffe/os.hpp"
+#include "cbase/crypto.hpp"
+#include "cbase/net.hpp"
+#include "cbase/os.hpp"
 #include "cclash/domain/text.hpp"
 
 namespace cclash::infra {
 
 namespace {
+
+#ifdef _WIN32
+
+using NativeSocket = SOCKET;
+constexpr NativeSocket kInvalidSocket = INVALID_SOCKET;
 
 struct WsaInit {
     WsaInit() {
@@ -28,60 +45,38 @@ struct WsaInit {
     ~WsaInit() { WSACleanup(); }
 };
 
-void ensure_wsa() {
+void ensure_socket_subsystem() {
     static WsaInit instance;
     (void)instance;
 }
 
-std::string hex_lower(const uint8_t* data, size_t len) {
-    static constexpr char kHex[] = "0123456789abcdef";
-    std::string out(len * 2, '\0');
-    for (size_t i = 0; i < len; ++i) {
-        out[i * 2] = kHex[(data[i] >> 4) & 0xF];
-        out[i * 2 + 1] = kHex[data[i] & 0xF];
-    }
-    return out;
+void close_native_socket(NativeSocket s) noexcept {
+    if (s != kInvalidSocket) closesocket(s);
 }
 
-class BcryptSha256 {
-public:
-    std::expected<void, std::string> init() {
-        NTSTATUS st = BCryptOpenAlgorithmProvider(&alg_, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
-        if (st < 0) return std::unexpected("BCryptOpenAlgorithmProvider failed");
-        DWORD obj_len = 0;
-        DWORD cb = 0;
-        st = BCryptGetProperty(alg_, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&obj_len), sizeof(obj_len), &cb, 0);
-        if (st < 0) return std::unexpected("BCryptGetProperty(OBJECT_LENGTH) failed");
-        obj_buf_.resize(obj_len);
-        st = BCryptCreateHash(alg_, &hash_, obj_buf_.data(), static_cast<ULONG>(obj_buf_.size()), nullptr, 0, 0);
-        if (st < 0) return std::unexpected("BCryptCreateHash failed");
-        return {};
-    }
+int last_socket_error() noexcept {
+    return WSAGetLastError();
+}
 
-    std::expected<void, std::string> update(const uint8_t* data, size_t len) {
-        if (len == 0) return {};
-        const NTSTATUS st = BCryptHashData(hash_, const_cast<PUCHAR>(data), static_cast<ULONG>(len), 0);
-        if (st < 0) return std::unexpected("BCryptHashData failed");
-        return {};
-    }
+bool is_retryable_recv_error(int err) noexcept {
+    return err == WSAETIMEDOUT || err == WSAEWOULDBLOCK;
+}
 
-    std::expected<std::array<uint8_t, 32>, std::string> finish() {
-        std::array<uint8_t, 32> digest{};
-        const NTSTATUS st = BCryptFinishHash(hash_, digest.data(), static_cast<ULONG>(digest.size()), 0);
-        if (st < 0) return std::unexpected("BCryptFinishHash failed");
-        return digest;
-    }
+void set_socket_send_timeout_ms(NativeSocket s, uint32_t ms) noexcept {
+    DWORD send_to = ms;
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&send_to), sizeof(send_to));
+}
 
-    ~BcryptSha256() {
-        if (hash_) BCryptDestroyHash(hash_);
-        if (alg_) BCryptCloseAlgorithmProvider(alg_, 0);
-    }
+int poll_socket_readable(NativeSocket s, int timeout_ms) noexcept {
+    WSAPOLLFD pfd{};
+    pfd.fd = s;
+    pfd.events = POLLRDNORM;
+    return WSAPoll(&pfd, 1, timeout_ms);
+}
 
-private:
-    BCRYPT_ALG_HANDLE alg_ = nullptr;
-    BCRYPT_HASH_HANDLE hash_ = nullptr;
-    std::vector<uint8_t> obj_buf_;
-};
+uint64_t current_pid_u64() noexcept {
+    return static_cast<uint64_t>(GetCurrentProcessId());
+}
 
 struct WinHttpHandle {
     HINTERNET h = nullptr;
@@ -194,7 +189,7 @@ std::expected<PreparedWinHttp, HttpError> open_and_send_winhttp(const HttpReques
         path_and_query.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     }
 
-    std::wstring user_agent = L"cclash/0.1.2";
+    std::wstring user_agent = L"cclash/0.2.0";
     for (const auto& [k, v] : req.headers) {
         if (domain::iequals(k, "User-Agent")) {
             user_agent = utf8_to_wide(v);
@@ -281,48 +276,133 @@ std::expected<PreparedWinHttp, HttpError> open_and_send_winhttp(const HttpReques
     return out;
 }
 
-struct SocketGuard {
-    SOCKET s = INVALID_SOCKET;
-    SocketGuard() = default;
-    explicit SocketGuard(SOCKET sock) : s(sock) {}
-    ~SocketGuard() {
-        if (s != INVALID_SOCKET) closesocket(s);
+#else // POSIX / Android
+
+using NativeSocket = int;
+constexpr NativeSocket kInvalidSocket = -1;
+
+void ensure_socket_subsystem() noexcept {}
+
+void close_native_socket(NativeSocket s) noexcept {
+    if (s != kInvalidSocket) ::close(s);
+}
+
+int last_socket_error() noexcept {
+    return errno;
+}
+
+bool is_retryable_recv_error(int err) noexcept {
+    return err == EAGAIN || err == EWOULDBLOCK || err == EINTR;
+}
+
+void set_socket_send_timeout_ms(NativeSocket s, uint32_t ms) noexcept {
+    timeval tv{};
+    tv.tv_sec = static_cast<time_t>(ms / 1000);
+    tv.tv_usec = static_cast<suseconds_t>((ms % 1000) * 1000);
+    ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
+int poll_socket_readable(NativeSocket s, int timeout_ms) noexcept {
+    pollfd pfd{};
+    pfd.fd = s;
+    pfd.events = POLLIN;
+    return ::poll(&pfd, 1, timeout_ms);
+}
+
+uint64_t current_pid_u64() noexcept {
+    return static_cast<uint64_t>(::getpid());
+}
+
+cbase::HttpRequest to_cbase_http_request(const HttpRequest& req) {
+    cbase::HttpRequest out{};
+    out.method = req.method.empty() ? "GET" : req.method;
+    out.url = req.url;
+    out.user_agent = "cclash/0.2.0";
+    out.body = req.body;
+    out.timeout_ms = req.timeout_ms;
+    out.allow_loopback_http = !req.https_only;
+    out.follow_redirects = (req.max_redirects > 0);
+    out.max_response_bytes = req.max_response_bytes;
+
+    for (const auto& [k, v] : req.headers) {
+        if (domain::iequals(k, "User-Agent")) {
+            out.user_agent = v;
+        } else {
+            out.headers.push_back(cbase::HttpHeader{k, v});
+        }
     }
+
+    if (req.proxy_kind == HttpProxyKind::NamedProxy && !req.proxy_host_port.empty()) {
+        const auto colon = req.proxy_host_port.rfind(':');
+        if (colon != std::string::npos) {
+            const std::string_view psv = std::string_view(req.proxy_host_port).substr(colon + 1);
+            uint16_t port = 0;
+            const auto [ptr, ec] = std::from_chars(psv.data(), psv.data() + psv.size(), port);
+            if (ec == std::errc{} && ptr == psv.data() + psv.size() && port > 0) {
+                out.local_proxy_port = port;
+            }
+        }
+    }
+    return out;
+}
+
+#endif // _WIN32
+
+struct SocketGuard {
+    NativeSocket s = kInvalidSocket;
+    SocketGuard() = default;
+    explicit SocketGuard(NativeSocket sock) : s(sock) {}
+    ~SocketGuard() { close_native_socket(s); }
     SocketGuard(const SocketGuard&) = delete;
     SocketGuard& operator=(const SocketGuard&) = delete;
 };
 
-bool send_all(SOCKET s, const uint8_t* data, size_t len) {
+bool send_all(NativeSocket s, const uint8_t* data, size_t len) {
     size_t sent = 0;
     while (sent < len) {
-        const int n = send(s, reinterpret_cast<const char*>(data + sent),
-                           static_cast<int>(std::min<size_t>(len - sent, 65536)), 0);
-        if (n <= 0) return false;
+#ifdef _WIN32
+        const int n = ::send(s, reinterpret_cast<const char*>(data + sent),
+                             static_cast<int>(std::min<size_t>(len - sent, 65536)), 0);
+#else
+        const ssize_t n = ::send(s, data + sent, std::min<size_t>(len - sent, 65536), MSG_NOSIGNAL);
+#endif
+        if (n <= 0) {
+#ifndef _WIN32
+            if (n < 0 && errno == EINTR) continue;
+#endif
+            return false;
+        }
         sent += static_cast<size_t>(n);
     }
     return true;
 }
 
 std::expected<bool, std::string> recv_exact_cancellable(
-    SOCKET s,
+    NativeSocket s,
     uint8_t* buf,
     size_t len,
     const std::atomic<bool>& cancel) {
     size_t filled = 0;
     while (filled < len) {
         if (cancel.load(std::memory_order_relaxed)) return false;
-        WSAPOLLFD pfd{};
-        pfd.fd = s;
-        pfd.events = POLLRDNORM;
-        const int pr = WSAPoll(&pfd, 1, 200);
+        const int pr = poll_socket_readable(s, 200);
         if (pr == 0) continue;
-        if (pr < 0) return std::unexpected("WSAPoll failed");
-        const int n = recv(s, reinterpret_cast<char*>(buf + filled),
-                           static_cast<int>(std::min<size_t>(len - filled, 65536)), 0);
+        if (pr < 0) {
+#ifndef _WIN32
+            if (errno == EINTR) continue;
+#endif
+            return std::unexpected("WS poll failed");
+        }
+#ifdef _WIN32
+        const int n = ::recv(s, reinterpret_cast<char*>(buf + filled),
+                             static_cast<int>(std::min<size_t>(len - filled, 65536)), 0);
+#else
+        const ssize_t n = ::recv(s, buf + filled, std::min<size_t>(len - filled, 65536), 0);
+#endif
         if (n == 0) return false;
         if (n < 0) {
-            const int err = WSAGetLastError();
-            if (err == WSAETIMEDOUT || err == WSAEWOULDBLOCK) continue;
+            const int err = last_socket_error();
+            if (is_retryable_recv_error(err)) continue;
             return std::unexpected(std::format("WS recv error: {}", err));
         }
         filled += static_cast<size_t>(n);
@@ -331,7 +411,7 @@ std::expected<bool, std::string> recv_exact_cancellable(
 }
 
 std::expected<std::string, std::string> recv_line_cancellable(
-    SOCKET s,
+    NativeSocket s,
     const std::atomic<bool>& cancel) {
     std::string line;
     while (line.size() < 8192) {
@@ -345,7 +425,7 @@ std::expected<std::string, std::string> recv_line_cancellable(
     return std::unexpected("WS HTTP header line too long");
 }
 
-bool write_masked_ws_frame(SOCKET s, uint8_t opcode, std::span<const uint8_t> payload) {
+bool write_masked_ws_frame(NativeSocket s, uint8_t opcode, std::span<const uint8_t> payload) {
     std::vector<uint8_t> frame;
     frame.reserve(payload.size() + 14);
     frame.push_back(static_cast<uint8_t>(0x80 | (opcode & 0x0F)));
@@ -369,83 +449,6 @@ bool write_masked_ws_frame(SOCKET s, uint8_t opcode, std::span<const uint8_t> pa
     }
     return send_all(s, frame.data(), frame.size());
 }
-
-} // namespace
-
-std::wstring utf8_to_wide(std::string_view utf8) {
-    return caffe::utf8_to_wide(utf8);
-}
-
-std::string wide_to_utf8(std::wstring_view wide) {
-    return caffe::wide_to_utf8(wide);
-}
-
-std::string base64_encode(std::span<const uint8_t> bytes) {
-    static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((bytes.size() + 2) / 3) * 4);
-    for (size_t i = 0; i < bytes.size(); i += 3) {
-        const uint32_t b0 = bytes[i];
-        const uint32_t b1 = (i + 1 < bytes.size()) ? bytes[i + 1] : 0;
-        const uint32_t b2 = (i + 2 < bytes.size()) ? bytes[i + 2] : 0;
-        const uint32_t n = (b0 << 16) | (b1 << 8) | b2;
-        out.push_back(kTable[(n >> 18) & 0x3F]);
-        out.push_back(kTable[(n >> 12) & 0x3F]);
-        out.push_back((i + 1 < bytes.size()) ? kTable[(n >> 6) & 0x3F] : '=');
-        out.push_back((i + 2 < bytes.size()) ? kTable[n & 0x3F] : '=');
-    }
-    return out;
-}
-
-std::optional<std::vector<uint8_t>> base64_decode(std::string_view input) {
-    static constexpr auto make_table = []() {
-        std::array<int8_t, 256> t{};
-        t.fill(-1);
-        for (int i = 0; i < 26; ++i) {
-            t[static_cast<size_t>('A' + i)] = static_cast<int8_t>(i);
-            t[static_cast<size_t>('a' + i)] = static_cast<int8_t>(26 + i);
-        }
-        for (int i = 0; i < 10; ++i) {
-            t[static_cast<size_t>('0' + i)] = static_cast<int8_t>(52 + i);
-        }
-        t[static_cast<size_t>('+')] = 62;
-        t[static_cast<size_t>('-')] = 62;
-        t[static_cast<size_t>('/')] = 63;
-        t[static_cast<size_t>('_')] = 63;
-        return t;
-    };
-    static constexpr auto kDec = make_table();
-
-    std::vector<uint8_t> out;
-    out.reserve((input.size() * 3) / 4);
-    uint32_t acc = 0;
-    int bits = 0;
-    for (unsigned char ch : input) {
-        if (domain::is_ascii_space(static_cast<char>(ch)) || ch == '=') continue;
-        const int8_t v = kDec[ch];
-        if (v < 0) return std::nullopt;
-        acc = (acc << 6) | static_cast<uint32_t>(v);
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.push_back(static_cast<uint8_t>((acc >> bits) & 0xFFU));
-        }
-    }
-    return out;
-}
-
-std::string make_basic_auth_header(std::string_view username, std::string_view password) {
-    std::string combined;
-    combined.reserve(username.size() + 1 + password.size());
-    combined.append(username);
-    combined.push_back(':');
-    combined.append(password);
-    const auto span = std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(combined.data()), combined.size());
-    return "Basic " + base64_encode(span);
-}
-
-namespace {
 
 std::string_view extract_url_host_sv(std::string_view url, bool& is_https, bool& is_http) noexcept {
     is_https = false;
@@ -500,6 +503,88 @@ bool is_private_lan_host_sv(std::string_view host) noexcept {
 
 } // namespace
 
+std::wstring utf8_to_wide(std::string_view utf8) {
+#ifdef _WIN32
+    return cbase::utf8_to_wide(utf8);
+#else
+    std::wstring out;
+    out.reserve(utf8.size());
+    size_t i = 0;
+    while (i < utf8.size()) {
+        const auto b0 = static_cast<unsigned char>(utf8[i]);
+        uint32_t cp = b0;
+        if (b0 < 0x80) {
+            i += 1;
+        } else if ((b0 & 0xE0) == 0xC0 && i + 1 < utf8.size()) {
+            cp = ((b0 & 0x1F) << 6) | (static_cast<unsigned char>(utf8[i + 1]) & 0x3F);
+            i += 2;
+        } else if ((b0 & 0xF0) == 0xE0 && i + 2 < utf8.size()) {
+            cp = ((b0 & 0x0F) << 12) |
+                 ((static_cast<unsigned char>(utf8[i + 1]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(utf8[i + 2]) & 0x3F);
+            i += 3;
+        } else if ((b0 & 0xF8) == 0xF0 && i + 3 < utf8.size()) {
+            cp = ((b0 & 0x07) << 18) |
+                 ((static_cast<unsigned char>(utf8[i + 1]) & 0x3F) << 12) |
+                 ((static_cast<unsigned char>(utf8[i + 2]) & 0x3F) << 6) |
+                 (static_cast<unsigned char>(utf8[i + 3]) & 0x3F);
+            i += 4;
+        } else {
+            i += 1;
+        }
+        out.push_back(static_cast<wchar_t>(cp));
+    }
+    return out;
+#endif
+}
+
+std::string wide_to_utf8(std::wstring_view wide) {
+#ifdef _WIN32
+    return cbase::wide_to_utf8(wide);
+#else
+    std::string out;
+    out.reserve(wide.size());
+    for (wchar_t wc : wide) {
+        const auto cp = static_cast<uint32_t>(wc);
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+#endif
+}
+
+std::string base64_encode(std::span<const uint8_t> bytes) {
+    return cbase::base64_encode(bytes);
+}
+
+std::optional<std::vector<uint8_t>> base64_decode(std::string_view input) {
+    return cbase::base64_decode(input);
+}
+
+std::string make_basic_auth_header(std::string_view username, std::string_view password) {
+    std::string combined;
+    combined.reserve(username.size() + 1 + password.size());
+    combined.append(username);
+    combined.push_back(':');
+    combined.append(password);
+    const auto span = std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(combined.data()), combined.size());
+    return "Basic " + base64_encode(span);
+}
+
 bool is_https_or_private_lan_url(std::string_view url) noexcept {
     bool is_https = false;
     bool is_http = false;
@@ -524,42 +609,19 @@ bool is_domestic_or_private_host(std::string_view url) noexcept {
 }
 
 std::expected<std::array<uint8_t, 32>, std::string> sha256_bytes(std::span<const uint8_t> data) {
-    BcryptSha256 h;
-    if (auto r = h.init(); !r) return std::unexpected(r.error());
-    if (auto r = h.update(data.data(), data.size()); !r) return std::unexpected(r.error());
-    return h.finish();
+    return cbase::sha256_bytes(data);
 }
 
 std::expected<std::string, std::string> sha256_hex(std::span<const uint8_t> data) {
-    auto digest = sha256_bytes(data);
-    if (!digest) return std::unexpected(digest.error());
-    return hex_lower(digest->data(), digest->size());
+    return cbase::sha256_hex(data);
 }
 
 std::expected<std::string, std::string> sha256_hex(std::string_view text) {
-    return sha256_hex(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
+    return cbase::sha256_hex(text);
 }
 
 std::expected<std::string, std::string> compute_file_sha256(const std::filesystem::path& path) {
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) {
-        return std::unexpected(std::format("Cannot open file for SHA-256: {}", wide_to_utf8(path.wstring())));
-    }
-    BcryptSha256 h;
-    if (auto r = h.init(); !r) return std::unexpected(r.error());
-    std::array<char, 64 * 1024> buf{};
-    while (ifs) {
-        ifs.read(buf.data(), static_cast<std::streamsize>(buf.size()));
-        const auto n = ifs.gcount();
-        if (n > 0) {
-            if (auto r = h.update(reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(n)); !r) {
-                return std::unexpected(r.error());
-            }
-        }
-    }
-    auto digest = h.finish();
-    if (!digest) return std::unexpected(digest.error());
-    return hex_lower(digest->data(), digest->size());
+    return cbase::sha256_file_hex(path);
 }
 
 std::optional<std::string> HttpResponse::get_header(std::string_view name) const {
@@ -570,6 +632,7 @@ std::optional<std::string> HttpResponse::get_header(std::string_view name) const
 }
 
 std::expected<HttpResponse, HttpError> http_request(const HttpRequest& req) {
+#ifdef _WIN32
     auto prep = open_and_send_winhttp(req);
     if (!prep) return std::unexpected(prep.error());
 
@@ -603,6 +666,31 @@ std::expected<HttpResponse, HttpError> http_request(const HttpRequest& req) {
     }
 
     return resp;
+#else
+    if (req.https_only && !domain::istarts_with(domain::trim_sv(req.url), "https://")) {
+        return std::unexpected(HttpError{std::format("HTTPS required for URL: {}", req.url), false, 0});
+    }
+    auto res = cbase::http_send(to_cbase_http_request(req));
+    if (!res) {
+        const bool is_tls = domain::icontains(res.error(), "tls") ||
+                            domain::icontains(res.error(), "ssl") ||
+                            domain::icontains(res.error(), "cert");
+        return std::unexpected(HttpError{res.error(), is_tls, 0});
+    }
+    HttpResponse out;
+    out.status_code = res->status_code;
+    out.body = std::move(res->body);
+    out.headers.reserve(res->headers.size() + (res->etag.empty() ? 0U : 1U));
+    bool has_etag = false;
+    for (const auto& h : res->headers) {
+        if (domain::iequals(h.name, "etag")) has_etag = true;
+        out.headers.emplace_back(h.name, h.value);
+    }
+    if (!has_etag && !res->etag.empty()) {
+        out.headers.emplace_back("ETag", res->etag);
+    }
+    return out;
+#endif
 }
 
 std::expected<HttpDownloadResult, HttpError> http_download_file(
@@ -611,6 +699,7 @@ std::expected<HttpDownloadResult, HttpError> http_download_file(
     const std::atomic<bool>& cancel,
     const std::function<void(uint64_t downloaded, uint64_t total)>& on_progress,
     uint64_t size_hint) {
+#ifdef _WIN32
     auto prep = open_and_send_winhttp(req);
     if (!prep) return std::unexpected(prep.error());
 
@@ -639,10 +728,7 @@ std::expected<HttpDownloadResult, HttpError> http_download_file(
         return std::unexpected(HttpError{"Cannot create destination file", false, 0});
     }
 
-    BcryptSha256 hasher;
-    if (auto r = hasher.init(); !r) {
-        return std::unexpected(HttpError{r.error(), false, 0});
-    }
+    cbase::Sha256Hasher hasher;
 
     std::array<char, 64 * 1024> buf{};
     uint64_t downloaded = 0;
@@ -666,9 +752,8 @@ std::expected<HttpDownloadResult, HttpError> http_download_file(
         if (!ofs) {
             return std::unexpected(HttpError{"Disk write error", false, 0});
         }
-        if (auto hr = hasher.update(reinterpret_cast<const uint8_t*>(buf.data()), read_n); !hr) {
-            return std::unexpected(HttpError{hr.error(), false, 0});
-        }
+        hasher.update(std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(buf.data()), static_cast<size_t>(read_n)));
         downloaded += read_n;
         if (on_progress && (downloaded - last_reported >= 128 * 1024 || downloaded == total)) {
             last_reported = downloaded;
@@ -680,25 +765,42 @@ std::expected<HttpDownloadResult, HttpError> http_download_file(
         return std::unexpected(HttpError{"Disk flush error", false, 0});
     }
 
-    auto digest = hasher.finish();
-    if (!digest) {
-        return std::unexpected(HttpError{digest.error(), false, 0});
-    }
     if (on_progress) {
         on_progress(downloaded, std::max(total, downloaded));
     }
     return HttpDownloadResult{
         static_cast<uint16_t>(status),
         downloaded,
-        hex_lower(digest->data(), digest->size()),
+        hasher.finish_hex(),
     };
+#else
+    (void)size_hint;
+    if (req.https_only && !domain::istarts_with(domain::trim_sv(req.url), "https://")) {
+        return std::unexpected(HttpError{std::format("HTTPS required for URL: {}", req.url), false, 0});
+    }
+    auto res = cbase::http_download_to_file(to_cbase_http_request(req), dest_path, on_progress, &cancel);
+    if (!res) {
+        const bool is_tls = domain::icontains(res.error(), "tls") ||
+                            domain::icontains(res.error(), "ssl") ||
+                            domain::icontains(res.error(), "cert");
+        return std::unexpected(HttpError{res.error(), is_tls, 0});
+    }
+    if (res->status_code < 200 || res->status_code >= 300) {
+        return std::unexpected(HttpError{std::format("Download server returned HTTP {}", res->status_code), false, 0});
+    }
+    return HttpDownloadResult{
+        res->status_code,
+        res->bytes_written,
+        std::move(res->sha256_hex),
+    };
+#endif
 }
 
 std::expected<void, std::string> stream_ws_text_frames(
     const WsStreamConfig& cfg,
     const std::atomic<bool>& cancel,
     const std::function<void(std::string_view)>& on_message) {
-    ensure_wsa();
+    ensure_socket_subsystem();
 
     std::string_view raw_sv = domain::trim_sv(cfg.controller_addr);
     for (std::string_view pfx : {"http://", "https://", "ws://", "wss://"}) {
@@ -731,24 +833,23 @@ std::expected<void, std::string> stream_ws_text_frames(
         return std::unexpected(std::format("Cannot resolve WebSocket controller address: {}", cfg.controller_addr));
     }
 
-    SocketGuard sock(socket(res->ai_family, res->ai_socktype, res->ai_protocol));
-    if (sock.s == INVALID_SOCKET) {
+    SocketGuard sock(::socket(res->ai_family, res->ai_socktype, res->ai_protocol));
+    if (sock.s == kInvalidSocket) {
         freeaddrinfo(res);
         return std::unexpected("Failed to create WebSocket socket");
     }
 
-    DWORD send_to = 3000;
-    setsockopt(sock.s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&send_to), sizeof(send_to));
+    set_socket_send_timeout_ms(sock.s, 3000);
 
-    if (connect(sock.s, res->ai_addr, static_cast<int>(res->ai_addrlen)) != 0) {
-        const int err = WSAGetLastError();
+    if (::connect(sock.s, res->ai_addr, static_cast<int>(res->ai_addrlen)) != 0) {
+        const int err = last_socket_error();
         freeaddrinfo(res);
-        return std::unexpected(std::format("WS connect failed (WSA {})", err));
+        return std::unexpected(std::format("WS connect failed ({})", err));
     }
     freeaddrinfo(res);
 
     const auto now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
-    const uint64_t seed[2] = {static_cast<uint64_t>(now_ns), static_cast<uint64_t>(GetCurrentProcessId())};
+    const uint64_t seed[2] = {static_cast<uint64_t>(now_ns), current_pid_u64()};
     std::string ws_key = "dGhlIHNhbXBsZSBub25jZQ==";
     if (auto dig = sha256_bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(seed), sizeof(seed)))) {
         ws_key = base64_encode(std::span<const uint8_t>(dig->data(), 16));

@@ -12,7 +12,7 @@
 #include "cclash/engine/control_ops.hpp"
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/infra/json.hpp"
-#include "cclash/infra/win_os.hpp"
+#include "cclash/infra/os.hpp"
 
 namespace {
 
@@ -110,7 +110,7 @@ int emit_result(std::string_view cmd, bool json_mode, const std::expected<V, std
 } // namespace
 
 int main(int argc, char** argv) {
-    CLI::App app{std::format("cclash-cli {} — CLI & MCP server for cclash", cclash::ops::CCLASH_VERSION), "cclash-cli"};
+    CLI::App app{std::format("cclash-cli {} — CLI & MCP server for cclash", cclash::engine::kAppVersion), "cclash-cli"};
     app.set_help_all_flag();
 
     bool json_mode = false;
@@ -129,7 +129,7 @@ int main(int argc, char** argv) {
     auto* cmd_status = add_cmd("status", "Show kernel, mode, proxy, TUN, port & active node");
     cmd_status->callback([&]() {
         handled = true;
-        exit_code = emit_result("status", json_mode, cclash::ops::get_status());
+        exit_code = emit_result("status", json_mode, cclash::engine::get_status());
     });
 
     // mode [rule|global|direct]
@@ -139,7 +139,7 @@ int main(int argc, char** argv) {
     cmd_mode->callback([&]() {
         handled = true;
         if (mode_arg.empty()) {
-            auto st = cclash::ops::get_status();
+            auto st = cclash::engine::get_status();
             if (!st) {
                 exit_code = emit_result("mode", json_mode, std::unexpected(st.error()));
             } else {
@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
             }
             return;
         }
-        exit_code = emit_result("mode", json_mode, cclash::ops::set_mode(mode_arg));
+        exit_code = emit_result("mode", json_mode, cclash::engine::set_mode(mode_arg));
     });
 
     // proxy [on|off|status]
@@ -157,11 +157,11 @@ int main(int argc, char** argv) {
     cmd_proxy->callback([&]() {
         handled = true;
         if (proxy_sub == "on" || proxy_sub == "enable" || proxy_sub == "true") {
-            exit_code = emit_result("proxy", json_mode, cclash::ops::set_system_proxy(true));
+            exit_code = emit_result("proxy", json_mode, cclash::engine::set_system_proxy(true));
         } else if (proxy_sub == "off" || proxy_sub == "disable" || proxy_sub == "false") {
-            exit_code = emit_result("proxy", json_mode, cclash::ops::set_system_proxy(false));
+            exit_code = emit_result("proxy", json_mode, cclash::engine::set_system_proxy(false));
         } else if (proxy_sub == "status") {
-            auto st = cclash::ops::get_status();
+            auto st = cclash::engine::get_status();
             if (!st) {
                 exit_code = emit_result("proxy", json_mode, std::unexpected(st.error()));
             } else {
@@ -183,11 +183,11 @@ int main(int argc, char** argv) {
     cmd_tun->callback([&]() {
         handled = true;
         if (tun_sub == "on" || tun_sub == "enable" || tun_sub == "true") {
-            exit_code = emit_result("tun", json_mode, cclash::ops::set_tun(true));
+            exit_code = emit_result("tun", json_mode, cclash::engine::set_tun(true));
         } else if (tun_sub == "off" || tun_sub == "disable" || tun_sub == "false") {
-            exit_code = emit_result("tun", json_mode, cclash::ops::set_tun(false));
+            exit_code = emit_result("tun", json_mode, cclash::engine::set_tun(false));
         } else if (tun_sub == "status") {
-            auto st = cclash::ops::get_status();
+            auto st = cclash::engine::get_status();
             if (!st) {
                 exit_code = emit_result("tun", json_mode, std::unexpected(st.error()));
             } else {
@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
     auto* cmd_groups = add_cmd("groups", "List proxy policy groups");
     cmd_groups->callback([&]() {
         handled = true;
-        exit_code = emit_result("groups", json_mode, cclash::ops::list_groups());
+        exit_code = emit_result("groups", json_mode, cclash::engine::list_groups());
     });
 
     // nodes [group]
@@ -213,7 +213,7 @@ int main(int argc, char** argv) {
     cmd_nodes->callback([&]() {
         handled = true;
         const auto opt = nodes_group.empty() ? std::nullopt : std::optional<std::string_view>(nodes_group);
-        exit_code = emit_result("nodes", json_mode, cclash::ops::list_nodes(opt));
+        exit_code = emit_result("nodes", json_mode, cclash::engine::list_nodes(opt));
     });
 
     // select <group> <node>
@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
     cmd_select->add_option("node", sel_node, "Target proxy node")->required();
     cmd_select->callback([&]() {
         handled = true;
-        exit_code = emit_result("select", json_mode, cclash::ops::select_node(sel_group, sel_node));
+        exit_code = emit_result("select", json_mode, cclash::engine::select_node(sel_group, sel_node));
     });
 
     // test <group-or-node>
@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
     cmd_test->add_option("target", test_target, "Policy group or proxy node name")->required();
     cmd_test->callback([&]() {
         handled = true;
-        exit_code = emit_result("test", json_mode, cclash::ops::test_latency(test_target));
+        exit_code = emit_result("test", json_mode, cclash::engine::test_latency(test_target));
     });
 
     // profiles [list|update [id]|use <id>]
@@ -244,16 +244,16 @@ int main(int argc, char** argv) {
         handled = true;
         const std::string_view sub = profile_args.empty() ? std::string_view("list") : std::string_view(profile_args[0]);
         if (sub == "list") {
-            exit_code = emit_result("profiles", json_mode, cclash::ops::list_profiles());
+            exit_code = emit_result("profiles", json_mode, cclash::engine::list_profiles());
         } else if (sub == "update") {
             std::optional<std::string_view> id;
             if (profile_args.size() >= 2 && profile_args[1] != "all") id = profile_args[1];
-            exit_code = emit_result("profiles", json_mode, cclash::ops::update_profiles(id));
+            exit_code = emit_result("profiles", json_mode, cclash::engine::update_profiles(id));
         } else if (sub == "use") {
             if (profile_args.size() < 2) {
                 exit_code = emit_result("profiles", json_mode, std::unexpected("Usage: cclash-cli profiles use <id>"));
             } else {
-                exit_code = emit_result("profiles", json_mode, cclash::ops::use_profile(profile_args[1]));
+                exit_code = emit_result("profiles", json_mode, cclash::engine::use_profile(profile_args[1]));
             }
         } else {
             exit_code = emit_result("profiles", json_mode, std::unexpected(
@@ -269,12 +269,12 @@ int main(int argc, char** argv) {
         handled = true;
         const std::string_view sub = rule_args.empty() ? std::string_view("list") : std::string_view(rule_args[0]);
         if (sub == "list") {
-            exit_code = emit_result("rules", json_mode, cclash::ops::list_rules());
+            exit_code = emit_result("rules", json_mode, cclash::engine::list_rules());
         } else if (sub == "add") {
             if (rule_args.size() < 4) {
                 exit_code = emit_result("rules", json_mode, std::unexpected("Usage: cclash-cli rules add <type> <payload> <policy>"));
             } else {
-                exit_code = emit_result("rules", json_mode, cclash::ops::add_rule(rule_args[1], rule_args[2], rule_args[3]));
+                exit_code = emit_result("rules", json_mode, cclash::engine::add_rule(rule_args[1], rule_args[2], rule_args[3]));
             }
         } else if (sub == "delete") {
             if (rule_args.size() < 2) {
@@ -282,7 +282,7 @@ int main(int argc, char** argv) {
             } else {
                 try {
                     const size_t idx = std::stoull(rule_args[1]);
-                    exit_code = emit_result("rules", json_mode, cclash::ops::delete_rule(idx));
+                    exit_code = emit_result("rules", json_mode, cclash::engine::delete_rule(idx));
                 } catch (...) {
                     exit_code = emit_result("rules", json_mode, std::unexpected("Usage: cclash-cli rules delete <index>"));
                 }
@@ -304,7 +304,7 @@ int main(int argc, char** argv) {
     cmd_rule_pack->callback([&]() {
         handled = true;
         const auto pol = rp_policy.empty() ? std::nullopt : std::optional<std::string_view>(rp_policy);
-        exit_code = emit_result("rule-pack", json_mode, cclash::ops::set_rule_pack(rp_id, rp_mode, pol));
+        exit_code = emit_result("rule-pack", json_mode, cclash::engine::set_rule_pack(rp_id, rp_mode, pol));
     });
 
     // tun-scope [global|whitelist|blacklist] [add|remove|clear] [entry]
@@ -314,18 +314,18 @@ int main(int argc, char** argv) {
     cmd_tun_scope->callback([&]() {
         handled = true;
         if (ts_args.empty()) {
-            exit_code = emit_result("tun-scope", json_mode, cclash::ops::set_tun_scope("", std::nullopt, std::nullopt));
+            exit_code = emit_result("tun-scope", json_mode, cclash::engine::set_tun_scope("", std::nullopt, std::nullopt));
             return;
         }
         const std::string a0 = cclash::domain::to_lower_ascii(ts_args[0]);
         if (a0 == "add" || a0 == "remove" || a0 == "clear") {
             const auto ent = (ts_args.size() >= 2) ? std::optional<std::string_view>(ts_args[1]) : std::nullopt;
-            exit_code = emit_result("tun-scope", json_mode, cclash::ops::set_tun_scope("", ts_args[0], ent));
+            exit_code = emit_result("tun-scope", json_mode, cclash::engine::set_tun_scope("", ts_args[0], ent));
             return;
         }
         const auto act = (ts_args.size() >= 2) ? std::optional<std::string_view>(ts_args[1]) : std::nullopt;
         const auto ent = (ts_args.size() >= 3) ? std::optional<std::string_view>(ts_args[2]) : std::nullopt;
-        exit_code = emit_result("tun-scope", json_mode, cclash::ops::set_tun_scope(ts_args[0], act, ent));
+        exit_code = emit_result("tun-scope", json_mode, cclash::engine::set_tun_scope(ts_args[0], act, ent));
     });
 
     // connections [close-all]
@@ -335,9 +335,9 @@ int main(int argc, char** argv) {
     cmd_conns->callback([&]() {
         handled = true;
         if (conn_arg == "close-all") {
-            exit_code = emit_result("connections", json_mode, cclash::ops::close_all_connections());
+            exit_code = emit_result("connections", json_mode, cclash::engine::close_all_connections());
         } else {
-            exit_code = emit_result("connections", json_mode, cclash::ops::list_connections());
+            exit_code = emit_result("connections", json_mode, cclash::engine::list_connections());
         }
     });
 
@@ -378,23 +378,23 @@ int main(int argc, char** argv) {
     // exit-ip / diagnose / repair-proxy / quit / mcp / help
     add_cmd("exit-ip", "Probe real outbound IP & geolocation")->callback([&]() {
         handled = true;
-        exit_code = emit_result("exit-ip", json_mode, cclash::ops::probe_exit_ip_json());
+        exit_code = emit_result("exit-ip", json_mode, cclash::engine::probe_exit_ip_json());
     });
     add_cmd("diagnose", "Run layered network analysis")->callback([&]() {
         handled = true;
-        exit_code = emit_result("diagnose", json_mode, cclash::ops::diagnose_network());
+        exit_code = emit_result("diagnose", json_mode, cclash::engine::diagnose_network());
     });
     add_cmd("repair-proxy", "Clear any stale loopback Windows system proxy")->callback([&]() {
         handled = true;
-        exit_code = emit_result("repair-proxy", json_mode, cclash::ops::repair_proxy());
+        exit_code = emit_result("repair-proxy", json_mode, cclash::engine::repair_proxy());
     });
     add_cmd("quit", "Cleanly exit the running cclash GUI")->callback([&]() {
         handled = true;
-        exit_code = emit_result("quit", json_mode, cclash::ops::quit_gui());
+        exit_code = emit_result("quit", json_mode, cclash::engine::quit_gui());
     });
     add_cmd("mcp", "Start MCP JSON-RPC 2.0 server over stdio")->callback([&]() {
         handled = true;
-        if (auto r = cclash::ops::run_mcp_stdio_server(); !r) {
+        if (auto r = cclash::engine::run_mcp_stdio_server(); !r) {
             std::cerr << r.error() << "\n";
             exit_code = 1;
         }

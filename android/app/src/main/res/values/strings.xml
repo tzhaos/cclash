@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">cclash</string>
+    <string name="vpn_channel_name">cclash VPN 服务</string>
+    <string name="vpn_running_title">cclash 运行中</string>
+    <string name="vpn_action_pause">暂停</string>
+    <string name="per_app_title">分应用代理</string>
+    <string name="per_app_search_hint">搜索应用或包名</string>
+</resources>

@@ -5,7 +5,7 @@
 #include <mutex>
 #include <utility>
 
-#include "caffe/tray.hpp"
+#include "cbase/tray.hpp"
 
 namespace cclash::ui {
 
@@ -22,15 +22,15 @@ constexpr uint32_t kCmdQuickNodeBase = 2000;
 constexpr uint32_t kRadioGroupMode = 1;
 constexpr std::size_t kMaxQuickNodes = 20;
 
-constexpr std::array<caffe::TrayIconSlot, 4> kTrayIconSlots = {{
-    {static_cast<uint32_t>(TrayMode::Idle), 2},
-    {static_cast<uint32_t>(TrayMode::SystemProxy), 3},
-    {static_cast<uint32_t>(TrayMode::Tun), 4},
-    {static_cast<uint32_t>(TrayMode::Dual), 5},
+constexpr std::array<cbase::TrayIconSlot, 4> kTrayIconSlots = {{
+    {static_cast<uint32_t>(domain::TrayMode::Idle), 2},
+    {static_cast<uint32_t>(domain::TrayMode::SystemProxy), 3},
+    {static_cast<uint32_t>(domain::TrayMode::Tun), 4},
+    {static_cast<uint32_t>(domain::TrayMode::Dual), 5},
 }};
 
-std::vector<caffe::TrayMenuItem> build_tray_menu(const TrayStateSnapshot& snap) {
-    using Item = caffe::TrayMenuItem;
+std::vector<cbase::TrayMenuItem> build_tray_menu(const TrayStateSnapshot& snap) {
+    using Item = cbase::TrayMenuItem;
     const bool zh = snap.is_zh;
     std::vector<Item> items;
     items.reserve(12);
@@ -71,27 +71,27 @@ std::vector<caffe::TrayMenuItem> build_tray_menu(const TrayStateSnapshot& snap) 
 } // namespace
 
 void hide_hwnd(void* hwnd) noexcept {
-    caffe::hide_native_window(hwnd);
+    cbase::hide_native_window(hwnd);
 }
 
 void show_and_focus_hwnd(void* hwnd) noexcept {
-    caffe::show_and_focus_native_window(hwnd);
+    cbase::show_and_focus_native_window(hwnd);
 }
 
-struct ClashTrayHost::Impl {
-    caffe::TrayHost host;
+struct TrayHost::Impl {
+    cbase::TrayHost host;
     void* main_hwnd = nullptr;
     std::mutex mu;
     TrayCallbacks callbacks;
     TrayStateSnapshot state;
 };
 
-ClashTrayHost::ClashTrayHost() : impl_(std::make_unique<Impl>()) {}
-ClashTrayHost::~ClashTrayHost() { stop(); }
-ClashTrayHost::ClashTrayHost(ClashTrayHost&&) noexcept = default;
-ClashTrayHost& ClashTrayHost::operator=(ClashTrayHost&&) noexcept = default;
+TrayHost::TrayHost() : impl_(std::make_unique<Impl>()) {}
+TrayHost::~TrayHost() { stop(); }
+TrayHost::TrayHost(TrayHost&&) noexcept = default;
+TrayHost& TrayHost::operator=(TrayHost&&) noexcept = default;
 
-bool ClashTrayHost::start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSnapshot initial_state) {
+bool TrayHost::start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSnapshot initial_state) {
     if (!impl_) impl_ = std::make_unique<Impl>();
     impl_->main_hwnd = main_hwnd;
     {
@@ -100,7 +100,7 @@ bool ClashTrayHost::start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSna
         impl_->state = initial_state;
     }
 
-    caffe::TrayCallbacks c_cbs;
+    cbase::TrayCallbacks c_cbs;
     c_cbs.on_activate = [self = impl_.get()]() {
         std::function<void()> cb;
         void* hwnd = self->main_hwnd;
@@ -109,7 +109,7 @@ bool ClashTrayHost::start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSna
             cb = self->callbacks.on_show_main_window;
         }
         if (cb) cb();
-        else caffe::show_and_focus_native_window(hwnd);
+        else cbase::show_and_focus_native_window(hwnd);
     };
     c_cbs.on_system_resume = [self = impl_.get()]() {
         std::function<void()> cb;
@@ -130,7 +130,7 @@ bool ClashTrayHost::start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSna
         }
         if (cmd == kCmdOpen) {
             if (cbs.on_show_main_window) cbs.on_show_main_window();
-            else caffe::show_and_focus_native_window(hwnd);
+            else cbase::show_and_focus_native_window(hwnd);
         } else if (cmd == kCmdSysProxy && cbs.on_toggle_system_proxy) {
             cbs.on_toggle_system_proxy(!snap.system_proxy);
         } else if (cmd == kCmdTun && cbs.on_toggle_tun) {
@@ -160,9 +160,9 @@ bool ClashTrayHost::start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSna
         build_tray_menu(initial_state));
 }
 
-void ClashTrayHost::update_state(TrayStateSnapshot state) {
+void TrayHost::update_state(TrayStateSnapshot state) {
     if (!impl_) return;
-    std::vector<caffe::TrayMenuItem> menu = build_tray_menu(state);
+    std::vector<cbase::TrayMenuItem> menu = build_tray_menu(state);
     std::string tip = state.tooltip.empty() ? std::string("cclash") : state.tooltip;
     const uint32_t slot = static_cast<uint32_t>(state.mode);
     {
@@ -172,19 +172,19 @@ void ClashTrayHost::update_state(TrayStateSnapshot state) {
     impl_->host.update(slot, std::move(tip), std::move(menu));
 }
 
-void ClashTrayHost::notify_alert(std::string_view title, std::string_view message, bool is_error) {
+void TrayHost::notify_alert(std::string_view title, std::string_view message, bool is_error) {
     if (!impl_) return;
     impl_->host.notify_balloon(
         title.empty() ? std::string_view{"cclash"} : title,
         message,
-        is_error ? caffe::TrayBalloonLevel::Error : caffe::TrayBalloonLevel::Warning);
+        is_error ? cbase::TrayBalloonLevel::Error : cbase::TrayBalloonLevel::Warning);
 }
 
-void ClashTrayHost::stop() {
+void TrayHost::stop() {
     if (impl_) impl_->host.stop();
 }
 
-bool ClashTrayHost::is_running() const noexcept {
+bool TrayHost::is_running() const noexcept {
     return impl_ && impl_->host.is_running();
 }
 

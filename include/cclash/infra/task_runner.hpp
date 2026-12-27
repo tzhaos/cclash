@@ -5,9 +5,11 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <semaphore>
 #include <stop_token>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -86,6 +88,43 @@ private:
 // Lock-free MPMC async task executor backed by moodycamel::ConcurrentQueue + counting_semaphore + jthread.
 class TaskRunner {
 public:
+#if defined(__cpp_lib_move_only_function) && __cpp_lib_move_only_function >= 202110L
+    using Task = std::move_only_function<void()>;
+#else
+    class Task {
+    public:
+        Task() noexcept = default;
+        Task(std::nullptr_t) noexcept {}
+        Task(Task&&) noexcept = default;
+        Task& operator=(Task&&) noexcept = default;
+        Task(const Task&) = delete;
+        Task& operator=(const Task&) = delete;
+
+        template <typename F>
+            requires(!std::same_as<std::decay_t<F>, Task> && std::invocable<std::decay_t<F>&>)
+        Task(F&& fn) : impl_(std::make_unique<Model<std::decay_t<F>>>(std::forward<F>(fn))) {}
+
+        explicit operator bool() const noexcept { return impl_ != nullptr; }
+        void operator()() {
+            if (impl_) impl_->invoke();
+        }
+
+    private:
+        struct Concept {
+            virtual ~Concept() = default;
+            virtual void invoke() = 0;
+        };
+        template <typename F>
+        struct Model final : Concept {
+            F fn;
+            explicit Model(F&& f) : fn(std::move(f)) {}
+            explicit Model(const F& f) : fn(f) {}
+            void invoke() override { fn(); }
+        };
+        std::unique_ptr<Concept> impl_;
+    };
+#endif
+
     explicit TaskRunner(std::size_t worker_count = 4) {
         const std::size_t n = std::max<std::size_t>(1, worker_count);
         workers_.reserve(n);
@@ -102,7 +141,7 @@ public:
     TaskRunner& operator=(TaskRunner&&) = delete;
 
     // Lock-free task submission.
-    void post(std::move_only_function<void()> task) {
+    void post(Task task) {
         if (!task || stopping_.load(std::memory_order_acquire)) return;
         queue_.enqueue(std::move(task));
         sem_.release();
@@ -128,7 +167,7 @@ private:
     void worker_loop(std::stop_token st) {
         while (true) {
             sem_.acquire();
-            std::move_only_function<void()> task;
+            Task task;
             if (queue_.try_dequeue(task)) {
                 if (task) task();
                 continue;
@@ -143,7 +182,7 @@ private:
         }
     }
 
-    moodycamel::ConcurrentQueue<std::move_only_function<void()>> queue_;
+    moodycamel::ConcurrentQueue<Task> queue_;
     std::counting_semaphore<> sem_{0};
     std::atomic<bool> stopping_{false};
     std::vector<std::jthread> workers_;

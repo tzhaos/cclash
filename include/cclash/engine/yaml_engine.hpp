@@ -13,7 +13,7 @@
 
 namespace cclash::engine {
 
-using FusedSubscriptionSource = domain::FusedSubscriptionSource;
+using SubscriptionSource = domain::SubscriptionSource;
 
 [[nodiscard]] std::string generate_minimal_fallback_yaml();
 
@@ -42,11 +42,12 @@ using FusedSubscriptionSource = domain::FusedSubscriptionSource;
 
 [[nodiscard]] std::string synthesize_runtime_yaml(
     std::string_view profile_yaml,
-    const domain::ClashSettings& settings,
+    const domain::AppSettings& settings,
     std::string_view controller_addr,
     std::string_view secret,
-    std::span<const FusedSubscriptionSource> extra_sources = {},
-    bool primary_health_unusable = false);
+    std::span<const SubscriptionSource> extra_sources = {},
+    bool primary_health_unusable = false,
+    domain::TargetPlatform platform = domain::default_target_platform());
 
 // Returns {optional_name, decoded_http_url} if raw is a valid clash:// or mihomo:// deep link.
 [[nodiscard]] std::optional<std::pair<std::optional<std::string>, std::string>> parse_clash_deep_link(

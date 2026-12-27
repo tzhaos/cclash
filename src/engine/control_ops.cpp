@@ -5,16 +5,17 @@
 #include <iostream>
 #include <vector>
 
+#include "cbase/os.hpp"
 #include "cclash/domain/rules.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/domain/types.hpp"
 #include "cclash/engine/diagnostics.hpp"
-#include "cclash/engine/mihomo_client.hpp"
+#include "cclash/engine/kernel_rpc_client.hpp"
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/engine/yaml_engine.hpp"
-#include "cclash/infra/win_os.hpp"
+#include "cclash/infra/os.hpp"
 
-namespace cclash::ops {
+namespace cclash::engine {
 
 namespace {
 
@@ -23,13 +24,13 @@ using namespace cclash::engine;
 using namespace cclash::infra;
 using V = infra::json::Value;
 
-std::expected<std::pair<ClashApiClient, ClashRuntimeState>, std::string> connect_live_client() {
+std::expected<std::pair<KernelRpcClient, KernelRuntimeState>, std::string> connect_live_client() {
     const auto dir = default_data_dir();
     auto rt = load_runtime_state(dir);
     if (!rt || !rt->running || rt->controller_addr.empty()) {
         return std::unexpected("cclash kernel is not running");
     }
-    auto client = ClashApiClient::create(rt->controller_addr, rt->secret);
+    auto client = KernelRpcClient::create(rt->controller_addr, rt->secret);
     if (!client) return std::unexpected(client.error());
     return std::make_pair(std::move(*client), std::move(*rt));
 }
@@ -48,8 +49,8 @@ std::expected<void, std::string> reload_active_if_running() {
         }
     }
     const std::string runtime_yaml = synthesize_runtime_yaml(base_yaml, settings, rt.controller_addr, rt.secret);
-    const auto runtime_path = dir / L"runtime.yaml";
-    if (auto wr = write_atomic_string(runtime_path, runtime_yaml); !wr) {
+    const auto runtime_path = dir / "runtime.yaml";
+    if (auto wr = cbase::write_text_file_atomic(runtime_path, runtime_yaml); !wr) {
         return std::unexpected(wr.error());
     }
     return client.reload_config(runtime_path);
@@ -138,7 +139,7 @@ std::expected<V, std::string> get_status() {
     bool tun_enabled = false;
 
     if (rt && rt->running) {
-        if (auto client = ClashApiClient::create(rt->controller_addr, rt->secret)) {
+        if (auto client = KernelRpcClient::create(rt->controller_addr, rt->secret)) {
             if (auto v = client->get_version()) {
                 running = true;
                 version = *v;
@@ -920,11 +921,11 @@ std::optional<V> handle_mcp_request(const V& req) {
             {"jsonrpc", "2.0"},
             {"id", std::move(id)},
             {"result", V::object({
-                {"protocolVersion", std::string(MCP_PROTOCOL_VERSION)},
+                {"protocolVersion", std::string(kMcpProtocolVersion)},
                 {"capabilities", V::object({{"tools", V::object()}})},
                 {"serverInfo", V::object({
                     {"name", "cclash"},
-                    {"version", std::string(CCLASH_VERSION)},
+                    {"version", std::string(kAppVersion)},
                 })},
             })},
         });
@@ -979,4 +980,4 @@ std::expected<void, std::string> run_mcp_stdio_server() {
     return {};
 }
 
-} // namespace cclash::ops
+} // namespace cclash::engine

@@ -13,16 +13,16 @@
 #include "cclash/domain/text.hpp"
 #include "cclash/domain/types.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
-#include "cclash/engine/mihomo_client.hpp"
+#include "cclash/engine/kernel_rpc_client.hpp"
 #include "cclash/engine/yaml_engine.hpp"
-#include "cclash/infra/win_os.hpp"
+#include "cclash/infra/os.hpp"
 
 int run_core_tests();
 int run_ui_headless_tests(const std::filesystem::path& renders_dir);
 
 namespace {
 
-int run_real_mihomo_lifecycle_test() {
+int run_real_cproxy_lifecycle_test() {
     using namespace cclash::domain;
     using namespace cclash::engine;
     using namespace cclash::infra;
@@ -30,12 +30,12 @@ int run_real_mihomo_lifecycle_test() {
     std::error_code ec;
     const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto temp_dir =
-        std::filesystem::temp_directory_path(ec) / ("cclash_mihomo_integ_" + std::to_string(ticks));
+        std::filesystem::temp_directory_path(ec) / ("cclash_cproxy_integ_" + std::to_string(ticks));
     std::filesystem::create_directories(temp_dir, ec);
 
     struct Cleanup {
         std::filesystem::path dir;
-        ClashCoreManager* mgr = nullptr;
+        KernelSupervisor* mgr = nullptr;
         ~Cleanup() {
             if (mgr) mgr->stop();
             std::error_code e;
@@ -45,15 +45,15 @@ int run_real_mihomo_lifecycle_test() {
 
     auto probed = discover_existing_core(temp_dir);
     if (!probed) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: bundled mihomo.exe not found\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: built-in cproxy not discovered\n";
         return 1;
     }
     ensure_bundled_geodata_seeded(probed->path, temp_dir);
 
-    ClashSettings settings;
+    AppSettings settings;
     auto free_port = allocate_free_loopback_port();
     if (!free_port) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: allocate_free_loopback_port failed: "
+        std::cerr << "[FAIL] real_cproxy_lifecycle: allocate_free_loopback_port failed: "
                   << free_port.error() << "\n";
         return 1;
     }
@@ -62,67 +62,67 @@ int run_real_mihomo_lifecycle_test() {
     settings.tun_enabled = false;
     settings.system_proxy_enabled = false;
 
-    ClashCoreManager mgr;
+    KernelSupervisor mgr;
     cleanup.mgr = &mgr;
 
     auto started = mgr.start(probed->path, temp_dir, generate_minimal_fallback_yaml(), settings);
     if (!started) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: start failed: " << started.error() << "\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: start failed: " << started.error() << "\n";
         return 1;
     }
 
-    auto api = ClashApiClient::create(started->controller_addr, started->secret);
+    auto api = KernelRpcClient::create(started->controller_addr, started->secret);
     if (!api) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: ClashApiClient::create failed: " << api.error() << "\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: KernelRpcClient::create failed: " << api.error() << "\n";
         return 1;
     }
 
     auto ver = api->get_version();
     if (!ver || ver->empty()) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: get_version failed\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: get_version failed\n";
         return 1;
     }
 
     auto proxies = api->get_proxies();
     if (!proxies) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: get_proxies failed: " << proxies.error() << "\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: get_proxies failed: " << proxies.error() << "\n";
         return 1;
     }
 
     if (auto r = api->patch_mode(ProxyMode::Global); !r) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: patch_mode(Global) failed: " << r.error() << "\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: patch_mode(Global) failed: " << r.error() << "\n";
         return 1;
     }
     auto cfg1 = api->get_configs_summary();
     if (!cfg1 || cfg1->mode != ProxyMode::Global) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: mode did not switch to Global\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: mode did not switch to Global\n";
         return 1;
     }
 
     if (auto r = api->patch_mode(ProxyMode::Rule); !r) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: patch_mode(Rule) failed: " << r.error() << "\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: patch_mode(Rule) failed: " << r.error() << "\n";
         return 1;
     }
     auto cfg2 = api->get_configs_summary();
     if (!cfg2 || cfg2->mode != ProxyMode::Rule) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: mode did not switch back to Rule\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: mode did not switch back to Rule\n";
         return 1;
     }
 
     mgr.stop();
     if (mgr.is_running()) {
-        std::cerr << "[FAIL] real_mihomo_lifecycle: core still running after stop()\n";
+        std::cerr << "[FAIL] real_cproxy_lifecycle: core still running after stop()\n";
         return 1;
     }
 
-    std::cout << "[PASS] real_mihomo_lifecycle: " << *ver
+    std::cout << "[PASS] real_cproxy_lifecycle: " << *ver
               << " (port=" << settings.mixed_port
               << ", proxies=" << proxies->nodes.size()
               << ", mode=Global->Rule, clean stop)\n";
     return 0;
 }
 
-int run_real_mihomo_rulepacks_and_tun_scope_test() {
+int run_real_cproxy_rulepacks_and_tun_scope_test() {
     using namespace cclash::domain;
     using namespace cclash::engine;
     using namespace cclash::infra;
@@ -130,7 +130,7 @@ int run_real_mihomo_rulepacks_and_tun_scope_test() {
     std::error_code ec;
     const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto temp_dir =
-        std::filesystem::temp_directory_path(ec) / ("cclash_mihomo_rp_tun_" + std::to_string(ticks));
+        std::filesystem::temp_directory_path(ec) / ("cclash_cproxy_rp_tun_" + std::to_string(ticks));
     std::filesystem::create_directories(temp_dir, ec);
 
     struct Cleanup {
@@ -143,7 +143,7 @@ int run_real_mihomo_rulepacks_and_tun_scope_test() {
 
     auto probed = discover_existing_core(temp_dir);
     if (!probed) {
-        std::cerr << "[FAIL] real_mihomo_rulepacks_tun: bundled mihomo.exe not found\n";
+        std::cerr << "[FAIL] real_cproxy_rulepacks_tun: built-in cproxy not discovered\n";
         return 1;
     }
     ensure_bundled_geodata_seeded(probed->path, temp_dir);
@@ -166,16 +166,16 @@ rules:
   - MATCH,节点选择
 )";
 
-    auto verify_case = [&](const char* label, std::string_view profile_yaml, const ClashSettings& st) -> bool {
+    auto verify_case = [&](const char* label, std::string_view profile_yaml, const AppSettings& st) -> bool {
         const std::string yaml = synthesize_runtime_yaml(profile_yaml, st, "127.0.0.1:49876", "test-sec");
         const auto cfg_path = temp_dir / (std::string(label) + ".yaml");
         if (auto wr = write_atomic_string(cfg_path, yaml); !wr) {
             std::cerr << "[FAIL] " << label << ": write failed: " << wr.error() << "\n";
             return false;
         }
-        auto res = ClashCoreManager::test_config(probed->path, temp_dir, cfg_path);
+        auto res = KernelSupervisor::test_config(probed->path, temp_dir, cfg_path);
         if (!res) {
-            std::cerr << "[FAIL] " << label << ": mihomo -t rejected YAML: " << res.error() << "\n";
+            std::cerr << "[FAIL] " << label << ": cproxy rejected YAML: " << res.error() << "\n";
             return false;
         }
         return true;
@@ -183,7 +183,7 @@ rules:
 
     // Case 1: All 6 Rule Packs active + TUN Whitelist multi-entry
     {
-        ClashSettings st;
+        AppSettings st;
         st.tun_enabled = true;
         st.tun_scope_mode = TunScopeMode::Whitelist;
         st.tun_scope_entries = {
@@ -206,7 +206,7 @@ rules:
 
     // Case 2: TUN Whitelist 1-entry + Steam Direct
     {
-        ClashSettings st;
+        AppSettings st;
         st.tun_enabled = true;
         st.tun_scope_mode = TunScopeMode::Whitelist;
         st.tun_scope_entries = {TunScopeEntry{TunScopeEntryKind::Process, "git.exe", ""}};
@@ -223,7 +223,7 @@ rules:
 
     // Case 3: TUN Blacklist + minimal fallback profile
     {
-        ClashSettings st;
+        AppSettings st;
         st.tun_enabled = true;
         st.tun_scope_mode = TunScopeMode::Blacklist;
         st.tun_scope_entries = {
@@ -236,7 +236,7 @@ rules:
 
     // Case 4: TUN Whitelist pure-CIDR + IPv6 CIDR
     {
-        ClashSettings st;
+        AppSettings st;
         st.tun_enabled = true;
         st.tun_scope_mode = TunScopeMode::Whitelist;
         st.tun_scope_entries = {
@@ -246,7 +246,7 @@ rules:
         if (!verify_case("case4_whitelist_pure_cidr_v6", generate_minimal_fallback_yaml(), st)) return 1;
     }
 
-    std::cout << "[PASS] real_mihomo_rulepacks_and_tun_scope: 4/4 synthesized YAMLs validated by real mihomo.exe -t\n";
+    std::cout << "[PASS] real_cproxy_rulepacks_and_tun_scope: 4/4 synthesized YAMLs validated by cproxy\n";
     return 0;
 }
 
@@ -335,10 +335,10 @@ int run_real_tun_service_ipc_handover_test() {
         return 1;
     }
 
-    // Start real mihomo.exe via service IPC with multi-subscription fusion enabled
+    // Start in-process cproxy via service IPC with multi-subscription fusion enabled
     auto probed = discover_existing_core(temp_dir);
     if (!probed) {
-        std::cerr << "[FAIL] real_tun_service_ipc_handover: bundled mihomo.exe not found\n";
+        std::cerr << "[FAIL] real_tun_service_ipc_handover: built-in cproxy not discovered\n";
         return 1;
     }
     ensure_bundled_geodata_seeded(probed->path, temp_dir);
@@ -349,7 +349,7 @@ int run_real_tun_service_ipc_handover_test() {
                   << mixed_port.error() << "\n";
         return 1;
     }
-    ClashSettings st;
+    AppSettings st;
     st.mixed_port = *mixed_port;
     st.mode = ProxyMode::Rule;
     st.tun_enabled = false;
@@ -371,11 +371,11 @@ proxy-groups:
 rules:
   - MATCH,节点选择
 )";
-    const std::vector<FusedSubscriptionSource> extra_sources{
-        FusedSubscriptionSource{
+    const std::vector<SubscriptionSource> extra_sources{
+        SubscriptionSource{
             "sub-backup-1",
             "Backup Relay",
-            SubFusionRole::Backup,
+            SubscriptionFusionRole::Backup,
             backup_yaml,
             false,
         },
@@ -396,9 +396,9 @@ rules:
         return 1;
     }
 
-    auto api = ClashApiClient::create(running_health->info->controller_addr, running_health->info->secret);
+    auto api = KernelRpcClient::create(running_health->info->controller_addr, running_health->info->secret);
     if (!api) {
-        std::cerr << "[FAIL] real_tun_service_ipc_handover: ClashApiClient::create failed: "
+        std::cerr << "[FAIL] real_tun_service_ipc_handover: KernelRpcClient::create failed: "
                   << api.error() << "\n";
         return 1;
     }
@@ -460,12 +460,12 @@ int main(int argc, char** argv) {
     int rc = 0;
     rc |= run_core_tests();
     rc |= run_ui_headless_tests(renders_dir);
-    rc |= run_real_mihomo_lifecycle_test();
-    rc |= run_real_mihomo_rulepacks_and_tun_scope_test();
+    rc |= run_real_cproxy_lifecycle_test();
+    rc |= run_real_cproxy_rulepacks_and_tun_scope_test();
     rc |= run_real_tun_service_ipc_handover_test();
 
     if (rc == 0) {
-        std::cout << "[PASS] ALL cclash_tests suites passed (core + ui_headless + real_mihomo_lifecycle + real_mihomo_rulepacks_tun + real_tun_service_ipc_handover)\n";
+        std::cout << "[PASS] ALL cclash_tests suites passed (core + ui_headless + real_cproxy_lifecycle + real_cproxy_rulepacks_tun + real_tun_service_ipc_handover)\n";
     } else {
         std::cerr << "[FAIL] cclash_tests had failures\n";
     }

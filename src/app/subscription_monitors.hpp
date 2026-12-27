@@ -20,7 +20,7 @@ namespace cclash::app {
 struct MonitorSnapshot {
     std::filesystem::path data_dir;
     std::optional<std::filesystem::path> core_exe;
-    domain::ClashSettings settings;
+    domain::AppSettings settings;
     std::vector<domain::ProfileEntry> profiles;
     bool core_running = false;
     bool isolated = false;
@@ -47,6 +47,7 @@ struct MonitorHostHooks {
         on_webdav_auto_pulled;
     std::function<void()> on_scheduled_geodata_update;
     std::function<void()> on_scheduled_app_update_check;
+    std::function<bool(uint16_t mixed_port)> is_system_proxy_drifted;
     std::function<void()> on_reassert_system_proxy;
 };
 
@@ -85,6 +86,7 @@ private:
 
     bool startup_pending_ = false;
     bool resume_pending_ = false;
+    std::optional<std::chrono::steady_clock::time_point> startup_update_check_at_;
     std::optional<std::chrono::steady_clock::time_point> failure_probe_at_;
     std::optional<std::chrono::steady_clock::time_point> webdav_push_at_;
     std::chrono::steady_clock::time_point last_quota_sweep_{};

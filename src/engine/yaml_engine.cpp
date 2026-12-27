@@ -1226,11 +1226,12 @@ std::string resolve_rule_pack_target_policy(
 
 std::string synthesize_runtime_yaml(
     std::string_view profile_yaml,
-    const domain::ClashSettings& settings,
+    const domain::AppSettings& settings,
     std::string_view controller_addr,
     std::string_view secret,
-    std::span<const FusedSubscriptionSource> extra_sources,
-    bool primary_health_unusable) {
+    std::span<const SubscriptionSource> extra_sources,
+    bool primary_health_unusable,
+    domain::TargetPlatform platform) {
     YAML::Node root(YAML::NodeType::Map);
     try {
         root = load_yaml_root(profile_yaml);
@@ -1393,14 +1394,14 @@ std::string synthesize_runtime_yaml(
 
     // 6. Multi-Subscription Fusion with health_unusable automatic demotion
     //    (Backup profiles are strictly excluded unless settings.auto_failover_backup == true!)
-    auto is_source_allowed = [&](const FusedSubscriptionSource& s) noexcept {
-        if (s.role == domain::SubFusionRole::Excluded) return false;
-        if (s.role == domain::SubFusionRole::Backup && !settings.auto_failover_backup) return false;
+    auto is_source_allowed = [&](const SubscriptionSource& s) noexcept {
+        if (s.role == domain::SubscriptionFusionRole::Excluded) return false;
+        if (s.role == domain::SubscriptionFusionRole::Backup && !settings.auto_failover_backup) return false;
         return !domain::trim_sv(s.yaml_content).empty();
     };
     const bool has_healthy_extra = std::any_of(
         extra_sources.begin(), extra_sources.end(),
-        [&](const FusedSubscriptionSource& s) {
+        [&](const SubscriptionSource& s) {
             return is_source_allowed(s) && !s.health_unusable;
         });
     const bool primary_is_healthy = !primary_health_unusable && !primary_real_nodes.empty();
@@ -1437,7 +1438,7 @@ std::string synthesize_runtime_yaml(
                     remove_map_ci(cloned, "name");
                     cloned["name"] = unique_name;
                     proxies.push_back(cloned);
-                    if (src.role == domain::SubFusionRole::Backup) {
+                    if (src.role == domain::SubscriptionFusionRole::Backup) {
                         backup_real_nodes.push_back(unique_name);
                     } else {
                         primary_real_nodes.push_back(unique_name);
@@ -1562,7 +1563,7 @@ std::string synthesize_runtime_yaml(
     if (effective_scope != domain::RegionLockScope::Off &&
         !all_real_nodes.empty()) {
         std::vector<std::string> candidate_nodes;
-        if (effective_scope == domain::RegionLockScope::CrossSub) {
+        if (effective_scope == domain::RegionLockScope::CrossSubscription) {
             candidate_nodes.reserve(primary_real_nodes.size() + backup_real_nodes.size());
             candidate_nodes.insert(candidate_nodes.end(), primary_real_nodes.begin(), primary_real_nodes.end());
             candidate_nodes.insert(candidate_nodes.end(), backup_real_nodes.begin(), backup_real_nodes.end());
@@ -1774,7 +1775,7 @@ std::string synthesize_runtime_yaml(
             const auto& pack = *item.cfg;
             const std::string pol = resolve_rule_pack_target_policy(
                 pack.id, pack.mode, pack.policy_override, available_groups);
-            auto lines = domain::emit_builtin_pack_clash_lines(pack.id, pack.mode, pol);
+            auto lines = domain::emit_builtin_pack_clash_lines(pack.id, pack.mode, pol, platform);
             injected_rules.insert(
                 injected_rules.end(),
                 std::make_move_iterator(lines.begin()),

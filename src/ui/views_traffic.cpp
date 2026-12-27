@@ -1,8 +1,8 @@
 #include "cclash/domain/rules.hpp"
 #include "cclash/domain/terms.hpp"
 #include "cclash/domain/text.hpp"
-#include "cclash/ui/i18n.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/domain/i18n.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,10 +17,14 @@
 #include <vector>
 
 import cgui.kit;
+import cclash.ui.common;
 
 #include "ui_internal.hpp"
 
 namespace cclash::ui {
+
+using cclash::i18n::is_zh;
+using cclash::i18n::tr;
 
 namespace {
 
@@ -108,7 +112,7 @@ std::optional<domain::LogLevel> seg_idx_to_log_filter(std::size_t idx) noexcept 
 // ============================================================================
 
 cgui::AnyElement render_connections_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -134,7 +138,7 @@ cgui::AnyElement render_connections_view(
             .flex_shrink_0()
             .bg(p.canvas)
             .border_b_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .child(div()
                        .flex()
                        .flex_row()
@@ -153,16 +157,16 @@ cgui::AnyElement render_connections_view(
                                   .gap(px(10.0f))
                                   .child(text(active_cnt_str)
                                              .size(px(11.5f))
-                                             .color(p.sec)
+                                             .color(p.text_secondary)
                                              .no_wrap())
-                                  .child(text("↓ " + vm.dl_speed)
+                                  .child(text("↓ " + vm.download_speed)
                                              .size(px(11.5f))
                                              .weight(FontWeight::SemiBold)
                                              .color(p.accent)
                                              .no_wrap())
-                                  .child(text("↑ " + vm.ul_speed)
+                                  .child(text("↑ " + vm.upload_speed)
                                              .size(px(11.5f))
-                                             .color(p.sec)
+                                             .color(p.text_secondary)
                                              .no_wrap())))
             .child(div()
                        .flex()
@@ -181,14 +185,14 @@ cgui::AnyElement render_connections_view(
                                   .rounded(px(7.0f))
                                   .bg(vm.connections_paused ? p.accent_soft : p.card)
                                   .border_1()
-                                  .border_color(vm.connections_paused ? p.accent_b : p.card_b)
+                                  .border_color(vm.connections_paused ? p.accent_border : p.card_border)
                                   .cursor_pointer()
                                   .on_click([paused = vm.connections_paused, cb = cbs.on_toggle_connections_paused](
                                                 const ClickEvent&, Window&, App&) {
                                       if (cb) cb(!paused);
                                   })
-                                  .child(cicon(vm.connections_paused ? CIcon::Play : CIcon::Pause,
-                                               vm.connections_paused ? p.accent : p.sec, 13.0f))
+                                  .child(render_icon(vm.connections_paused ? UiIcon::Play : UiIcon::Pause,
+                                               vm.connections_paused ? p.accent : p.text_secondary, 13.0f))
                                   .child(text(vm.connections_paused ? tr("继续") : tr("暂停"))
                                              .size(px(11.5f))
                                              .weight(FontWeight::Medium)
@@ -204,7 +208,7 @@ cgui::AnyElement render_connections_view(
                                   .rounded(px(7.0f))
                                   .bg(p.danger_bg)
                                   .border_1()
-                                  .border_color(p.danger_b)
+                                  .border_color(p.danger_border)
                                   .cursor_pointer()
                                   .on_click([cb = cbs.on_close_all_connections](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
@@ -251,7 +255,7 @@ cgui::AnyElement render_connections_view(
                       .flex_shrink_0()
                       .bg(p.sidebar)
                       .border_b_1()
-                      .border_color(p.div)
+                      .border_color(p.divider)
                       .child(div().w(px(proc_w)).flex_shrink_0().child(
                           text(tr("进程")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
                       .child(div().flex_1().min_w(px(120.0f)).pr(px(10.0f)).child(
@@ -280,12 +284,12 @@ cgui::AnyElement render_connections_view(
                     auto exit_cell = div().flex().flex_row().items_center().gap(px(6.0f)).w(px(exit_w)).flex_shrink_0().overflow_hidden();
                     if (r.is_direct || r.region_code.empty()) {
                         const std::string dir_lbl = domain::display_policy_name("DIRECT", loc);
-                        exit_cell.child(status_pill(dir_lbl, p.ok_bg, p.ok, p.ok_b, p, !loc, 20.0f, 8.0f, 5.0f, 10.5f));
+                        exit_cell.child(status_pill(dir_lbl, p.success_bg, p.success, p.success_border, p, !loc, 20.0f, 8.0f, 5.0f, 10.5f));
                     } else {
                         exit_cell.child(region_badge(r.region_code, p, sel));
                         exit_cell.child(text(std::string_view{r.exit_node})
                                             .size(px(11.5f))
-                                            .color(sel ? p.text : p.sec)
+                                            .color(sel ? p.text : p.text_secondary)
                                             .ellipsis());
                     }
 
@@ -303,7 +307,7 @@ cgui::AnyElement render_connections_view(
                             .px(px(24.0f))
                             .bg(sel ? p.accent_soft : transparent_black())
                             .border_b_1()
-                            .border_color(p.div)
+                            .border_color(p.divider)
                             .cursor_pointer()
                             .when(!sel, [hv = p.subtle.with_alpha(0.45f)](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
                             .on_click([id = r.id, on_sel](const ClickEvent&, Window&, App&) {
@@ -324,7 +328,7 @@ cgui::AnyElement render_connections_view(
                                 text(r.process)
                                     .size(px(11.5f))
                                     .weight(sel ? FontWeight::SemiBold : FontWeight::Medium)
-                                    .color(sel ? p.text : p.sec)
+                                    .color(sel ? p.text : p.text_secondary)
                                     .ellipsis()))
                             .child(div().flex_1().min_w(px(120.0f)).pr(px(10.0f)).overflow_hidden().child(
                                 text(display_host)
@@ -340,7 +344,7 @@ cgui::AnyElement render_connections_view(
                             .child(div().w(px(86.0f)).flex_shrink_0().flex().justify_end().child(
                                 text(r.traffic_text)
                                     .size(px(11.5f))
-                                    .color(sel ? p.text : p.sec)
+                                    .color(sel ? p.text : p.text_secondary)
                                     .no_wrap()));
                     if (sel) {
                         row_el.child(div().absolute().left_0().top_0().bottom_0().w(px(3.0f)).bg(p.accent));
@@ -376,7 +380,7 @@ cgui::AnyElement render_connections_view(
                          .flex_shrink_0()
                          .bg(p.sidebar)
                          .border_t_1()
-                         .border_color(p.div);
+                         .border_color(p.divider);
     if (inspected) {
         inspector
             .child(div()
@@ -390,9 +394,11 @@ cgui::AnyElement render_connections_view(
                                   .weight(FontWeight::SemiBold)
                                   .color(p.text)
                                   .no_wrap())
-                       .child(text(inspected->inspector_meta)
+                       .child(text(inspected->inspector_meta.empty()
+                                       ? std::string{}
+                                       : (" · " + inspected->inspector_meta))
                                   .size(px(11.5f))
-                                  .color(p.sec)
+                                  .color(p.text_secondary)
                                   .ellipsis()))
             .child(div()
                        .flex()
@@ -411,7 +417,7 @@ cgui::AnyElement render_connections_view(
                                   .rounded(px(6.0f))
                                   .bg(p.accent_soft)
                                   .border_1()
-                                  .border_color(p.accent_b)
+                                  .border_color(p.accent_border)
                                   .cursor_pointer()
                                   .on_click([id = inspected->id, host = inspected->host, proc = inspected->process,
                                              on_ctx = cbs.on_open_context_menu](const ClickEvent& ev, Window&, App&) {
@@ -422,7 +428,7 @@ cgui::AnyElement render_connections_view(
                                       }
                                   })
                                   .child(text(tr("加规则")).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap())
-                                  .child(cicon(CIcon::ChevronDown, p.accent, 13.0f)))
+                                  .child(render_icon(UiIcon::ChevronDown, p.accent, 13.0f)))
                        .child(div()
                                   .id("conn-ins-close")
                                   .flex()
@@ -433,7 +439,7 @@ cgui::AnyElement render_connections_view(
                                   .rounded(px(6.0f))
                                   .bg(p.danger_bg)
                                   .border_1()
-                                  .border_color(p.danger_b)
+                                  .border_color(p.danger_border)
                                   .cursor_pointer()
                                   .on_click([id = inspected->id, cb = cbs.on_close_connection](const ClickEvent&, Window&, App&) {
                                       if (cb) cb(id);
@@ -458,7 +464,7 @@ cgui::AnyElement render_connections_view(
 // ============================================================================
 
 cgui::AnyElement render_rules_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -525,7 +531,7 @@ cgui::AnyElement render_rules_view(
                          .child(text(label)
                                     .size(px(11.5f))
                                     .weight(is_act ? FontWeight::SemiBold : (stage_on ? FontWeight::Medium : FontWeight::Normal))
-                                    .color(is_act ? (stage_on ? p.text : p.sec) : (stage_on ? p.sec : p.muted))
+                                    .color(is_act ? (stage_on ? p.text : p.text_secondary) : (stage_on ? p.text_secondary : p.muted))
                                     .no_wrap())
                          .child(std::move(mini_sw));
         if (is_act) {
@@ -548,13 +554,13 @@ cgui::AnyElement render_rules_view(
             .rounded(px(9.0f))
             .bg(p.subtle)
             .border_1()
-            .border_color(p.card_b)
+            .border_color(p.card_border)
             .child(make_stage_pill(domain::RulesTab::Custom, "rules-stage-0", tr("自定义规则"),
                                    vm.custom_rules_enabled, stg_w0, cbs.on_toggle_custom_rules_stage))
-            .child(div().flex().items_center().justify_center().w(px(12.0f)).child(cicon(CIcon::ChevronRight, p.muted, 13.0f)))
+            .child(div().flex().items_center().justify_center().w(px(12.0f)).child(render_icon(UiIcon::ChevronRight, p.muted, 13.0f)))
             .child(make_stage_pill(domain::RulesTab::Builtin, "rules-stage-1", tr("内置规则"),
                                    vm.builtin_rules_enabled, stg_w1, cbs.on_toggle_builtin_rules_stage))
-            .child(div().flex().items_center().justify_center().w(px(12.0f)).child(cicon(CIcon::ChevronRight, p.muted, 13.0f)))
+            .child(div().flex().items_center().justify_center().w(px(12.0f)).child(render_icon(UiIcon::ChevronRight, p.muted, 13.0f)))
             .child(make_stage_pill(domain::RulesTab::Subscription, "rules-stage-2", tr("订阅规则"),
                                    vm.subscription_rules_enabled, stg_w2, cbs.on_toggle_subscription_rules_stage));
 
@@ -593,7 +599,7 @@ cgui::AnyElement render_rules_view(
                        .rounded(px(7.0f))
                        .bg(p.subtle)
                        .border_1()
-                       .border_color(p.card_b)
+                       .border_color(p.card_border)
                        .child(div()
                                   .absolute()
                                   .left(px(vthumb_x))
@@ -603,7 +609,7 @@ cgui::AnyElement render_rules_view(
                                   .rounded(px(5.0f))
                                   .bg(p.card)
                                   .border_1()
-                                  .border_color(p.card_b))
+                                  .border_color(p.card_border))
                        .child(div()
                                   .id("rules-view-cards")
                                   .relative()
@@ -617,7 +623,7 @@ cgui::AnyElement render_rules_view(
                                   .on_click([cb = cbs.on_set_builtin_view_mode](const ClickEvent&, Window&, App&) {
                                       if (cb) cb(domain::BuiltinViewMode::Cards);
                                   })
-                                  .child(cicon(CIcon::GridView, is_grid ? p.text : p.muted, 14.0f)))
+                                  .child(render_icon(UiIcon::GridView, is_grid ? p.text : p.muted, 14.0f)))
                        .child(div()
                                   .id("rules-view-list")
                                   .relative()
@@ -631,7 +637,7 @@ cgui::AnyElement render_rules_view(
                                   .on_click([cb = cbs.on_set_builtin_view_mode](const ClickEvent&, Window&, App&) {
                                       if (cb) cb(domain::BuiltinViewMode::List);
                                   })
-                                  .child(cicon(CIcon::ListView, !is_grid ? p.text : p.muted, 14.0f))))
+                                  .child(render_icon(UiIcon::ListView, !is_grid ? p.text : p.muted, 14.0f))))
             .child(div()
                        .id("rules-btn-reset")
                        .flex()
@@ -642,13 +648,13 @@ cgui::AnyElement render_rules_view(
                        .rounded(px(7.0f))
                        .bg(p.subtle)
                        .border_1()
-                       .border_color(p.card_b)
+                       .border_color(p.card_border)
                        .cursor_pointer()
                        .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
                        .on_click([cb = cbs.on_reset_builtin_rules](const ClickEvent&, Window&, App&) {
                            if (cb) cb();
                        })
-                       .child(text(tr("重置")).size(px(11.5f)).weight(FontWeight::Medium).color(p.sec).no_wrap()));
+                       .child(text(tr("重置")).size(px(11.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap()));
     } else if (vm.rules_tab == domain::RulesTab::Custom) {
         tb_right
             .child(div()
@@ -671,7 +677,7 @@ cgui::AnyElement render_rules_view(
                        .on_click([cb = cbs.on_open_modal](const ClickEvent&, Window&, App&) {
                            if (cb) cb(UiModalState{UiModalKind::EditRule});
                        })
-                       .child(cicon(CIcon::Plus, p.on_accent, 14.0f))
+                       .child(render_icon(UiIcon::Plus, p.on_accent, 14.0f))
                        .child(text(tr("新建")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
     } else {
         tb_right.child(div()
@@ -693,7 +699,7 @@ cgui::AnyElement render_rules_view(
             .flex_shrink_0()
             .bg(p.canvas)
             .border_b_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .child(std::move(pipeline_bar))
             .child(std::move(tb_right));
 
@@ -708,14 +714,14 @@ cgui::AnyElement render_rules_view(
                                       : domain::display_policy_name(raw_pol, loc);
         Hsla bg = p.accent_soft;
         Hsla fg = p.accent;
-        Hsla bd = p.accent_b;
+        Hsla bd = p.accent_border;
         if (domain::iequals(raw_pol, "DIRECT")) {
-            bg = p.ok_bg; fg = p.ok; bd = p.ok_b;
+            bg = p.success_bg; fg = p.success; bd = p.success_border;
         } else if (domain::iequals(raw_pol, "REJECT") || domain::iequals(raw_pol, "REJECT-DROP")) {
-            bg = p.danger_bg; fg = p.danger; bd = p.danger_b;
+            bg = p.danger_bg; fg = p.danger; bd = p.danger_border;
         }
         if (!enabled) {
-            bg = p.subtle; fg = p.muted; bd = p.card_b;
+            bg = p.subtle; fg = p.muted; bd = p.card_border;
         }
         return status_pill(shown, bg, fg, bd, p, false, 22.0f, 9.0f, 6.0f, 11.0f);
     };
@@ -735,7 +741,7 @@ cgui::AnyElement render_rules_view(
                         .rounded(px(12.0f))
                         .bg(p.card)
                         .border_1()
-                        .border_color(p.card_b)
+                        .border_color(p.card_border)
                         .overflow_hidden()
                         .child(div()
                                    .flex()
@@ -781,14 +787,14 @@ cgui::AnyElement render_rules_view(
                     .w_full()
                     .h(px(48.0f))
                     .border_t_1()
-                    .border_color(p.div)
+                    .border_color(p.divider)
                     .child(div().w(px(40.0f)).flex().items_center().justify_center().flex_shrink_0().child(
-                        cicon(CIcon::Grip, p.muted, 15.0f)))
+                        render_icon(UiIcon::Grip, p.muted, 15.0f)))
                     .child(div().w(px(rtype_w)).flex_shrink_0().pr(px(8.0f)).child(
                         text(disp_type)
                             .size(px(12.0f))
                             .weight(FontWeight::SemiBold)
-                            .color(r.enabled ? p.sec : p.muted)
+                            .color(r.enabled ? p.text_secondary : p.muted)
                             .no_wrap()))
                     .child(div().flex_1().min_w(px(120.0f)).pr(px(10.0f)).child(
                         text(disp_payload)
@@ -822,7 +828,7 @@ cgui::AnyElement render_rules_view(
                                         ev.position.x.value - 130.0f, ev.position.y.value + 6.0f});
                                 }
                             })
-                            .child(cicon(CIcon::MoreH, p.muted, 15.0f)))));
+                            .child(render_icon(UiIcon::MoreH, p.muted, 15.0f)))));
         }
 
         body = into_any_element(
@@ -868,7 +874,7 @@ cgui::AnyElement render_rules_view(
                             .gap(px(3.0f))
                             .bg(p.sidebar)
                             .border_r_1()
-                            .border_color(p.div)
+                            .border_color(p.divider)
                             .overflow_y_scroll()
                             .track_scroll(handles.rule_cat_rail_scroll);
 
@@ -895,7 +901,7 @@ cgui::AnyElement render_rules_view(
                            .child(text(domain::category_label(cat, is_zh()))
                                       .size(px(12.0f))
                                       .weight(sel ? FontWeight::SemiBold : FontWeight::Medium)
-                                      .color(sel ? p.text : p.sec)
+                                      .color(sel ? p.text : p.text_secondary)
                                       .no_wrap());
             if (sel) {
                 row.child(div()
@@ -974,7 +980,7 @@ cgui::AnyElement render_rules_view(
                 const auto& pk = *pkp;
                 const bool is_dir = (pk.mode == domain::RulePackMode::Direct);
                 const bool is_prx = (pk.mode == domain::RulePackMode::Proxy);
-                const Hsla target_bd = is_prx ? p.accent_b : (is_dir ? p.ok_b : p.card_b);
+                const Hsla target_bd = is_prx ? p.accent_border : (is_dir ? p.success_border : p.card_border);
                 const Hsla card_bd = animate_color(
                     window, ElementId::from_string("__rp_cbd:" + pk.id), target_bd, std::chrono::milliseconds{155});
                 auto bot_row = div()
@@ -1007,7 +1013,7 @@ cgui::AnyElement render_rules_view(
                                         ev.position.x.value - 110.0f, ev.position.y.value + 8.0f});
                                 }
                             })
-                            .child(cicon(CIcon::ArrowRightSm, p.accent, 11.0f))
+                            .child(render_icon(UiIcon::ArrowRightSm, p.accent, 11.0f))
                             .child(text(pol_lbl)
                                        .size(px(10.5f))
                                        .weight(FontWeight::SemiBold)
@@ -1040,7 +1046,7 @@ cgui::AnyElement render_rules_view(
                                            .child(text(pk.title)
                                                       .size(px(13.0f))
                                                       .weight(FontWeight::SemiBold)
-                                                      .color(pk.mode == domain::RulePackMode::Off ? p.sec : p.text)
+                                                      .color(pk.mode == domain::RulePackMode::Off ? p.text_secondary : p.text)
                                                       .ellipsis())
                                            .child(three_state_pack_pill(
                                                window, "rp-seg-" + pk.id, pk.mode, p,
@@ -1058,8 +1064,8 @@ cgui::AnyElement render_rules_view(
                             .gap(px(2.0f))
                             .pt(px(4.0f))
                             .border_t_1()
-                            .border_color(p.div)
-                            .child(text(d1).size(px(10.0f)).color(p.sec).ellipsis())
+                            .border_color(p.divider)
+                            .child(text(d1).size(px(10.0f)).color(p.text_secondary).ellipsis())
                             .child(text(d2).size(px(10.0f)).color(p.muted).ellipsis()));
                 }
 
@@ -1071,7 +1077,7 @@ cgui::AnyElement render_rules_view(
                                    .bottom(px(12.0f))
                                    .w(px(3.0f))
                                    .rounded(px(1.5f))
-                                   .bg(is_prx ? p.accent : p.ok));
+                                   .bg(is_prx ? p.accent : p.success));
                 }
 
                 cards.push_back(into_any_element(std::move(card)));
@@ -1088,7 +1094,7 @@ cgui::AnyElement render_rules_view(
                            .rounded(px(12.0f))
                            .bg(p.card)
                            .border_1()
-                           .border_color(p.card_b)
+                           .border_color(p.card_border)
                            .overflow_hidden()
                            .child(div()
                                       .flex()
@@ -1128,7 +1134,7 @@ cgui::AnyElement render_rules_view(
                             .min_w(px(160.0f))
                             .pr(px(10.0f))
                             .gap(px(4.0f))
-                            .child(text(d1).size(px(10.0f)).color(p.sec).ellipsis())
+                            .child(text(d1).size(px(10.0f)).color(p.text_secondary).ellipsis())
                             .child(text(d2).size(px(10.0f)).color(p.muted).ellipsis()));
                 } else {
                     mid_cell = into_any_element(
@@ -1136,7 +1142,7 @@ cgui::AnyElement render_rules_view(
                             .flex_1()
                             .min_w(px(160.0f))
                             .pr(px(10.0f))
-                            .child(text(pk.subtitle).size(px(11.5f)).color(p.sec).ellipsis()));
+                            .child(text(pk.subtitle).size(px(11.5f)).color(p.text_secondary).ellipsis()));
                 }
 
                 auto pol_cell = div()
@@ -1158,7 +1164,7 @@ cgui::AnyElement render_rules_view(
                                     ev.position.x.value - 110.0f, ev.position.y.value + 8.0f});
                             }
                         })
-                        .child(status_pill(pol_lbl, p.accent_soft, p.accent, p.accent_b, p, false, 22.0f, 8.0f, 6.0f, 10.5f));
+                        .child(status_pill(pol_lbl, p.accent_soft, p.accent, p.accent_border, p, false, 22.0f, 8.0f, 6.0f, 10.5f));
                 } else {
                     pol_cell.child(text("—").size(px(11.5f)).color(p.muted).no_wrap());
                 }
@@ -1173,7 +1179,7 @@ cgui::AnyElement render_rules_view(
                                .h(px(is_detailed ? 67.0f : 44.0f))
                                .px(px(16.0f))
                                .border_t_1()
-                               .border_color(p.div)
+                               .border_color(p.divider)
                                .child(div()
                                           .flex()
                                           .flex_col()
@@ -1185,7 +1191,7 @@ cgui::AnyElement render_rules_view(
                                           .child(text(pk.title)
                                                      .size(px(12.5f))
                                                      .weight(FontWeight::SemiBold)
-                                                     .color(pk.mode == domain::RulePackMode::Off ? p.sec : p.text)
+                                                     .color(pk.mode == domain::RulePackMode::Off ? p.text_secondary : p.text)
                                                      .ellipsis())
                                           .child(text(domain::category_label(pk.category, is_zh()))
                                                      .size(px(10.0f))
@@ -1211,7 +1217,7 @@ cgui::AnyElement render_rules_view(
                                   .bottom(px(10.0f))
                                   .w(px(3.0f))
                                   .rounded(px(1.5f))
-                                  .bg(is_prx ? p.accent : p.ok));
+                                  .bg(is_prx ? p.accent : p.success));
                 }
                 tbl.child(std::move(row));
             }
@@ -1277,7 +1283,7 @@ cgui::AnyElement render_rules_view(
                        .flex_shrink_0()
                        .bg(p.sidebar)
                        .border_b_1()
-                       .border_color(p.div)
+                       .border_color(p.divider)
                        .child(div().w(px(66.0f)).flex_shrink_0().child(
                            text("#").size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)))
                        .child(div().w(px(148.0f)).flex_shrink_0().child(
@@ -1307,11 +1313,11 @@ cgui::AnyElement render_rules_view(
                         const std::string disp_pol = !r.display_policy.empty()
                                                          ? r.display_policy
                                                          : domain::display_policy_name(r.policy, loc);
-                        Hsla bg = p.accent_soft, fg = p.accent, bd = p.accent_b;
+                        Hsla bg = p.accent_soft, fg = p.accent, bd = p.accent_border;
                         if (domain::iequals(r.policy, "DIRECT")) {
-                            bg = p.ok_bg; fg = p.ok; bd = p.ok_b;
+                            bg = p.success_bg; fg = p.success; bd = p.success_border;
                         } else if (domain::iequals(r.policy, "REJECT") || domain::iequals(r.policy, "REJECT-DROP")) {
-                            bg = p.danger_bg; fg = p.danger; bd = p.danger_b;
+                            bg = p.danger_bg; fg = p.danger; bd = p.danger_border;
                         }
                         const bool is_match = domain::iequals(r.rule_type, "MATCH");
 
@@ -1324,7 +1330,7 @@ cgui::AnyElement render_rules_view(
                                 .h(px(42.0f))
                                 .px(px(18.0f))
                                 .border_b_1()
-                                .border_color(p.div)
+                                .border_color(p.divider)
                                 .child(div().w(px(66.0f)).flex_shrink_0().child(
                                     text("#" + std::to_string(r.index))
                                         .size(px(11.0f))
@@ -1333,7 +1339,7 @@ cgui::AnyElement render_rules_view(
                                     text(disp_type)
                                         .size(px(12.0f))
                                         .weight(FontWeight::SemiBold)
-                                        .color(p.sec)))
+                                        .color(p.text_secondary)))
                                 .child(div().flex_1().min_w(px(160.0f)).pr(px(10.0f)).child(
                                     text(disp_payload)
                                         .size(px(12.0f))
@@ -1369,7 +1375,7 @@ cgui::AnyElement render_rules_view(
                            .rounded(px(12.0f))
                            .bg(p.card)
                            .border_1()
-                           .border_color(p.card_b)
+                           .border_color(p.card_border)
                            .overflow_hidden()
                            .child(std::move(hdr))
                            .child(std::move(vlist))));
@@ -1390,7 +1396,7 @@ cgui::AnyElement render_rules_view(
 // ============================================================================
 
 cgui::AnyElement render_logs_view(
-    const WorkbenchVm& vm,
+    const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
@@ -1422,7 +1428,7 @@ cgui::AnyElement render_logs_view(
             .flex_shrink_0()
             .bg(p.canvas)
             .border_b_1()
-            .border_color(p.div)
+            .border_color(p.divider)
             .child(std::move(seg))
             .child(div()
                        .flex()
@@ -1446,14 +1452,14 @@ cgui::AnyElement render_logs_view(
                                   .rounded(px(7.0f))
                                   .bg(vm.logs_paused ? p.accent_soft : p.card)
                                   .border_1()
-                                  .border_color(vm.logs_paused ? p.accent_b : p.card_b)
+                                  .border_color(vm.logs_paused ? p.accent_border : p.card_border)
                                   .cursor_pointer()
                                   .on_click([paused = vm.logs_paused, cb = cbs.on_toggle_logs_paused](
                                                 const ClickEvent&, Window&, App&) {
                                       if (cb) cb(!paused);
                                   })
-                                  .child(cicon(vm.logs_paused ? CIcon::Play : CIcon::Pause,
-                                               vm.logs_paused ? p.accent : p.sec, 13.0f))
+                                  .child(render_icon(vm.logs_paused ? UiIcon::Play : UiIcon::Pause,
+                                               vm.logs_paused ? p.accent : p.text_secondary, 13.0f))
                                   .child(text(vm.logs_paused ? tr("继续") : tr("暂停"))
                                              .size(px(11.5f))
                                              .weight(FontWeight::Medium)
@@ -1469,13 +1475,13 @@ cgui::AnyElement render_logs_view(
                                   .rounded(px(7.0f))
                                   .bg(p.card)
                                   .border_1()
-                                  .border_color(p.card_b)
+                                  .border_color(p.card_border)
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([cb = cbs.on_clear_logs](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(text(tr("清空")).size(px(11.5f)).weight(FontWeight::Medium).color(p.sec).no_wrap())));
+                                  .child(text(tr("清空")).size(px(11.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())));
 
     std::string q = vm.logs_search;
     if (q.empty() && handles.logs_search.valid()) {
@@ -1544,7 +1550,7 @@ cgui::AnyElement render_logs_view(
                                 text(item.row.payload)
                                     .font_family(p.font_mono)
                                     .size(px(11.0f))
-                                    .color(sel ? p.text : p.sec)
+                                    .color(sel ? p.text : p.text_secondary)
                                     .ellipsis()));
                     if (sel) {
                         row_el.child(div().absolute().left_0().top_0().bottom_0().w(px(2.5f)).bg(p.accent));

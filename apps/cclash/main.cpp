@@ -25,9 +25,9 @@
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/net.hpp"
-#include "cclash/infra/win_os.hpp"
+#include "cclash/infra/os.hpp"
 #include "cclash/ui/tray_host.hpp"
-#include "cclash/ui/workbench_vm.hpp"
+#include "cclash/ui/workbench_state.hpp"
 
 import cgui;
 import cgui.kit;
@@ -93,7 +93,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
     }
 
-    CLI::App cli_app{"cclash — Native C++23 Clash / Mihomo Desktop Client"};
+    CLI::App cli_app{"cclash — Native C++23 Proxy Desktop Client"};
     cli_app.allow_extras();
 
     bool run_service = false;
@@ -102,6 +102,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool uninstall_quiet = false;
     bool silent_flag = false;
     std::string capture_png_str;
+    std::string post_update_from_str;
     std::vector<std::string> positionals;
     LaunchOptions opts;
 
@@ -110,10 +111,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     cli_app.add_flag("--uninstall-service", uninstall_service, "Stop and uninstall cclashTunService");
     cli_app.add_flag("--uninstall-quiet", uninstall_quiet, "Perform quiet uninstall cleanup");
     cli_app.add_flag("--isolated", opts.isolated, "Run in isolated temporary sandbox");
-    cli_app.add_flag("--oobe", opts.force_oobe, "Force open first-run OOBE initialization flow");
+    cli_app.add_flag("--oobe", opts.force_onboarding, "Force open first-run OOBE initialization flow");
     cli_app.add_flag("--minimized,--silent", silent_flag, "Start minimized to system tray");
     cli_app.add_flag("--enable-tun", opts.enable_tun, "Enable TUN mode on startup");
     cli_app.add_option("--capture-png", capture_png_str, "Render initial frame to PNG and exit");
+    cli_app.add_option("--post-update-from", post_update_from_str, "Previous version after live auto-update");
     cli_app.add_option("deep_link", positionals, "Optional clash:// or mihomo:// deep link");
 
     try {
@@ -141,6 +143,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     opts.minimized = silent_flag;
     if (!capture_png_str.empty()) {
         opts.capture_png = std::filesystem::path(utf8_to_wide(capture_png_str));
+    }
+    if (!post_update_from_str.empty()) {
+        opts.post_update_from = post_update_from_str;
     }
     for (const auto& candidate : positionals) {
         if (parse_clash_deep_link(candidate).has_value()) {
@@ -180,7 +185,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bridge.post_to_ui = [&app](std::function<void()> task) {
         app.platform().post_to_foreground(std::move(task));
     };
-    bridge.apply_vm = [&app, &handle](const WorkbenchVm& next_vm) {
+    bridge.apply_vm = [&app, &handle](const WorkbenchState& next_vm) {
         handle.update(app, [&](WorkbenchView& view, cgui::Window& w, cgui::Context<WorkbenchView>& cx) {
             view.set_vm(next_vm);
             cx.notify();
@@ -193,7 +198,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const bool is_dark = cgui::kit::theme(app).is_dark;
         if (hwnd_ptr) {
-            cgui::ui::gui_bridge::sync_win32_dwm_chrome(hwnd_ptr, is_dark);
+            cgui::kit::sync_win32_dwm_chrome(hwnd_ptr, is_dark);
         }
         if (win_ptr) {
             win_ptr->refresh();
@@ -258,7 +263,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     };
 
     auto session = std::make_unique<SessionController>(opts, std::move(bridge));
-    WorkbenchVm init_vm = session->initial_vm();
+    WorkbenchState init_vm = session->initial_vm();
     WorkbenchCallbacks cbs = session->make_callbacks();
 
     cgui::WindowOptions win_opts;
@@ -272,7 +277,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     win_opts.icon_resource_id = 1;
     win_opts.window_class_name = "cclash_main_window";
     win_opts.app_user_model_id = "cclash.desktop";
-    win_opts.renderer = cgui::RendererBackend::Automatic;
+    win_opts.renderer = cgui::RendererBackend::Auto;
 
     handle = app.open_window<WorkbenchView>(
         win_opts,
@@ -320,10 +325,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     std::filesystem::create_directories(capture_path.parent_path(), ec);
                 }
                 win_ptr->draw_frame();
-                if (!cgui::ui::save_frame_png(*win_ptr, capture_path)) {
+                if (!cgui::kit::save_frame_png(*win_ptr, capture_path)) {
                     (void)win_ptr->set_renderer_backend(cgui::RendererBackend::Cpu);
                     win_ptr->draw_frame();
-                    (void)cgui::ui::save_frame_png(*win_ptr, capture_path);
+                    (void)cgui::kit::save_frame_png(*win_ptr, capture_path);
                 }
                 session->shutdown();
                 app.quit();

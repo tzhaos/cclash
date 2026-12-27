@@ -16,14 +16,14 @@
 
 namespace cclash::engine {
 
-inline constexpr std::string_view GITHUB_OWNER = "tzhaos";
-inline constexpr std::string_view GITHUB_REPO = "cclash";
-inline constexpr std::string_view GITHUB_RELEASES_API =
+inline constexpr std::string_view kGithubOwner = "tzhaos";
+inline constexpr std::string_view kGithubRepo = "cclash";
+inline constexpr std::string_view kGithubReleasesApi =
     "https://api.github.com/repos/tzhaos/cclash/releases/latest";
-inline constexpr std::string_view GITHUB_RELEASES_PAGE =
+inline constexpr std::string_view kGithubReleasesPage =
     "https://github.com/tzhaos/cclash/releases";
-inline constexpr std::string_view SETUP_ASSET_NAME = "cclash-setup-windows-x64.exe";
-inline constexpr std::string_view CHECKSUMS_ASSET_NAME = "SHA256SUMS.txt";
+inline constexpr std::string_view kSetupAssetName = "cclash-setup-windows-x64.exe";
+inline constexpr std::string_view kChecksumsAssetName = "SHA256SUMS.txt";
 
 class ProfileStore {
 public:
@@ -45,7 +45,8 @@ public:
         std::optional<std::string> url,
         std::string_view yaml_content,
         std::optional<domain::SubscriptionUserInfo> userinfo,
-        uint32_t update_interval_hours);
+        uint32_t update_interval_hours,
+        bool expire_explicit_permanent = false);
 
     [[nodiscard]] std::expected<void, std::string> rename_profile(
         std::string_view id,
@@ -66,7 +67,7 @@ public:
 
     [[nodiscard]] std::expected<std::vector<domain::ProfileEntry>, std::string> set_fusion_role(
         std::string_view id,
-        domain::SubFusionRole role);
+        domain::SubscriptionFusionRole role);
 
     [[nodiscard]] std::expected<std::vector<domain::ProfileEntry>, std::string> update_profile_health(
         std::string_view id,
@@ -84,17 +85,19 @@ private:
 };
 
 // Settings & runtime state persistence
-[[nodiscard]] domain::ClashSettings load_settings(const std::filesystem::path& data_dir);
+[[nodiscard]] domain::AppSettings load_settings(
+    const std::filesystem::path& data_dir,
+    domain::TargetPlatform platform = domain::default_target_platform());
 [[nodiscard]] std::expected<void, std::string> save_settings(
     const std::filesystem::path& data_dir,
-    const domain::ClashSettings& settings);
+    const domain::AppSettings& settings);
 
 [[nodiscard]] std::filesystem::path runtime_state_path(const std::filesystem::path& data_dir);
-[[nodiscard]] std::optional<domain::ClashRuntimeState> load_runtime_state(
+[[nodiscard]] std::optional<domain::KernelRuntimeState> load_runtime_state(
     const std::filesystem::path& data_dir);
 [[nodiscard]] std::expected<void, std::string> save_runtime_state(
     const std::filesystem::path& data_dir,
-    const domain::ClashRuntimeState& state);
+    const domain::KernelRuntimeState& state);
 [[nodiscard]] std::expected<void, std::string> clear_runtime_state(
     const std::filesystem::path& data_dir);
 
@@ -113,6 +116,7 @@ struct FetchedSubscription {
     std::string suggested_name;
     std::optional<domain::SubscriptionUserInfo> userinfo;
     uint32_t update_interval_hours = 24;
+    bool expire_explicit_permanent = false;
 
     [[nodiscard]] bool operator==(const FetchedSubscription&) const = default;
 };
@@ -126,20 +130,20 @@ struct FetchedSubscription {
     std::optional<std::string_view> name_override,
     std::string_view url,
     const std::optional<std::filesystem::path>& core_exe,
-    const domain::ClashSettings& settings);
+    const domain::AppSettings& settings);
 
 [[nodiscard]] std::expected<domain::ProfileEntry, std::string> update_remote_profile(
     ProfileStore& store,
     std::string_view profile_id,
     const std::optional<std::filesystem::path>& core_exe,
-    const domain::ClashSettings& settings);
+    const domain::AppSettings& settings);
 
 [[nodiscard]] std::expected<domain::ProfileEntry, std::string> import_local_yaml_profile(
     ProfileStore& store,
     const std::filesystem::path& src_path,
     std::optional<std::string_view> name_override,
     const std::optional<std::filesystem::path>& core_exe,
-    const domain::ClashSettings& settings);
+    const domain::AppSettings& settings);
 
 [[nodiscard]] std::optional<domain::ExitIpInfo> parse_exit_ip_json(
     const infra::json::Value& v,
@@ -162,6 +166,12 @@ struct FetchedSubscription {
 
 [[nodiscard]] std::expected<domain::UpdateCheckResult, std::string> check_github_release(
     std::string_view current_version,
+    std::optional<uint16_t> local_proxy_port = std::nullopt,
+    std::string_view if_none_match_etag = {});
+
+[[nodiscard]] std::optional<std::filesystem::path> find_verified_cached_installer(
+    const domain::ReleaseUpdateInfo& info,
+    const std::filesystem::path& updates_dir,
     std::optional<uint16_t> local_proxy_port = std::nullopt);
 
 [[nodiscard]] std::expected<std::filesystem::path, std::string> download_verified_installer(

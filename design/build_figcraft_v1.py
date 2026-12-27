@@ -467,6 +467,12 @@ def ic_connections(x, y, c):
     ])
 
 
+def ic_stats(x, y, c):
+    return ic_box("ic_stats", x, y, [
+        vec("bars", 0, 0, "M2.4 13.2 H13.6 M4.6 13.2 V8.4 M8 13.2 V3.2 M11.4 13.2 V5.8", stroke=c, sw=1.35)
+    ])
+
+
 def ic_rules(x, y, c):
     return ic_box("ic_rules", x, y, [
         vec("funnel", 0, 0, "M2.5 3.5 H13.5 L9.5 8.2 V12.5 L6.5 13.8 V8.2 Z", stroke=c, sw=1.25)
@@ -557,6 +563,26 @@ def ic_chevron_right(x, y, c):
     return ic_box("ic_chev_r", x, y, [
         vec("v", 0, 0, "M6.2 4.5 L9.8 8 L6.2 11.5", stroke=c, sw=1.35)
     ])
+
+
+def ic_chevron_sm(x, y, c):
+    return ic_box("ic_chev_sm", x, y, [
+        vec("v", 0, 0, "M4.5 3.1 L7.6 6 L4.5 8.9", stroke=c, sw=1.3)
+    ], size=12)
+
+
+def ic_update_arrow(x, y, c):
+    return ic_box("ic_upd_arr", x, y, [
+        circle("ring", 1, 1, 11, fill="none", stroke=c, sw=1.25),
+        vec("arr", 0, 0, "M6.5 9.2 V3.9 M4.3 6.0 L6.5 3.8 L8.7 6.0", stroke=c, sw=1.25),
+    ], size=13)
+
+
+def ic_restart_sm(x, y, c):
+    return ic_box("ic_restart_sm", x, y, [
+        vec("arc", 0, 0, "M10.4 6.5 A3.9 3.9 0 1 1 9.2 3.7", stroke=c, sw=1.25),
+        vec("arr", 0, 0, "M9.4 2.1 V4.4 H7.1", stroke=c, sw=1.25),
+    ], size=13)
 
 
 def ic_chevron_down(x, y, c):
@@ -743,7 +769,53 @@ def three_state_pill(name, x, y, state, t):
 #                               + 40px Dedicated Top Page Heading Band)
 # ---------------------------------------------------------------------------
 
-def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
+def build_bottom_update_capsule(t, update_state, collapsed=False, sep_y=None):
+    """Bottom-anchored progressive sidebar update capsule directly above bottom_sep (zero layout shift)."""
+    if update_state not in ("available", "downloading", "ready"):
+        return None
+    sy = (H - 88) if sep_y is None else sep_y
+    if collapsed:
+        if update_state == "available":
+            return rect("Update_Rail_Available", 8, sy - 10 - 28, 40, 28,
+                        fill=t["accent_soft"], stroke=t["accent_b"], r=7, children=[
+                ic_update_arrow(13.5, 7.5, t["accent"]),
+            ])
+        if update_state == "downloading":
+            return rect("Update_Rail_Downloading", 8, sy - 10 - 36, 40, 36,
+                        fill=t["accent_soft"], stroke=t["accent_b"], r=8, children=[
+                txt("pct", "64%", 0, 5.5, size=10, color=t["accent"], weight=600, w=40, align="center"),
+                rect("prog_track", 7, 24.5, 26, 4, fill=t["accent_b"], opacity=0.45, r=2),
+                rect("prog_fill", 7, 24.5, 17, 4, fill=t["accent"], r=2),
+            ])
+        return rect("Update_Rail_Ready", 8, sy - 10 - 28, 40, 28,
+                    fill=t["ok_bg"], stroke=t["ok_b"], r=7, children=[
+            ic_restart_sm(13.5, 7.5, t["ok"]),
+        ])
+
+    if update_state == "available":
+        return rect("Update_Capsule_Available", 10, sy - 10 - 28, 152, 28,
+                    fill=t["accent_soft"], stroke=t["accent_b"], r=7, children=[
+            ic_update_arrow(10, 7.5, t["accent"]),
+            txt("lbl", "新版本 v0.1.3", 28, 6, size=11.5, color=t["accent"], weight=600),
+            ic_chevron_sm(132, 8, t["accent"]),
+        ])
+    if update_state == "downloading":
+        return rect("Update_Capsule_Downloading", 10, sy - 10 - 36, 152, 36,
+                    fill=t["accent_soft"], stroke=t["accent_b"], r=8, children=[
+            txt("lbl", "下载中", 10, 5.5, size=11, color=t["accent"], weight=600),
+            txt("pct", "64%", 92, 5.5, size=11, color=t["accent"], weight=600, w=50, align="right"),
+            rect("prog_track", 10, 24.5, 132, 4, fill=t["accent_b"], opacity=0.45, r=2),
+            rect("prog_fill", 10, 24.5, 85, 4, fill=t["accent"], r=2),
+        ])
+    return rect("Update_Capsule_Ready", 10, sy - 10 - 28, 152, 28,
+                fill=t["ok_bg"], stroke=t["ok_b"], r=7, children=[
+        ic_restart_sm(10, 7.5, t["ok"]),
+        txt("lbl", "重启以更新", 28, 6, size=11.5, color=t["ok"], weight=600),
+        ic_chevron_sm(132, 8, t["ok"]),
+    ])
+
+
+def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False, update_state="idle"):
     sb_w = SB_W_COMPACT if collapsed else SB_W
     group1 = [
         ("概览", ic_overview),
@@ -754,6 +826,7 @@ def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
         ("规则", ic_rules),
         ("DNS", ic_dns),
         ("连接", ic_connections),
+        ("统计", ic_stats),
     ]
     group3 = [
         ("诊断", ic_diagnostics),
@@ -766,7 +839,7 @@ def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
     if collapsed:
         kids = [
             vline("sidebar_div", sb_w - 1, 0, H, t["div"]),
-            ic_brand_cclash(12, 16, t, box_size=32),
+            ic_brand_cclash(14, 14, t, box_size=28),
         ]
 
         def compact_nav_row(label, icon_fn, y):
@@ -779,7 +852,7 @@ def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
             return rect(f"nav_{label}", 8, y, 40, 32,
                         fill=t["nav_active"] if is_act else "none", r=8, children=row_kids)
 
-        y = 74
+        y = 58
         for label, fn in group1:
             kids.append(compact_nav_row(label, fn, y))
             y += 34
@@ -794,6 +867,10 @@ def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
             kids.append(compact_nav_row(label, fn, y))
             y += 34
 
+        cap_node = build_bottom_update_capsule(t, update_state, collapsed=True)
+        if cap_node is not None:
+            kids.append(cap_node)
+
         kids.append(hline("bottom_sep", 12, H - 88, sb_w - 24, t["div"]))
         kids.append(compact_nav_row("设置", ic_settings, H - 79))
         kids.append(rect("endpoint_pill", 8, H - 38, 40, 28, fill=t["subtle"], r=7, children=[
@@ -802,12 +879,12 @@ def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
         ]))
         return rect("Sidebar_56px", 0, 0, sb_w, H, fill=t["sidebar"], children=kids)
 
-    # Expanded 172px Sidebar with Flagship 68px Top Brand Header (36x36 cat at x=10 + right-aligned cclash / v0.1.2)
+    # Expanded 172px Sidebar — Clean Single-Row Horizontal Brand Lockup ([26x26 Cat] cclash v0.1.2)
     kids = [
         vline("sidebar_div", sb_w - 1, 0, H, t["div"]),
-        ic_brand_cclash(10, 16, t, box_size=36),
-        txt("brand_title", "cclash", 48, 14, size=16.5, color=t["text"], weight=700, w=58, align="right"),
-        txt("brand_ver", "v0.1.2", 48, 36, size=11, color=t["muted"], family=FONT_UI, w=58, align="right"),
+        ic_brand_cclash(12, 14, t, box_size=26),
+        txt("brand_title", "cclash", 46, 15.5, size=15.5, color=t["text"], weight=700),
+        txt("brand_ver", "v0.1.2", 98, 20.5, size=11, color=t["muted"], family=FONT_UI, weight=500),
     ]
 
     def nav_row(label, icon_fn, y):
@@ -824,24 +901,30 @@ def build_sidebar(t, active_nav="概览", status_state="ok", collapsed=False):
         return rect(f"nav_{label}", 10, y, sb_w - 20, 32,
                     fill=t["nav_active"] if is_act else "none", r=8, children=row_kids)
 
-    y = 74
+    # Invariant upper nav coordinates (y=58..435 — ZERO vertical shift across all update states!)
+    y = 58
     for label, fn in group1:
         kids.append(nav_row(label, fn, y))
         y += 35
 
-    kids.append(hline("nav_sep_1", 12, 184, sb_w - 24, t["div"]))
-    y = 194
+    kids.append(hline("nav_sep_1", 12, 168, sb_w - 24, t["div"]))
+    y = 178
     for label, fn in group2:
         kids.append(nav_row(label, fn, y))
         y += 35
 
-    kids.append(hline("nav_sep_2", 12, 304, sb_w - 24, t["div"]))
-    y = 314
+    kids.append(hline("nav_sep_2", 12, 323, sb_w - 24, t["div"]))
+    y = 333
     for label, fn in group3:
         kids.append(nav_row(label, fn, y))
         y += 35
 
-    # Bottom pinned Settings + compact :7897 endpoint status (aligned on icon center x=30, text x=46)
+    # Bottom-anchored progressive update capsule directly above bottom_sep (zero layout shift!)
+    cap_node = build_bottom_update_capsule(t, update_state, collapsed=False)
+    if cap_node is not None:
+        kids.append(cap_node)
+
+    # Invariant bottom pinned Settings + compact :7897 endpoint status
     kids.append(hline("bottom_sep", 12, H - 88, sb_w - 24, t["div"]))
     kids.append(nav_row("设置", ic_settings, H - 79))
 
@@ -891,7 +974,8 @@ def build_titlebar(t, cw=CONTENT_W, sb_w=SB_W, right_extra=None):
 
 
 def build_window(name, x, t, active_nav, title, content_children, status_state="ok",
-                 overlay_children=None, sidebar_collapsed=False, show_edge_toggle=False):
+                 overlay_children=None, sidebar_collapsed=False, show_edge_toggle=False,
+                 update_state="idle"):
     sb_w = SB_W_COMPACT if sidebar_collapsed else SB_W
     cw = W - sb_w
 
@@ -901,7 +985,8 @@ def build_window(name, x, t, active_nav, title, content_children, status_state="
     body_canvas = rect("Body_Canvas", 0, PAGE_HDR_H, cw, BODY_H, fill=t["canvas"], children=content_children)
 
     kids = [
-        build_sidebar(t, active_nav=active_nav, status_state=status_state, collapsed=sidebar_collapsed),
+        build_sidebar(t, active_nav=active_nav, status_state=status_state,
+                      collapsed=sidebar_collapsed, update_state=update_state),
         build_titlebar(t, cw=cw, sb_w=sb_w),
         rect("Content_Canvas", sb_w, TITLE_H, cw, CONTENT_H, fill=t["canvas"],
              children=[page_header, body_canvas]),
@@ -1008,7 +1093,7 @@ def build_overview_content(t, tun_on=False, active_group="节点选择",
         # Row 2 (y=72..144): Active Subscription
         txt("k2", "当前订阅", 16, 89, size=12.5, color=t["sec"], weight=500),
         txt("sub_name", "Nebula Pro", 114, 89, size=12.5, color=t["text"], weight=600),
-        txt("sub_exp", "剩余 24 天", col_w - 48 - 72, 90, size=11, color=t["muted"], w=72, align="right"),
+        txt("sub_exp", "24 天后于 2027-01-20 到期", col_w - 48 - 156, 90, size=11, color=t["muted"], w=156, align="right"),
         rect("quota_track", 114, 117, 116, 6, fill=t["subtle"], r=3, children=[
             rect("quota_fill", 0, 0, 42, 6, fill=t["accent"], r=3)
         ]),
@@ -1498,10 +1583,10 @@ def artboard_04_profiles_light(x):
     profiles = [
         # (name, active, health, role, meta, pct, quota)
         # health: "ok" | "low" | "invalid"
-        ("Nebula Pro", True, "ok", "primary", "36 节点 · 12 分钟前更新", 0.36, "36.2 / 100 GB"),
-        ("Sakura Edge", False, "low", "backup", "22 节点 · 45 分钟前更新", 0.968, "96.8 / 100 GB"),
+        ("Nebula Pro", True, "ok", "primary", "36 节点 · 12 分钟前更新 · 24 天后于 2027-01-20 到期", 0.36, "36.2 / 100 GB"),
+        ("Sakura Edge", False, "low", "backup", "22 节点 · 45 分钟前更新 · 11 天后于 2027-01-07 到期", 0.968, "96.8 / 100 GB"),
         ("Legacy Airport", False, "invalid", "off", "无法连接，请更换地址", None, None),
-        ("Academic Relay", False, "ok", "primary", "18 节点 · 3 小时前更新", 0.14, "28.0 / 200 GB"),
+        ("Academic Relay", False, "ok", "primary", "28 节点 · 2 小时前更新 · 89 天后于 2027-03-26 到期", 0.14, "28.0 / 200 GB"),
     ]
 
     list_kids = [toolbar]
@@ -1531,17 +1616,17 @@ def artboard_04_profiles_light(x):
                                       t["danger_bg"], t["danger"], t["danger_b"], size=10.5, px=7, h=20, r=5, weight=600)
             pkids.append(tag_node)
 
-        # Structured 3-way fusion role column aligned at x=326 across all cards
-        pkids.append(profile_role_seg(f"role_seg_{idx}", 326, 22, role))
+        # Structured 3-way fusion role column aligned at x=384 across all cards (zero overlap with expiry meta)
+        pkids.append(profile_role_seg(f"role_seg_{idx}", 384, 22, role))
 
         if pct is not None:
             bar_col = t["warn"] if is_low else t["accent"]
             q_col = t["warn"] if is_low else t["sec"]
             pkids.extend([
-                rect("qtrack", 460, 31, 114, 6, fill=t["subtle"], r=3, children=[
-                    rect("qfill", 0, 0, round(114 * pct), 6, fill=bar_col, r=3)
+                rect("qtrack", 512, 31, 108, 6, fill=t["subtle"], r=3, children=[
+                    rect("qfill", 0, 0, round(108 * pct), 6, fill=bar_col, r=3)
                 ]),
-                txt("qval", quota, 586, 26, size=11.5, color=q_col, weight=600 if is_low else 400, family=FONT_UI),
+                txt("qval", quota, 632, 26, size=11.5, color=q_col, weight=600 if is_low else 400, family=FONT_UI),
             ])
         elif is_inv:
             # 1-click rescue action for rotated/invalid airport subscription URL
@@ -1776,118 +1861,674 @@ def artboard_05_connections_dark(x):
 
 
 # ---------------------------------------------------------------------------
-# Artboard 6: Diagnostics (Light)
+# Artboards 6, 33 & 34: Diagnostics Split into 2 Independent Tabs
+#                       (Tab 1: 链路诊断 | Tab 2: 网站测速)
 # ---------------------------------------------------------------------------
 
-def artboard_06_diagnostics_light(x):
-    t = LIGHT
+def _transform_svg_path(d: str, scale: float, ox: float, oy: float) -> str:
+    """Convert any 24x24 SVG path (including relative m/l/h/v/c/s/q/a/z) into clean absolute scaled/offset commands."""
+    tokens = re.findall(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?", d)
+    i = 0
+    n = len(tokens)
+    out = []
+    cx = cy = 0.0
+    sx = sy = 0.0
+    prev_cmd = ""
+    prev_c2x = prev_c2y = 0.0
+    cmd = ""
+
+    def fmt(v: float) -> str:
+        s = f"{v:.2f}".rstrip("0").rstrip(".")
+        return "0" if s in ("", "-0") else s
+
+    def tx(x: float) -> str:
+        return fmt(ox + x * scale)
+
+    def ty(y: float) -> str:
+        return fmt(oy + y * scale)
+
+    def read_f() -> float:
+        nonlocal i
+        v = float(tokens[i])
+        i += 1
+        return v
+
+    while i < n:
+        if tokens[i].isalpha():
+            cmd = tokens[i]
+            i += 1
+        elif cmd == "M":
+            cmd = "L"
+        elif cmd == "m":
+            cmd = "l"
+
+        if cmd in ("M", "m"):
+            x, y = read_f(), read_f()
+            if cmd == "m":
+                x += cx
+                y += cy
+            cx, cy = x, y
+            sx, sy = x, y
+            out.append(f"M{tx(cx)} {ty(cy)}")
+            prev_c2x, prev_c2y = cx, cy
+            prev_cmd = cmd
+        elif cmd in ("L", "l"):
+            x, y = read_f(), read_f()
+            if cmd == "l":
+                x += cx
+                y += cy
+            cx, cy = x, y
+            out.append(f"L{tx(cx)} {ty(cy)}")
+            prev_c2x, prev_c2y = cx, cy
+            prev_cmd = cmd
+        elif cmd in ("H", "h"):
+            x = read_f()
+            if cmd == "h":
+                x += cx
+            cx = x
+            out.append(f"L{tx(cx)} {ty(cy)}")
+            prev_c2x, prev_c2y = cx, cy
+            prev_cmd = cmd
+        elif cmd in ("V", "v"):
+            y = read_f()
+            if cmd == "v":
+                y += cy
+            cy = y
+            out.append(f"L{tx(cx)} {ty(cy)}")
+            prev_c2x, prev_c2y = cx, cy
+            prev_cmd = cmd
+        elif cmd in ("C", "c"):
+            x1, y1, x2, y2, x, y = read_f(), read_f(), read_f(), read_f(), read_f(), read_f()
+            if cmd == "c":
+                x1 += cx; y1 += cy; x2 += cx; y2 += cy; x += cx; y += cy
+            out.append(f"C{tx(x1)} {ty(y1)} {tx(x2)} {ty(y2)} {tx(x)} {ty(y)}")
+            prev_c2x, prev_c2y = x2, y2
+            cx, cy = x, y
+            prev_cmd = cmd
+        elif cmd in ("S", "s"):
+            x2, y2, x, y = read_f(), read_f(), read_f(), read_f()
+            if cmd == "s":
+                x2 += cx; y2 += cy; x += cx; y += cy
+            if prev_cmd in ("C", "c", "S", "s"):
+                x1 = 2 * cx - prev_c2x
+                y1 = 2 * cy - prev_c2y
+            else:
+                x1, y1 = cx, cy
+            out.append(f"C{tx(x1)} {ty(y1)} {tx(x2)} {ty(y2)} {tx(x)} {ty(y)}")
+            prev_c2x, prev_c2y = x2, y2
+            cx, cy = x, y
+            prev_cmd = cmd
+        elif cmd in ("Q", "q"):
+            x1, y1, x, y = read_f(), read_f(), read_f(), read_f()
+            if cmd == "q":
+                x1 += cx; y1 += cy; x += cx; y += cy
+            out.append(f"Q{tx(x1)} {ty(y1)} {tx(x)} {ty(y)}")
+            prev_c2x, prev_c2y = x1, y1
+            cx, cy = x, y
+            prev_cmd = cmd
+        elif cmd in ("A", "a"):
+            rx, ry, rot = read_f(), read_f(), read_f()
+            large, sweep = int(read_f()), int(read_f())
+            x, y = read_f(), read_f()
+            if cmd == "a":
+                x += cx; y += cy
+            out.append(f"A{fmt(rx * scale)} {fmt(ry * scale)} {fmt(rot)} {large} {sweep} {tx(x)} {ty(y)}")
+            cx, cy = x, y
+            prev_c2x, prev_c2y = cx, cy
+            prev_cmd = cmd
+        elif cmd in ("Z", "z"):
+            out.append("Z")
+            cx, cy = sx, sy
+            prev_c2x, prev_c2y = cx, cy
+            prev_cmd = cmd
+        else:
+            break
+    return " ".join(out)
+
+
+def _rotated_ellipse_path(cx: float, cy: float, rx: float, ry: float, deg: float,
+                          scale: float, ox: float, oy: float) -> str:
+    """Exact 4-cubic rotated ellipse path in target badge coordinates."""
+    import math
+    rad = math.radians(deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+    k = 0.55228475
+
+    def pt(lx: float, ly: float):
+        gx = cx + lx * ca - ly * sa
+        gy = cy + lx * sa + ly * ca
+        return f"{ox + gx * scale:.2f} {oy + gy * scale:.2f}"
+
+    return (
+        f"M{pt(rx, 0)} "
+        f"C{pt(rx, ry * k)} {pt(rx * k, ry)} {pt(0, ry)} "
+        f"C{pt(-rx * k, ry)} {pt(-rx, ry * k)} {pt(-rx, 0)} "
+        f"C{pt(-rx, -ry * k)} {pt(-rx * k, -ry)} {pt(0, -ry)} "
+        f"C{pt(rx * k, -ry)} {pt(rx, -ry * k)} {pt(rx, 0)} Z"
+    )
+
+
+def site_brand_badge(name, key, x, y, t, size=24):
+    """1:1 sync with Carbon's finalized official viewBox='0 0 24 24' brand SVGs (ZERO text monograms, ZERO emoji)."""
+    is_dark = (t["name"] == "dark")
+    palettes = {
+        "baidu":      ("#EFF6FF", "#2563EB") if not is_dark else ("#172554", "#60A5FA"),
+        "bilibili":   ("#FDF2F8", "#EC4899") if not is_dark else ("#3B1528", "#F472B6"),
+        "weixin":     ("#ECFDF3", "#16A34A") if not is_dark else ("#132A1E", "#4ADE80"),
+        "wechat":     ("#ECFDF3", "#16A34A") if not is_dark else ("#132A1E", "#4ADE80"),
+        "taobao":     ("#FFF7ED", "#EA580C") if not is_dark else ("#361B0D", "#FB923C"),
+        "zhihu":      ("#EFF6FF", "#2563EB") if not is_dark else ("#172554", "#60A5FA"),
+        "google":     ("#EFF6FF", "#2563EB") if not is_dark else ("#172554", "#60A5FA"),
+        "github":     ("#F1F5F9", "#334155") if not is_dark else ("#232938", "#E2E8F0"),
+        "cloudflare": ("#FFFBEB", "#D97706") if not is_dark else ("#33230F", "#FBBF24"),
+        "docker":     ("#F0F9FF", "#0284C7") if not is_dark else ("#102A43", "#38BDF8"),
+        "apple":      ("#F1F5F9", "#334155") if not is_dark else ("#232938", "#CBD5E1"),
+        "chatgpt":    ("#ECFDF5", "#059669") if not is_dark else ("#112D26", "#34D399"),
+        "claude":     ("#FFF7ED", "#C2410C") if not is_dark else ("#351D14", "#FB923C"),
+        "gemini":     ("#EEF2FF", "#4F46E5") if not is_dark else ("#1E1B4B", "#A5B4FC"),
+        "youtube":    ("#FEF2F2", "#DC2626") if not is_dark else ("#35171A", "#F87171"),
+        "netflix":    ("#FEF2F2", "#DC2626") if not is_dark else ("#35171A", "#F87171"),
+        "x":          ("#F1F5F9", "#0F172A") if not is_dark else ("#232938", "#F1F5F9"),
+        "steam":      ("#EEF2FF", "#4338CA") if not is_dark else ("#1D2245", "#818CF8"),
+        "scholar":    ("#EFF6FF", "#1D4ED8") if not is_dark else ("#172554", "#60A5FA"),
+        "arxiv":      ("#FEF2F2", "#B91C1C") if not is_dark else ("#35171A", "#F87171"),
+    }
+    bg, fg = palettes.get(key, (t["subtle"], t["sec"]))
+    inner = size * 0.75          # 18x18 at size=24, 16.5x16.5 at size=22
+    pad = (size - inner) / 2.0   # 3.0 at size=24, 2.75 at size=22
+    sc = inner / 24.0
+    r = 6.5 if size >= 24 else 5.5
+
+    def vp(vname, d_str, fill_col=fg, opacity=None):
+        return vec(vname, 0, 0, _transform_svg_path(d_str, sc, pad, pad), fill=fill_col, opacity=opacity)
+
+    def vr(rname, rx, ry, rw, rh, rad=0.0, fill_col=fg):
+        return rect(rname, round(pad + rx * sc, 2), round(pad + ry * sc, 2),
+                    round(rw * sc, 2), round(rh * sc, 2), fill=fill_col, r=round(rad * sc, 2))
+
+    def vc(cname, cx, cy, rad, fill_col=fg):
+        d = rad * 2.0 * sc
+        return circle(cname, round(pad + (cx - rad) * sc, 2), round(pad + (cy - rad) * sc, 2),
+                      round(d, 2), fill=fill_col)
+
     kids = []
 
-    # Hero Card (y=6, h=126, w=820)
-    hero = rect("Diagnostics_Hero_Card", 24, 6, 820, 126, fill=t["card"], stroke=t["warn_b"], r=12, children=[
-        rect("left_strip", 0, 12, 3, 38, fill=t["warn"], r=1.5),
-        circle("halo", 18, 20, 20, fill=t["warn"], opacity=0.20),
-        circle("dot", 23.5, 25.5, 9, fill=t["warn"]),
-        txt("headline", "当前节点连接超时，其余备选节点正常", 46, 20, size=14.5, color=t["text"], weight=700),
-        txt("elapsed", "380 ms", 322, 23, size=11.5, color=t["muted"], family=FONT_UI),
+    if key == "baidu":
+        # 4 angled oval toe pads + wide rounded heart-paw palm (exact Carbon SVG)
+        kids = [
+            vec("t1", 0, 0, _rotated_ellipse_path(5.2, 10.4, 2.0, 2.7, -18, sc, pad, pad), fill=fg),
+            vec("t2", 0, 0, _rotated_ellipse_path(9.3, 6.2, 2.05, 2.85, -6, sc, pad, pad), fill=fg),
+            vec("t3", 0, 0, _rotated_ellipse_path(14.7, 6.2, 2.05, 2.85, 6, sc, pad, pad), fill=fg),
+            vec("t4", 0, 0, _rotated_ellipse_path(18.8, 10.4, 2.0, 2.7, 18, sc, pad, pad), fill=fg),
+            vp("palm", "M12 10.8c-2.6 0-4.3 1.7-5.5 3.6-1.1 1.7-.9 4.4 1.1 5.4 1.4.7 2.9.2 4.4.2s3 .5 4.4-.2c2-1 2.2-3.7 1.1-5.4-1.2-1.9-2.9-3.6-5.5-3.6z"),
+        ]
+    elif key == "bilibili":
+        # Solid bold TV frame + V-antennas + inner cutout screen + 2 pill eyes (exact Carbon SVG)
+        kids = [
+            vp("outer", "M7.17 3.3a1 1 0 0 1 1.41.05L10.8 5.8h2.4l2.22-2.45a1 1 0 1 1 1.48 1.34L15.9 5.8h2.6A3.5 3.5 0 0 1 22 9.3v7.9a3.5 3.5 0 0 1-3.5 3.5h-13A3.5 3.5 0 0 1 2 17.2V9.3a3.5 3.5 0 0 1 3.5-3.5h2.6L7.1 4.69a1 1 0 0 1 .07-1.39z"),
+            vp("inner", "M5.5 8.2a1.2 1.2 0 0 0-1.2 1.2v7.7a1.2 1.2 0 0 0 1.2 1.2h13a1.2 1.2 0 0 0 1.2-1.2V9.4a1.2 1.2 0 0 0-1.2-1.2h-13z", fill_col=bg),
+            vr("e1", 7.4, 11.2, 2.2, 3.8, rad=1.1),
+            vr("e2", 14.4, 11.2, 2.2, 3.8, rad=1.1),
+        ]
+    elif key == "zhihu":
+        # Solid bold geometric 知 vector silhouette directly inside badge (exact Carbon SVG)
+        kids = [
+            vp("left", "M5.7 3.8c-.35 2.2-1.15 4.4-2.3 6.1l1.75 1.1c.6-.9 1.1-1.95 1.5-3.05h1.95v3.4H3.4v2.15h4.9c-.4 2.45-1.75 4.65-4.3 6.1l1.55 1.75c2.25-1.35 3.65-3.25 4.35-5.35l2.1 2.75 1.45-1.75-2.75-3.15c.08-.45.14-.92.18-1.4H13V11.35h-2.15v-3.4h2.1V5.8H7.3c.2-.65.36-1.3.48-1.95L5.7 3.8z"),
+            vp("r_out", "M14.2 5.4v14.8h2.2v-1.4h4.2v-13.4h-6.4z"),
+            vp("r_in", "M16.4 7.6h2v9h-2v-9z", fill_col=bg),
+        ]
+    elif key in ("weixin", "wechat"):
+        # Overlapping solid dual bubbles + cutout eyes (exact Carbon SVG)
+        kids = [
+            vp("b1", "M9.1 3.5C4.95 3.5 1.6 6.32 1.6 9.8c0 1.98 1.09 3.74 2.79 4.9l-.7 2.13 2.45-1.23c.91.28 1.91.44 2.96.44.27 0 .54-.01.8-.04a5.7 5.7 0 0 1-.27-1.72c0-3.42 3.17-6.18 7.08-6.18.14 0 .28.01.41.02C16.43 5.45 13.09 3.5 9.1 3.5z"),
+            vc("e1", 6.65, 7.35, 1.05, fill_col=bg),
+            vc("e2", 11.55, 7.35, 1.05, fill_col=bg),
+            vp("b2", "M16.7 9.6c-3.15 0-5.7 2.15-5.7 4.8s2.55 4.8 5.7 4.8c.77 0 1.5-.13 2.17-.36l1.93.97-.52-1.69c1.3-.9 2.12-2.22 2.12-3.72 0-2.65-2.55-4.8-5.7-4.8z"),
+            vc("e3", 14.75, 12.6, 0.85, fill_col=bg),
+            vc("e4", 18.65, 12.6, 0.85, fill_col=bg),
+        ]
+    elif key == "taobao":
+        # Solid shopping bag + cutout handle & smile (exact Carbon SVG)
+        kids = [
+            vp("bag", "M8.5 7V6a3.5 3.5 0 0 1 7 0v1H19a1.8 1.8 0 0 1 1.79 1.63l1 10.6A2.5 2.5 0 0 1 19.3 22H4.7a2.5 2.5 0 0 1-2.49-2.77l1-10.6A1.8 1.8 0 0 1 5 7h3.5z"),
+            vp("hdl", "M10.5 7h3V6a1.5 1.5 0 0 0-3 0v1z", fill_col=bg),
+            vp("smile", "M8.3 12.1a1 1 0 0 0-1.56 1.25c1.19 1.49 3.06 2.45 5.26 2.45s4.07-.96 5.26-2.45a1 1 0 0 0-1.56-1.25c-.84 1.05-2.16 1.7-3.7 1.7s-2.86-.65-3.7-1.7z", fill_col=bg),
+        ]
+    elif key == "chatgpt":
+        # Exact official 6-petal OpenAI interlocking hexagonal blossom (split outer + 7 cutouts for renderer safety)
+        kids = [
+            vp("outer", "M22.28 9.82a5.98 5.98 0 0 0-.52-4.91 6.05 6.05 0 0 0-6.51-2.9A6.07 6.07 0 0 0 4.98 4.18a5.98 5.98 0 0 0-4 2.9 6.05 6.05 0 0 0 .74 7.1 5.98 5.98 0 0 0 .51 4.91 6.05 6.05 0 0 0 6.52 2.9 5.98 5.98 0 0 0 4.5 2.01 6.06 6.06 0 0 0 5.77-4.21 5.99 5.99 0 0 0 4-2.9 6.06 6.06 0 0 0-.74-7.07z"),
+            vp("h1", "M13.26 22.43a4.48 4.48 0 0 1-2.88-1.04l.14-.08 4.78-2.76a.8.8 0 0 0 .39-.68v-6.74l2.02 1.17a.07.07 0 0 1 .04.05v5.58a4.5 4.5 0 0 1-4.49 4.5z", fill_col=bg),
+            vp("h2", "M3.6 18.3a4.47 4.47 0 0 1-.54-3.01l.14.08 4.78 2.76a.77.77 0 0 0 .78 0l5.84-3.37v2.33a.08.08 0 0 1-.03.06l-4.84 2.79a4.5 4.5 0 0 1-6.13-1.64z", fill_col=bg),
+            vp("h3", "M2.34 7.9a4.49 4.49 0 0 1 2.37-1.97V11.6a.77.77 0 0 0 .39.68l5.81 3.35-2.02 1.17a.08.08 0 0 1-.07 0l-4.83-2.79A4.5 4.5 0 0 1 2.34 7.9z", fill_col=bg),
+            vp("h4", "M18.94 11.76l-5.84-3.37 2.02-1.16a.08.08 0 0 1 .07 0l4.83 2.79a4.49 4.49 0 0 1-.68 8.1v-5.68a.79.79 0 0 0-.4-.68z", fill_col=bg),
+            vp("h5", "M20.95 8.74l-.14-.09-4.77-2.78a.78.78 0 0 0-.79 0L9.41 9.23V6.9a.07.07 0 0 1 .03-.06l4.83-2.79a4.5 4.5 0 0 1 6.68 4.66z", fill_col=bg),
+            vp("h6", "M8.31 12.86l-2.02-1.16a.08.08 0 0 1-.04-.06V6.07a4.5 4.5 0 0 1 7.38-3.45l-.14.08-4.78 2.76a.8.8 0 0 0-.4.68z", fill_col=bg),
+            vp("h7", "M9.41 10.49l2.6-1.5 2.6 1.5v3l-2.6 1.5-2.6-1.5z", fill_col=bg),
+        ]
+    elif key == "claude":
+        # Sculptural 12-petal solid starburst (exact Carbon SVG)
+        kids = [
+            vp("star", "M12.7 2.1l.8 7.1 4.2-5.7 1.3 1-4.3 5.7 6.8-2.3.5 1.6-6.9 2.2 6.8 2.4-.5 1.5-6.8-2.3 4.3 5.7-1.3 1-4.2-5.7-.8 7.1h-1.6l-.8-7.1-4.2 5.7-1.3-1 4.3-5.7-6.8 2.3-.5-1.5 6.8-2.4-6.9-2.2.5-1.6 6.8 2.3-4.3-5.7 1.3-1 4.2 5.7.8-7.1z"),
+        ]
+    elif key == "gemini":
+        # Smooth 4-point concave sparkle star (exact Carbon SVG)
+        kids = [
+            vp("sp", "M12 1.8c.2 5.6 4.6 10 10.2 10.2-5.6.2-10 4.6-10.2 10.2-.2-5.6-4.6-10-10.2-10.2 5.6-.2 10-4.6 10.2-10.2z"),
+        ]
+    elif key == "github":
+        # Exact official GitHub Octocat (exact Carbon SVG)
+        kids = [
+            vp("cat", "M12 1.27a11 11 0 0 0-3.48 21.46c.55.1.73-.24.73-.53v-1.85c-3.03.66-3.67-1.45-3.67-1.45-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.07-.66.07-.66 1.1.08 1.67 1.13 1.67 1.13.97 1.66 2.55 1.18 3.17.9.1-.7.38-1.18.69-1.45-2.42-.28-4.96-1.21-4.96-5.38 0-1.19.42-2.16 1.12-2.92-.11-.28-.49-1.39.11-2.89 0 0 .92-.29 3 1.12a10.4 10.4 0 0 1 5.46 0c2.08-1.41 3-1.12 3-1.12.6 1.5.22 2.61.11 2.89.7.76 1.12 1.73 1.12 2.92 0 4.18-2.55 5.1-4.98 5.37.39.34.74 1 .74 2.02v3c0 .29.19.63.74.53A11 11 0 0 0 12 1.27z"),
+        ]
+    elif key == "cloudflare":
+        # Solid sleek Cloudflare cloud + 58% translucent right accent puff (exact Carbon SVG)
+        kids = [
+            vp("puff", "M19.1 11.4a3.35 3.35 0 0 1 .45 6.67h-1.85a4.6 4.6 0 0 0 .82-6.55c.19-.08.38-.12.58-.12z", opacity=0.58),
+            vp("cl", "M16.9 18.2H5.6a4.1 4.1 0 0 1-.42-8.18A5.95 5.95 0 0 1 16.5 8.75a3.7 3.7 0 0 1 .4 9.45z"),
+        ]
+    elif key == "docker":
+        # Solid Docker whale + 7 stacked container squares + cutout eye (exact Carbon SVG)
+        kids = [
+            vr("c1", 4.6, 9.1, 2.5, 2.3, rad=0.35),
+            vr("c2", 7.7, 9.1, 2.5, 2.3, rad=0.35),
+            vr("c3", 10.8, 9.1, 2.5, 2.3, rad=0.35),
+            vr("c4", 13.9, 9.1, 2.5, 2.3, rad=0.35),
+            vr("c5", 7.7, 6.2, 2.5, 2.3, rad=0.35),
+            vr("c6", 10.8, 6.2, 2.5, 2.3, rad=0.35),
+            vr("c7", 10.8, 3.3, 2.5, 2.3, rad=0.35),
+            vp("whale", "M22.2 11.4c-.6-.4-1.9-.6-2.9-.3-.1-1-.7-1.9-1.5-2.5l-.3-.2-.2.3c-.4.7-.5 1.8-.2 2.7-.3.3-1 .6-1.9.6H2.1l-.1.4c-.2 1.7.1 3.5.9 4.8 1.2 1.9 3.2 2.8 5.9 2.8 5 0 8.8-2.3 10.6-6.5.8 0 2.4 0 3.2-1.6l.1-.3-.5-.2z"),
+            vc("eye", 7.6, 14.85, 0.95, fill_col=bg),
+        ]
+    elif key == "youtube":
+        # Solid rounded YouTube play rectangle + centered cutout play triangle (exact Carbon SVG)
+        kids = [
+            vp("scr", "M22.54 6.42a2.78 2.78 0 0 0-1.94-2C18.88 4 12 4 12 4s-6.88 0-8.6.46a2.78 2.78 0 0 0-1.94 2A29 29 0 0 0 1 12a29 29 0 0 0 .46 5.58 2.78 2.78 0 0 0 1.94 2C5.12 20 12 20 12 20s6.88 0 8.6-.46a2.78 2.78 0 0 0 1.94-2A29 29 0 0 0 23 12a29 29 0 0 0-.46-5.58z"),
+            vp("play", "M9.75 15.02V8.98L15.45 12l-5.7 3.02z", fill_col=bg),
+        ]
+    elif key == "netflix":
+        # Folded N ribbon: 65% side pillars + 100% diagonal ribbon (exact Carbon SVG)
+        kids = [
+            vp("sides", "M5.2 2.4h3.9v19.2c-1.3-.15-2.6-.25-3.9-.3V2.4zm9.7 0h3.9v18.9c-1.3.05-2.6.15-3.9.3V2.4z", opacity=0.65),
+            vp("diag", "M5.2 2.4h4.1l9.5 19.1c-1.35-.15-2.75-.25-4.15-.3L5.2 2.4z"),
+        ]
+    elif key == "x":
+        # Official double-bar ribbon X (outer solid + inner ribbon cutout, exact Carbon SVG)
+        kids = [
+            vp("outer", "M18.24 2.25h3.31l-7.23 8.26 8.5 11.24h-6.65l-5.21-6.82-5.97 6.82H1.68l7.73-8.84L1.25 2.25h6.83l4.71 6.23 5.45-6.23z"),
+            vp("inner", "M17.08 19.77h1.83L7.08 4.13H5.12l11.96 15.64z", fill_col=bg),
+        ]
+    elif key == "steam":
+        # Official solid Steam circular emblem with cutout crank arm & twin hubs (exact Carbon SVG)
+        kids = [
+            vp("emblem", "M12 1.8a10.2 10.2 0 0 0-10.15 9.24l5.48 2.27a2.88 2.88 0 0 1 1.63-.5l2.44-3.53v-.05a3.85 3.85 0 1 1 3.85 3.85h-.09l-3.47 2.48a2.88 2.88 0 0 1-5.65.58l-3.93-1.63A10.2 10.2 0 1 0 12 1.8z"),
+            vp("hub1", "M8.1 17.57l-1.26-.52a2.18 2.18 0 1 0 3.72-1.89 2.18 2.18 0 0 0-2.92-.86l1.31.54a1.6 1.6 0 1 1-1.22 2.96l.37-.23z", fill_col=bg),
+            vc("hub2_o", 15.25, 9.23, 2.56, fill_col=bg),
+            vc("hub2_i", 15.25, 9.23, 1.92, fill_col=fg),
+        ]
+    elif key == "scholar":
+        # Layered solid mortarboard graduation cap (exact Carbon SVG)
+        kids = [
+            vp("base", "M5.6 13.1v4.4c0 1.9 2.86 3.5 6.4 3.5s6.4-1.6 6.4-3.5v-4.4L12 16.9l-6.4-3.8z", opacity=0.72),
+            vp("top", "M12 3L1.5 9.2 12 15.4l8.4-4.95V17h1.9V9.2L12 3z"),
+        ]
+    elif key == "arxiv":
+        # Dual-tone crossed rounded bookmark ribbons: 65% back + 100% front (exact Carbon SVG)
+        kids = [
+            vp("back", "M17.8 2.4c.7-.6 1.8-.5 2.3.2.5.7.4 1.7-.3 2.3L6.2 19.6c-.7.6-1.8.5-2.3-.2-.5-.7-.4-1.7.3-2.3L17.8 2.4z", opacity=0.65),
+            vp("front", "M4.2 4.9c-.7-.6-.8-1.6-.3-2.3.5-.7 1.6-.8 2.3-.2l13.6 14.7c.7.6.8 1.6.3 2.3-.5.7-1.6.8-2.3.2L4.2 4.9z"),
+        ]
+    elif key == "google":
+        # Bold solid geometric Google G (exact Carbon SVG)
+        kids = [
+            vp("g", "M21.48 10.68h-9.15v3.67h5.27c-.24 1.26-.98 2.33-2.08 3.04-.99.65-2.27 1.02-3.72 1.02-2.86 0-5.28-1.92-6.14-4.51-.22-.67-.35-1.38-.35-2.13s.13-1.46.35-2.13c.86-2.59 3.28-4.51 6.14-4.51 1.53 0 2.91.53 3.99 1.56l2.83-2.83C16.92 2.25 14.74 1.32 11.8 1.32 7.21 1.32 3.26 3.95 1.35 7.77a10.05 10.05 0 0 0 0 9.01c1.91 3.82 5.86 6.45 10.45 6.45 3.05 0 5.61-1.01 7.48-2.74 2.13-1.96 3.27-4.86 3.27-8.24 0-.59-.04-1.06-.07-1.57z"),
+        ]
+    else:  # apple — exact Carbon SVG
+        kids = [
+            vp("body", "M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83z"),
+            vp("leaf", "M15.97 6.33c.67-.81 1.12-1.94 1-3.08-.96.04-2.13.64-2.82 1.45-.61.71-1.15 1.86-1.01 2.97 1.08.08 2.16-.54 2.83-1.34z"),
+        ]
 
-        # Right 1-click repair + recheck
-        rect("btn_repair", 820 - 16 - 86 - 10 - 148, 14, 148, 32, fill=t["accent"], r=8, children=[
-            txt("lbl", "切换至香港 IEPL 02", 0, 7, size=12, color="#FFFFFF", weight=600, w=148, align="center")
-        ]),
-        rect("btn_recheck", 820 - 16 - 86, 14, 86, 32, fill=t["card"], stroke=t["card_b"], r=8, children=[
-            ic_refresh(10, 8, t["sec"]),
-            txt("lbl", "重新检测", 30, 7, size=12, color=t["text"], weight=500),
-        ]),
+    return rect(name, x, y, size, size, fill=bg, r=r, children=kids)
 
-        hline("hero_div", 16, 60, 788, t["div"]),
 
-        # 3-Hop Visual Chain
-        rect("hop_1", 16, 74, 234, 38, fill=t["ok_bg"], stroke=t["ok_b"], r=9, children=[
-            ic_check_circle(12, 11, t["ok"]),
-            txt("t", "本机配置", 34, 10, size=12, color=t["text"], weight=600),
-            txt("s", "3/3 正常", 148, 11, size=11.5, color=t["ok"], weight=600, family=FONT_UI, w=74, align="right"),
+def build_diagnostics_link_content(t):
+    """Tab 1: 链路诊断 — Dedicated layered fault diagnosis (ZERO website tiles)."""
+    kids = []
+
+    # 1) Top Control Bar (y=8, h=32, w=820)
+    tab_seg, _ = segmented_control("diag_tab_seg", 24, 9, ["链路诊断", "网站测速"], 0, t, h=30, item_w=82)
+    kids.extend([
+        tab_seg,
+        rect("btn_repair", 844 - 96 - 8 - 148, 9, 148, 30, fill=t["accent"], r=8, children=[
+            txt("lbl", "切换至香港 IEPL 02", 0, 6.5, size=12, color="#FFFFFF", weight=600, w=148, align="center")
         ]),
-        vec("arrow_1", 256, 93, "M0 0 H30 M24 -4.5 L30 0 L24 4.5", stroke=t["ok"], sw=1.6),
-        rect("hop_2", 293, 74, 234, 38, fill=t["ok_bg"], stroke=t["ok_b"], r=9, children=[
-            ic_check_circle(12, 11, t["ok"]),
-            txt("t", "当前网络", 34, 10, size=12, color=t["text"], weight=600),
-            txt("s", "3/3 正常", 148, 11, size=11.5, color=t["ok"], weight=600, family=FONT_UI, w=74, align="right"),
-        ]),
-        vec("arrow_2", 533, 93, "M0 0 H30 M24 -4.5 L30 0 L24 4.5", stroke=t["danger"], sw=1.6),
-        rect("hop_3", 570, 74, 234, 38, fill=t["danger_bg"], stroke=t["danger_b"], r=9, children=[
-            ic_alert_circle(12, 11, t["danger"]),
-            txt("t", "代理节点", 34, 10, size=12, color=t["text"], weight=600),
-            txt("s", "1 异常", 148, 11, size=11.5, color=t["danger"], weight=600, family=FONT_UI, w=74, align="right"),
+        rect("btn_recheck", 844 - 96, 9, 96, 30, fill=t["card"], stroke=t["card_b"], r=8, children=[
+            ic_refresh(12, 7, t["sec"]),
+            txt("lbl", "重新诊断", 34, 6.5, size=12, color=t["text"], weight=500),
         ]),
     ])
-    kids.append(hero)
 
-    def diag_group_card(title, summary, is_err, rows, y):
-        drh = 34
-        ch = drh + len(rows) * drh
+    # 2) Clean Neutral Summary Strip Card (y=52, h=58, w=820, stroke=card_b)
+    sum_items = [
+        ("本机配置 3/3", t["ok"], t["sec"], 500),
+        ("当前网络 3/3", t["ok"], t["sec"], 500),
+        ("代理节点 1 异常", t["danger"], t["danger"], 600),
+    ]
+    inline_nodes = []
+    cur_right = 820 - 16
+    for idx in range(len(sum_items) - 1, -1, -1):
+        slbl, dcol, tcol, twt = sum_items[idx]
+        sw = visual_width(slbl, 12) + 4
+        tx = cur_right - sw
+        dx = tx - 10
+        inline_nodes.append(circle(f"sd_{idx}", round(dx, 1), 26, 6.5, fill=dcol))
+        inline_nodes.append(txt(f"st_{idx}", slbl, round(tx, 1), 21, size=12, color=tcol,
+                                weight=twt, family=FONT_UI, w=sw, align="right"))
+        cur_right = dx - 18
+
+    summary_strip = rect("Diag_Summary_Strip", 24, 52, 820, 58,
+                         fill=t["card"], stroke=t["card_b"], r=12, children=[
+        circle("halo", 16, 19, 20, fill=t["warn"], opacity=0.18),
+        circle("dot", 21.5, 24.5, 9, fill=t["warn"]),
+        txt("headline", "当前节点连接超时", 44, 18.5, size=14.5, color=t["text"], weight=700),
+        txt("elapsed", "380 ms", 176, 20.5, size=12, color=t["muted"], family=FONT_UI),
+        *inline_nodes,
+    ])
+    kids.append(summary_strip)
+
+    # 3) 3 Spacious Modern Layer Cards (y=124..566, full 820px width, h=138 each, gap=14)
+    def layer_card(cid, cy, title, summary, is_err, rows):
+        sum_col = t["danger"] if is_err else t["sec"]
+        dot_col = t["danger"] if is_err else t["ok"]
+        sum_w = visual_width(summary, 12)
         ckids = [
-            txt("gt", title, 16, 9, size=12.5, color=t["text"], weight=700),
+            txt("lt", title, 16, 11, size=13, color=t["text"], weight=700),
+            circle("ld", 820 - 16 - sum_w - 13, 16, 6.5, fill=dot_col),
+            txt("ls", summary, 820 - 16 - 100, 11.5, size=12, color=sum_col,
+                weight=600 if is_err else 500, family=FONT_UI, w=100, align="right"),
         ]
-        sp, sw = status_pill(
-            "g_pill", summary, 820 - 16 - (visual_width(summary, 11) + 16), 7,
-            bg=t["danger_bg"] if is_err else t["ok_bg"],
-            fg=t["danger"] if is_err else t["ok"],
-            border=t["danger_b"] if is_err else t["ok_b"],
-            size=10.5, px=8, h=20, r=10, weight=600,
-        )
-        ckids.append(sp)
-        ry = drh
-        for idx, (label, detail, detail_mono, badge_txt, state, reg_code) in enumerate(rows):
-            row_bg = t["danger_bg"] if state == "err" else "none"
+        for idx, rspec in enumerate(rows):
+            ry = 39 + idx * 33
             rkids = [
-                hline("d", 0, 0, 820, t["div"]),
-                txt("k", label, 16, 9, size=12, color=t["sec"], weight=500),
+                hline("d", 16, 0, 788, t["div"]),
+                txt("k", rspec["label"], 16, 8.5, size=12, color=t["sec"], weight=500),
             ]
-            if reg_code:
-                rkids.append(flag_badge("rg", reg_code, 160, 10.5, t, w=18, h=13))
-                rkids.append(txt("v", detail, 184, 9, size=12, color=t["text"], weight=600))
+            if rspec.get("flag"):
+                rkids.append(flag_badge("fl", rspec["flag"], 164, 10, t, w=18, h=13))
+                rkids.append(txt("v", rspec["detail"], 188, 8.5, size=12, color=t["text"], weight=600))
             else:
-                rkids.append(txt("v", detail, 160, 9, size=12, color=t["text"],
-                                 family=FONT_UI))
+                rkids.append(txt("v", rspec["detail"], 164, 8.5, size=12, color=t["text"], family=FONT_UI))
 
-            b_mono = badge_txt.endswith("ms")
-            bw = visual_width(badge_txt, 11, mono=False) + 16
-            bp, _ = status_pill(
-                "st", badge_txt, 820 - 16 - bw, 6,
-                bg=t["danger_bg"] if state == "err" else t["ok_bg"],
-                fg=t["danger"] if state == "err" else t["ok"],
-                border=t["danger_b"] if state == "err" else t["ok_b"],
-                size=11, px=8, h=22, r=6,
-                family=FONT_UI, weight=600,
-            )
-            rkids.append(bp)
-            ckids.append(rect(f"r_{idx}", 0, ry, 820, drh, fill=row_bg, children=rkids))
-            ry += drh
+            rkind = rspec["rkind"]
+            if rkind == "ok_dot":
+                ok_w = visual_width("正常", 12)
+                rkids.append(circle("od", 820 - 16 - ok_w - 13, 13.5, 6.5, fill=t["ok"]))
+                rkids.append(txt("ov", "正常", 820 - 16 - 56, 8.5, size=12, color=t["sec"],
+                                 weight=500, w=56, align="right"))
+            elif rkind == "ms_ok":
+                rkids.append(txt("mv", rspec["rval"], 820 - 16 - 80, 8.5, size=12, color=t["ok"],
+                                 weight=600, family=FONT_UI, w=80, align="right"))
+            elif rkind == "err_txt":
+                rkids.append(txt("ev", rspec["rval"], 820 - 16 - 80, 8.5, size=12, color=t["danger"],
+                                 weight=600, w=80, align="right"))
 
-        return rect(f"Diag_{title}", 24, y, 820, ch, fill=t["card"],
+            ckids.append(rect(f"row_{idx}", 0, ry, 820, 33,
+                              fill=t["danger_bg"] if rspec.get("highlight") else "none",
+                              children=rkids))
+
+        return rect(cid, 24, cy, 820, 138, fill=t["card"],
                     stroke=t["danger_b"] if is_err else t["card_b"], r=12, children=ckids)
 
-    kids.append(diag_group_card("本机配置", "3/3 正常", False, [
-        ("内核端口", "127.0.0.1:7897", True, "正常", "ok", None),
-        ("系统代理", "规则 · 已开启", False, "正常", "ok", None),
-        ("系统时钟", "偏差 +0.2s", True, "正常", "ok", None),
-    ], 142))
+    kids.append(layer_card("Layer_Local", 124, "本机配置", "3/3 正常", False, [
+        {"label": "内核端口", "detail": "127.0.0.1:7897", "rkind": "ok_dot"},
+        {"label": "系统代理", "detail": "规则 · 已开启", "rkind": "ok_dot"},
+        {"label": "系统时钟", "detail": "偏差 +0.2s", "rkind": "ok_dot"},
+    ]))
 
-    kids.append(diag_group_card("当前网络", "3/3 正常", False, [
-        ("DNS 解析", "223.5.5.5", True, "18 ms", "ok", None),
-        ("门户认证", "无劫持", False, "正常", "ok", None),
-        ("直连外网", "connect.rom.miui.com", True, "31 ms", "ok", None),
-    ], 288))
+    kids.append(layer_card("Layer_Network", 276, "当前网络", "3/3 正常", False, [
+        {"label": "DNS 解析", "detail": "223.5.5.5", "rkind": "ms_ok", "rval": "18 ms"},
+        {"label": "门户认证", "detail": "无劫持", "rkind": "ok_dot"},
+        {"label": "直连外网", "detail": "connect.rom.miui.com", "rkind": "ms_ok", "rval": "31 ms"},
+    ]))
 
-    kids.append(diag_group_card("代理节点", "1 异常", True, [
-        ("当前订阅", "Nebula Pro · 剩余 63.8 GB", False, "正常", "ok", None),
-        ("当前节点", "日本东京 04", False, "超时", "err", "JP"),
-        ("备选抽样", "5/5 可达 · 最快 24 ms", False, "24 ms", "ok", None),
-    ], 434))
+    kids.append(layer_card("Layer_Proxy", 428, "代理节点", "1 异常", True, [
+        {"label": "当前订阅", "detail": "Nebula Pro · 余 63.8 GB", "rkind": "ok_dot"},
+        {"label": "当前节点", "detail": "日本东京 04", "flag": "JP", "rkind": "err_txt", "rval": "超时", "highlight": True},
+        {"label": "备选抽样", "detail": "5/5 可达 · 最快香港 IEPL 02", "rkind": "ms_ok", "rval": "24 ms"},
+    ]))
 
-    return build_window("CCL-06_Diagnostics_Light", x, t, active_nav="诊断", title="诊断",
-                        content_children=kids, status_state="warn")
+    return kids
+
+
+def build_diagnostics_websites_content(t, view_mode="cards", issue_mode=False):
+    """Tab 2: 网站测速 — Builtin-Rules layout grammar: Left Category Rail + Search + Cards/List View."""
+    kids = []
+    is_cards = (view_mode == "cards")
+
+    # 1) Top Toolbar Row (y=8, h=32, w=820)
+    tab_seg, _ = segmented_control("diag_tab_seg", 24, 9, ["链路诊断", "网站测速"], 1, t, h=30, item_w=82)
+    rx_btn = 844 - 76
+    rx_view = rx_btn - 8 - 58
+    rx_search = rx_view - 8 - 156
+    summary_txt = "29/32 可达 · 2 地区受限 · 1 超时" if issue_mode else "32/32 可达 · 平均 66 ms"
+
+    view_sw = rect("sites_view_toggle", rx_view, 9, 58, 30, fill=t["subtle"], stroke=t["card_b"], r=7, children=[
+        rect("v_cards", 3, 3, 25, 24, fill=t["card"] if is_cards else "none",
+             stroke=t["card_b"] if is_cards else None, r=5, children=[
+            ic_grid_view(4.5, 4, t["text"] if is_cards else t["muted"])
+        ]),
+        rect("v_list", 30, 3, 25, 24, fill=t["card"] if not is_cards else "none",
+             stroke=t["card_b"] if not is_cards else None, r=5, children=[
+            ic_list_view(4.5, 4, t["text"] if not is_cards else t["muted"])
+        ]),
+    ])
+
+    kids.extend([
+        tab_seg,
+        txt("sites_summary", summary_txt, 208, 16, size=11.5, color=t["muted"],
+            w=rx_search - 10 - 208, align="right"),
+        rect("sites_search", rx_search, 9, 156, 30, fill=t["card"], stroke=t["card_b"], r=7, children=[
+            ic_search(8, 7, t["muted"]),
+            txt("ph", "搜索网站或域名...", 28, 7, size=11.5, color=t["muted"]),
+        ]),
+        view_sw,
+        rect("btn_test_all_sites", rx_btn, 9, 76, 30, fill=t["accent"], r=8, children=[
+            ic_bolt(12, 7, "#FFFFFF"),
+            txt("lbl", "测速", 32, 6.5, size=12, color="#FFFFFF", weight=600),
+        ]),
+    ])
+
+    # 2) Left Category Rail (x=24, y=52, w=108, 8 clean category rows)
+    categories = ["全部", "国内", "AI", "开发", "影音", "社媒", "游戏", "学术"]
+    rail_kids = []
+    cy = 0
+    for i, cname in enumerate(categories):
+        sel = (i == 0)
+        rkids = [
+            txt("cn", cname, 14, 7.5, size=12.5, color=t["text"] if sel else t["sec"],
+                weight=600 if sel else 400),
+        ]
+        if sel:
+            rkids.insert(0, rect("ind", 0, 8, 3, 16, fill=t["accent"], r=1.5))
+        rail_kids.append(rect(f"cat_{i}", 0, cy, 108, 32,
+                              fill=t["nav_active"] if sel else "none", r=7, children=rkids))
+        cy += 36
+
+    kids.append(rect("Websites_Category_Rail", 24, 52, 108, 290, fill="none", clip=False, children=rail_kids))
+    kids.append(vline("rail_div", 140, 52, 524, t["div"]))
+
+    # 3) Right Main Content Area (x=148, y=52, w=696)
+    if is_cards:
+        # 3x5 Cards View (tile 224x96, gap 12x10 -> x=148..844, y=52..572)
+        cards_sites = [
+            # Row 1 (国内)
+            ("baidu", "百度", "baidu.com", "直连", "HTTP 200", 24, "ok"),
+            ("bilibili", "哔哩哔哩", "bilibili.com", "直连", "HTTP 200", 31, "ok"),
+            ("zhihu", "知乎", "zhihu.com", "直连", "HTTP 200", 29, "ok"),
+            # Row 2 (AI)
+            ("chatgpt", "ChatGPT", "chatgpt.com", "代理", "HTTP 200", 118, "ok"),
+            ("claude", "Claude", "claude.ai", "代理", "HTTP 200", 126, "ok"),
+            ("gemini", "Gemini", "gemini.google.com", "代理", "HTTP 200", 94, "ok"),
+            # Row 3 (开发)
+            ("github", "GitHub", "github.com", "代理", "HTTP 200", 74, "ok"),
+            ("cloudflare", "Cloudflare", "cloudflare.com", "代理", "HTTP 200", 48, "ok"),
+            ("docker", "Docker Hub", "hub.docker.com", "代理", "HTTP 200", 88, "ok"),
+            # Row 4 (影音/社媒)
+            ("youtube", "YouTube", "youtube.com", "代理", "HTTP 200", 84, "ok"),
+            ("netflix", "Netflix", "netflix.com", "代理", "HTTP 200", 104, "ok"),
+            ("x", "X", "x.com", "代理", "HTTP 200", 78, "ok"),
+            # Row 5 (游戏/学术)
+            ("steam", "Steam", "steampowered.com", "代理", "HTTP 200", 96, "ok"),
+            ("scholar", "Google 学术", "scholar.google.com", "代理", "HTTP 200", 82, "ok"),
+            ("arxiv", "arXiv", "arxiv.org", "代理", "HTTP 200", 112, "ok"),
+        ]
+        tw, th = 224, 96
+        gx, gy = 12, 10
+        for idx, (skey, sname, shost, sroute, http_code, ms, st) in enumerate(cards_sites):
+            row = idx // 3
+            col = idx % 3
+            tx = 148 + col * (tw + gx)
+            ty = 52 + row * (th + gy)
+
+            is_dir = (sroute == "直连")
+            r_bg = t["ok_bg"] if is_dir else t["accent_soft"]
+            r_fg = t["ok"] if is_dir else t["accent"]
+            r_bd = t["ok_b"] if is_dir else t["accent_b"]
+            rpill, rpw = status_pill("rtag", sroute, 0, 15, r_bg, r_fg, r_bd,
+                                     size=10, px=6, h=18, r=5, weight=500)
+            rpill["x"] = tw - 12 - rpw
+
+            bar_w = max(38, min(98, round(108 * (1.0 - ms / 260.0))))
+            tkids = [
+                site_brand_badge("ico", skey, 12, 12, t, size=24),
+                txt("nm", sname, 43, 14.5, size=12.5, color=t["text"], weight=700),
+                rpill,
+                txt("host", shost, 12, 43, size=11, color=t["muted"], family=FONT_UI),
+                txt("http", http_code, tw - 12 - 64, 44, size=10, color=t["muted"],
+                    family=FONT_UI, w=64, align="right"),
+                rect("spd_track", 12, 76, 108, 4.5, fill=t["subtle"], r=2.25, children=[
+                    rect("spd_fill", 0, 0, bar_w, 4.5, fill=t["ok"], r=2.25),
+                ]),
+                txt("val", f"{ms} ms", tw - 12 - 82, 68.5, size=13, color=t["ok"], weight=700,
+                    family=FONT_UI, w=82, align="right"),
+            ]
+            kids.append(rect(f"site_{skey}", tx, ty, tw, th, fill=t["card"],
+                             stroke=t["card_b"], r=11, children=tkids))
+
+        # Subtle right scroll indicator (showing 15 of 32 curated sites)
+        kids.append(rect("vscroll_track", 852, 54, 3.5, 516, fill=t["subtle"], r=2, opacity=0.45))
+        kids.append(rect("vscroll_thumb", 852, 58, 3.5, 232, fill=t["muted"], r=2, opacity=0.65))
+    else:
+        # List View (single 696x526 table card, 36px header + 10x49px rows)
+        list_sites = [
+            ("baidu", "百度", "国内", "baidu.com", "直连", "HTTP 200", 26, "ok"),
+            ("bilibili", "哔哩哔哩", "国内", "bilibili.com", "直连", "HTTP 200", 33, "ok"),
+            ("google", "Google", "社媒", "google.com", "代理", "HTTP 204", 68, "ok"),
+            ("github", "GitHub", "开发", "github.com", "代理", "HTTP 200", 79, "ok"),
+            ("youtube", "YouTube", "影音", "youtube.com", "代理", "HTTP 200", 91, "ok"),
+            ("netflix", "Netflix", "影音", "netflix.com", "代理", "HTTP 403", None, "restricted"),
+            ("steam", "Steam", "游戏", "steampowered.com", "代理", "HTTP 200", 284, "slow"),
+            ("chatgpt", "ChatGPT", "AI", "chatgpt.com", "代理", "HTTP 403", None, "restricted"),
+            ("claude", "Claude", "AI", "claude.ai", "代理", "无响应", None, "timeout"),
+            ("arxiv", "arXiv", "学术", "arxiv.org", "代理", "HTTP 200", 114, "ok"),
+        ]
+        tbl_w = 696
+        hdr_h = 36
+        row_h = 49
+        tbl_h = hdr_h + len(list_sites) * row_h  # 526
+
+        tkids = [
+            rect("table_hdr", 0, 0, tbl_w, hdr_h, fill=t["sidebar"], children=[
+                txt("c0", "网站", 16, 10, size=11, color=t["muted"], weight=600),
+                txt("c1", "域名", 196, 10, size=11, color=t["muted"], weight=600),
+                txt("c2", "路径", 384, 10, size=11, color=t["muted"], weight=600),
+                txt("c3", "状态", 454, 10, size=11, color=t["muted"], weight=600),
+                txt("c4", "延迟", 530, 10, size=11, color=t["muted"], weight=600, w=116, align="right"),
+            ]),
+        ]
+
+        for idx, (skey, sname, scat, shost, sroute, http_code, ms, st) in enumerate(list_sites):
+            ry = hdr_h + idx * row_h
+            is_dir = (sroute == "直连")
+            r_bg = t["ok_bg"] if is_dir else t["accent_soft"]
+            r_fg = t["ok"] if is_dir else t["accent"]
+            r_bd = t["ok_b"] if is_dir else t["accent_b"]
+            rpill, _ = status_pill("rtag", sroute, 384, 15, r_bg, r_fg, r_bd,
+                                   size=10, px=7, h=19, r=5, weight=500)
+
+            row_bg = "none"
+            left_bar = None
+            if st == "timeout":
+                row_bg = t["danger_bg"]
+                left_bar = t["danger"]
+                http_col = t["danger"]
+                val_txt, val_col = "超时", t["danger"]
+                bar_w, bar_col = 8, t["danger"]
+            elif st == "restricted":
+                row_bg = t["warn_bg"]
+                left_bar = t["warn"]
+                http_col = t["warn"]
+                val_txt, val_col = "地区受限", t["warn"]
+                bar_w, bar_col = 14, t["warn"]
+            elif st == "slow":
+                http_col = t["muted"]
+                val_txt, val_col = f"{ms} ms", t["warn"]
+                bar_w, bar_col = 22, t["warn"]
+            else:
+                http_col = t["muted"]
+                val_txt, val_col = f"{ms} ms", t["ok"]
+                bar_w, bar_col = max(20, min(50, round(54 * (1.0 - ms / 260.0)))), t["ok"]
+
+            rkids = [
+                hline("div", 0, 0, tbl_w, t["div"]),
+                site_brand_badge("ico", skey, 16, 13.5, t, size=22),
+                txt("nm", sname, 46, 8.5, size=12.5, color=t["text"], weight=600),
+                txt("cat", scat, 46, 27.5, size=10.5, color=t["muted"]),
+                txt("host", shost, 196, 16, size=12, color=t["sec"], family=FONT_UI),
+                rpill,
+                txt("http", http_code, 454, 16.5, size=11, color=http_col, family=FONT_UI),
+                rect("spd_track", 526, 22.5, 54, 4, fill=t["subtle"], r=2, children=[
+                    rect("spd_fill", 0, 0, bar_w, 4, fill=bar_col, r=2),
+                ]),
+                txt("val", val_txt, 584, 15.5, size=12.5, color=val_col, weight=700,
+                    family=FONT_UI, w=62, align="right"),
+                rect("btn_retest", 658, 12.5, 24, 24, fill="none", r=6, children=[
+                    ic_restart_sm(5.5, 5.5, t["muted"])
+                ]),
+            ]
+            if left_bar:
+                rkids.insert(1, rect("st_bar", 0, 10, 3, row_h - 20, fill=left_bar, r=1.5))
+
+            tkids.append(rect(f"site_row_{idx}", 0, ry, tbl_w, row_h, fill=row_bg, children=rkids))
+
+        tkids.append(rect("vscroll_track", tbl_w - 6, hdr_h + 8, 3.5, tbl_h - hdr_h - 16,
+                          fill=t["subtle"], r=2, opacity=0.45))
+        tkids.append(rect("vscroll_thumb", tbl_w - 6, hdr_h + 12, 3.5, 148,
+                          fill=t["muted"], r=2, opacity=0.65))
+
+        kids.append(rect("Websites_List_Table", 148, 52, tbl_w, tbl_h,
+                         fill=t["card"], stroke=t["card_b"], r=12, children=tkids))
+
+    return kids
+
+
+def artboard_06_diagnostics_light(x):
+    return build_window("CCL-06_Diagnostics_Light", x, LIGHT, active_nav="诊断", title="诊断",
+                        content_children=build_diagnostics_link_content(LIGHT),
+                        status_state="warn")
+
+
+def artboard_33_diagnostics_websites_light(x):
+    return build_window("CCL-33_Diagnostics_Websites_Light", x, LIGHT, active_nav="诊断", title="诊断",
+                        content_children=build_diagnostics_websites_content(LIGHT, view_mode="cards", issue_mode=False),
+                        status_state="ok")
+
+
+def artboard_34_diagnostics_websites_dark(x):
+    return build_window("CCL-34_Diagnostics_Websites_Dark", x, DARK, active_nav="诊断", title="诊断",
+                        content_children=build_diagnostics_websites_content(DARK, view_mode="list", issue_mode=True),
+                        status_state="warn")
 
 
 # ---------------------------------------------------------------------------
@@ -1951,7 +2592,8 @@ def hourly_schedule_ctrl(prefix, col_w, hours_str, enabled, t, row_h=34, right_p
 #                       + Dedicated Artboards 19 (DNS) & 21/25 (Sync)
 # ---------------------------------------------------------------------------
 
-def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=None):
+def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=None,
+                        update_state="idle", downloading_row=False):
     col_x = 152          # centered inside CONTENT_W=868: 152..692 (38px clear of expanded outline at x=730)
     col_w = 540          # clamp(avail_w, 460px, 560px)
     row_h = 34 if scroll_view == "mid" else (36 if scroll_view in ("bottom", "routing") else 33)
@@ -2255,12 +2897,25 @@ def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=No
         kids.extend(g9_sync)
         cy += h9_sync + sec_gap
 
-        g10_upd, h10_upd = build_section_group("Update", cy, "更新", [
-            ("row_app_ver", "软件版本", [
+        if downloading_row:
+            app_ver_right = [
+                rect("row_dl_track", col_w - 16 - 54 - 10 - 34 - 8 - 88, round((row_h - 5) / 2.0, 1), 88, 5,
+                     fill=t["subtle"], r=2.5, children=[
+                    rect("row_dl_fill", 0, 0, 56, 5, fill=t["accent"], r=2.5),
+                ]),
+                txt("row_dl_pct", "64%", col_w - 16 - 54 - 10 - 34, 10.5, size=11, color=t["accent"],
+                    weight=600, family=FONT_UI, w=34, align="right"),
+                btn_sm("btn_view_upd", col_w - 16 - 54, "查看", w=54, accent=True),
+            ]
+        else:
+            app_ver_right = [
                 txt("ver", "cclash v0.1.2", col_w - 16 - 68 - 10 - 96, 10.5, size=11, color=t["sec"], family=FONT_UI, w=96, align="right"),
                 btn_sm("btn_chk", col_w - 16 - 68, "检查更新", w=68, accent=True),
-            ]),
-            ("row_app_auto", "自动检查更新", hourly_schedule_ctrl("app_upd", col_w, "24", False, t, row_h=row_h)),
+            ]
+
+        g10_upd, h10_upd = build_section_group("Update", cy, "更新", [
+            ("row_app_ver", "软件版本", app_ver_right),
+            ("row_app_auto", "自动检查更新", hourly_schedule_ctrl("app_upd", col_w, "24", True, t, row_h=row_h)),
             ("row_geo", "分流数据库", [
                 txt("ver", "2026-12", col_w - 16 - 54 - 10 - 54, 10.5, size=11, color=t["muted"], family=FONT_UI, w=54, align="right"),
                 btn_sm("btn_upd", col_w - 16 - 54, "更新"),
@@ -2292,39 +2947,43 @@ def build_settings_page(frame_name, x, t, scroll_view="top", overlay_children=No
         kids.append(rect("Scroll_Track", CONTENT_W - 8, 12, 3.5, BODY_H - 24, fill=t["subtle"], r=2, opacity=0.5))
         kids.append(rect("Scroll_Thumb", CONTENT_W - 8, BODY_H - 12 - 196, 3.5, 196, fill=t["muted"], r=2, opacity=0.65))
 
-        # Top-Right Hover-Expanded 11-Item Piano-Key Outline Card (120x278, x=730 -> 38px gap to 692)
-        exp_items = [
-            ("外观", "idle"),
-            ("常规", "idle"),
-            ("系统代理", "idle"),
-            ("端口", "idle"),
-            ("传输", "idle"),
-            ("TUN", "idle"),
-            ("订阅", "idle"),
-            ("路由", "idle"),
-            ("同步", "active"),
-            ("更新", "hover"),
-            ("内核", "idle"),
-        ]
-        ekids = []
-        for idx, (lbl, st) in enumerate(exp_items):
-            ey = 9 + idx * 23.5
-            if st == "active":
-                rfill, bw, bh, bcol, tcol, twt = t["accent_soft"], 16, 3.0, t["accent"], t["accent"], 700
-            elif st == "hover":
-                rfill, bw, bh, bcol, tcol, twt = t["nav_active"], 14, 2.5, t["text"], t["text"], 500
-            else:
-                rfill, bw, bh, bcol, tcol, twt = "none", 11, 2.0, t["muted"], t["sec"], 400
-            ekids.append(rect(f"exp_row_{idx}", 6, ey, 108, 22.5, fill=rfill, r=6, children=[
-                rect("tick", 10, round((22.5 - bh) / 2, 1), bw, bh, fill=bcol, r=bh / 2),
-                txt("lbl", lbl, 34, 3.5, size=11.5, color=tcol, weight=twt),
-            ]))
-        kids.append(rect("Piano_Outline_Expanded", 730, 24, 120, 278,
-                         fill=t["card"], stroke=t["accent_b"], sw=1.2, r=12,
-                         effects=shadow(t["shadow_lg"], dy=10, blur=26), children=ekids))
+        if downloading_row:
+            kids.append(build_collapsed_piano_11(active_idx=9, visible_indices={8, 9, 10}))
+        else:
+            # Top-Right Hover-Expanded 11-Item Piano-Key Outline Card (120x278, x=730 -> 38px gap to 692)
+            exp_items = [
+                ("外观", "idle"),
+                ("常规", "idle"),
+                ("系统代理", "idle"),
+                ("端口", "idle"),
+                ("传输", "idle"),
+                ("TUN", "idle"),
+                ("订阅", "idle"),
+                ("路由", "idle"),
+                ("同步", "active"),
+                ("更新", "hover"),
+                ("内核", "idle"),
+            ]
+            ekids = []
+            for idx, (lbl, st) in enumerate(exp_items):
+                ey = 9 + idx * 23.5
+                if st == "active":
+                    rfill, bw, bh, bcol, tcol, twt = t["accent_soft"], 16, 3.0, t["accent"], t["accent"], 700
+                elif st == "hover":
+                    rfill, bw, bh, bcol, tcol, twt = t["nav_active"], 14, 2.5, t["text"], t["text"], 500
+                else:
+                    rfill, bw, bh, bcol, tcol, twt = "none", 11, 2.0, t["muted"], t["sec"], 400
+                ekids.append(rect(f"exp_row_{idx}", 6, ey, 108, 22.5, fill=rfill, r=6, children=[
+                    rect("tick", 10, round((22.5 - bh) / 2, 1), bw, bh, fill=bcol, r=bh / 2),
+                    txt("lbl", lbl, 34, 3.5, size=11.5, color=tcol, weight=twt),
+                ]))
+            kids.append(rect("Piano_Outline_Expanded", 730, 24, 120, 278,
+                             fill=t["card"], stroke=t["accent_b"], sw=1.2, r=12,
+                             effects=shadow(t["shadow_lg"], dy=10, blur=26), children=ekids))
 
     return build_window(frame_name, x, t, active_nav="设置", title="设置",
-                        content_children=kids, overlay_children=overlay_children)
+                        content_children=kids, overlay_children=overlay_children,
+                        update_state=update_state)
 
 
 def artboard_07_settings_light(x):
@@ -3483,7 +4142,7 @@ def artboard_14_overview_quota_alert_dark(x):
         # Row 2 (y=72..144): Active Subscription — 100% full red exhausted bar
         txt("k2", "当前订阅", 16, 89, size=12.5, color=t["sec"], weight=500),
         txt("sub_name", "Nebula Pro", 114, 89, size=12.5, color=t["text"], weight=600),
-        txt("sub_exp", "剩余 24 天", col_w - 48 - 72, 90, size=11, color=t["muted"], w=72, align="right"),
+        txt("sub_exp", "24 天后于 2027-01-20 到期", col_w - 48 - 156, 90, size=11, color=t["muted"], w=156, align="right"),
         rect("quota_track", 114, 117, 116, 6, fill=t["danger_bg"], r=3, children=[
             rect("quota_fill", 0, 0, 116, 6, fill=t["danger"], r=3)
         ]),
@@ -4037,6 +4696,556 @@ def artboard_23_setup_installer_light(x):
                 children=[win1, win2])
 
 
+# ---------------------------------------------------------------------------
+# Artboards 28, 29 & 30: End-to-End Auto-Update Lifecycle (Available, Downloading, Live Updater & States)
+# ---------------------------------------------------------------------------
+
+def build_update_float_panel(t, mode, w=460, x=None, y=None):
+    """Non-modal centered draggable update floating panel (zero backdrop dim)."""
+    h_map = {"available": 318, "downloading": 334, "ready": 336}
+    ph = h_map[mode]
+    px = round((W - w) / 2) if x is None else x
+    py = round((H - ph) / 2) if y is None else y
+
+    title_map = {
+        "available": "发现新版本",
+        "downloading": "正在下载更新",
+        "ready": "更新已就绪",
+    }
+    meta_map = {
+        "available": "36.1 MB · SHA-256",
+        "downloading": "36.1 MB · SHA-256",
+        "ready": "36.1 MB · 已校验",
+    }
+
+    v_pill, _ = status_pill("v_new", "v0.1.3", 78, 61,
+                            t["accent_soft"], t["accent"], t["accent_b"],
+                            size=11.5, px=8, h=22, r=6, weight=600)
+
+    kids = [
+        rect("upd_hdr", 0, 0, w, 48, fill=t["sidebar"], children=[
+            hline("hdr_div", 0, 47, w, t["div"]),
+            ic_brand_cclash(20, 13, t, box_size=22),
+            txt("m_title", title_map[mode], 50, 14, size=14.5, color=t["text"], weight=700),
+            rect("m_close", w - 40, 11, 26, 26, fill="none", r=6, children=[
+                ic_close(5, 5, t["muted"])
+            ]),
+        ]),
+        txt("v_old", "v0.1.2", 20, 64, size=12, color=t["muted"], weight=500),
+        ic_arrow_sm(60, 66, t["muted"]),
+        v_pill,
+        txt("v_meta", meta_map[mode], w - 20 - 150, 64, size=11.5, color=t["muted"], w=150, align="right"),
+    ]
+
+    notes_4 = [
+        "•  横排品牌栏与侧栏底部零位移更新提醒",
+        "•  完整下载进度条与后台下载支持",
+        "•  使用中安全替换文件与自动重启恢复代理",
+        "•  升级失败自动回滚保护",
+    ]
+    if mode == "available":
+        notes_kids = [
+            txt(f"n_{i}", line, 14, 14 + i * 28, size=12, color=t["sec"])
+            for i, line in enumerate(notes_4)
+        ]
+        kids.extend([
+            rect("Notes_Box", 20, 96, w - 40, 130, fill=t["canvas"], stroke=t["card_b"], r=9, children=notes_kids),
+            hline("f_div", 0, 262, w, t["div"]),
+            rect("btn_ignore", 20, 274, 76, 32, fill="none", r=7, children=[
+                txt("lbl", "忽略此版本", 0, 7.5, size=12, color=t["muted"], weight=500, w=76, align="left")
+            ]),
+            rect("btn_later", w - 20 - 92 - 8 - 78, 274, 78, 32,
+                 fill=t["card"], stroke=t["card_b"], r=7, children=[
+                txt("lbl", "稍后提醒", 0, 7.5, size=12, color=t["sec"], weight=500, w=78, align="center")
+            ]),
+            rect("btn_download", w - 20 - 92, 274, 92, 32, fill=t["accent"], r=7, children=[
+                txt("lbl", "下载更新", 0, 7.5, size=12, color="#FFFFFF", weight=600, w=92, align="center")
+            ]),
+        ])
+    elif mode == "downloading":
+        notes_kids = [
+            txt(f"n_{i}", line, 14, 13 + i * 27, size=11.5, color=t["sec"])
+            for i, line in enumerate(notes_4[:3])
+        ]
+        track_w = w - 40
+        kids.extend([
+            rect("Notes_Box", 20, 94, track_w, 102, fill=t["canvas"], stroke=t["card_b"], r=9, children=notes_kids),
+            rect("DL_Track", 20, 214, track_w, 6, fill=t["subtle"], r=3, children=[
+                rect("DL_Fill", 0, 0, round(track_w * 0.64), 6, fill=t["accent"], r=3),
+            ]),
+            txt("dl_stat", "23.1 / 36.1 MB · 4.8 MB/s", 20, 230, size=11.5, color=t["sec"]),
+            txt("dl_eta", "64% · 约 3 秒", w - 20 - 120, 230, size=11.5, color=t["accent"], weight=600, w=120, align="right"),
+            hline("f_div", 0, 278, w, t["div"]),
+            rect("btn_bg_dl", 20, 290, 82, 32, fill=t["subtle"], stroke=t["card_b"], r=7, children=[
+                txt("lbl", "后台下载", 0, 7.5, size=12, color=t["text"], weight=500, w=82, align="center")
+            ]),
+            rect("btn_cancel_dl", w - 20 - 82, 290, 82, 32,
+                 fill=t["danger_bg"], stroke=t["danger_b"], r=7, children=[
+                txt("lbl", "取消下载", 0, 7.5, size=12, color=t["danger"], weight=500, w=82, align="center")
+            ]),
+        ])
+    else:
+        notes_kids = [
+            txt(f"n_{i}", line, 14, 11 + i * 26, size=11.5, color=t["sec"])
+            for i, line in enumerate(notes_4[:3])
+        ]
+        inner_w = w - 40
+        kids.extend([
+            rect("Notes_Box", 20, 94, inner_w, 96, fill=t["canvas"], stroke=t["card_b"], r=9, children=notes_kids),
+            rect("Verified_Banner", 20, 204, inner_w, 34, fill=t["ok_bg"], stroke=t["ok_b"], r=8, children=[
+                ic_check_circle(11, 9, t["ok"]),
+                txt("v_msg", "安装包校验通过，重启后自动恢复代理与配置", 33, 9, size=11.5, color=t["ok"], weight=500),
+            ]),
+            hline("f_div", 0, 280, w, t["div"]),
+            rect("btn_on_exit", 20, 292, 88, 32, fill=t["card"], stroke=t["card_b"], r=7, children=[
+                txt("lbl", "退出时更新", 0, 7.5, size=12, color=t["sec"], weight=500, w=88, align="center")
+            ]),
+            rect("btn_restart_now", w - 20 - 124, 292, 124, 32, fill=t["accent"], r=7, children=[
+                txt("lbl", "立即更新并重启", 0, 7.5, size=12, color="#FFFFFF", weight=600, w=124, align="center")
+            ]),
+        ])
+
+    return rect(f"Update_Float_{mode}", px, py, w, ph, fill=t["card"], stroke=t["accent_b"],
+                sw=1.25, r=12, effects=shadow(t["shadow_lg"], dy=14, blur=36), children=kids)
+
+
+def artboard_28_update_available_light(x):
+    t = LIGHT
+    bg = build_overview_content(t, tun_on=False, active_group="节点选择")
+    overlay = [build_update_float_panel(t, "available", w=460)]
+    return build_window("CCL-28_Update_Available_Light", x, t, active_nav="概览", title="概览",
+                        content_children=bg, overlay_children=overlay, update_state="available")
+
+
+def artboard_29_update_downloading_dark(x):
+    t = DARK
+    overlay = [build_update_float_panel(t, "downloading", w=460)]
+    return build_settings_page("CCL-29_Update_Downloading_Dark", x, t, scroll_view="bottom",
+                               overlay_children=overlay, update_state="downloading",
+                               downloading_row=True)
+
+
+def artboard_30_live_updater_and_states_light(x):
+    t = LIGHT
+
+    def build_updater_titlebar(ww, disable_close=False):
+        cap_x = ww - 92
+        return rect("Updater_Titlebar_36px", 0, 0, ww, 36, fill=t["titlebar"], children=[
+            hline("tb_div", 0, 35, ww, t["div"]),
+            ic_brand_cclash(14, 8, t, box_size=20),
+            txt("tb_title", "cclash 更新", 42, 9, size=13, color=t["text"], weight=700),
+            rect("win_min", cap_x, 0, 46, 36, fill="none", children=[
+                vec("m", 18, 18, "M0 0 H10", stroke=t["sec"], sw=1.25)
+            ]),
+            rect("win_close", cap_x + 46, 0, 46, 36, fill="none",
+                 opacity=0.28 if disable_close else 1.0, children=[
+                vec("x", 18.5, 13.5, "M0 0 L9 9 M9 0 L0 9", stroke=t["sec"], sw=1.25)
+            ]),
+        ])
+
+    # 1) Top-Left (36, 28, 466x220): Live Updater Installing (72%)
+    w_u = 466
+    steps_data = [
+        ("安全退出", "done"),
+        ("校验签名", "done"),
+        ("替换文件", "active"),
+        ("重启恢复", "todo"),
+    ]
+    step_nodes = []
+    step_xs = [24, 134, 244, 354]
+    for i, (slbl, sst) in enumerate(steps_data):
+        sx = step_xs[i]
+        if sst == "done":
+            step_nodes.append(rect(f"st_ic_{i}", sx, 134, 16, 16, fill=t["ok_bg"], stroke=t["ok_b"], r=8, children=[
+                vec("c", 0, 0, "M4.5 8.2 L7.0 10.6 L11.5 5.6", stroke=t["ok"], sw=1.5)
+            ]))
+            scol, swt = t["sec"], 500
+        elif sst == "active":
+            step_nodes.append(rect(f"st_ic_{i}", sx, 134, 16, 16, fill=t["accent_soft"], stroke=t["accent_b"], r=8, children=[
+                circle("d", 5, 5, 6, fill=t["accent"])
+            ]))
+            scol, swt = t["accent"], 600
+        else:
+            step_nodes.append(rect(f"st_ic_{i}", sx, 134, 16, 16, fill="none", stroke=t["card_b"], sw=1.25, r=8))
+            scol, swt = t["muted"], 400
+        step_nodes.append(txt(f"st_t_{i}", slbl, sx + 22, 134.5, size=11.5, color=scol, weight=swt))
+        if i < 3:
+            conn_col = t["ok_b"] if sst == "done" else t["div"]
+            step_nodes.append(hline(f"st_l_{i}", sx + 78, 142, 24, conn_col))
+
+    win_install = rect("Updater_Installing_72", 36, 28, w_u, 220,
+                       fill=t["card"], stroke=t["card_b"], sw=1, r=12,
+                       effects=shadow(t["shadow_lg"], dy=10, blur=28), children=[
+        build_updater_titlebar(w_u, disable_close=True),
+        ic_brand_cclash(24, 52, t, box_size=36),
+        txt("u_title", "正在更新至 v0.1.3", 72, 52, size=15.5, color=t["text"], weight=700),
+        txt("u_pct", "72%", w_u - 24 - 56, 54, size=14, color=t["accent"], weight=700, w=56, align="right"),
+        txt("u_sub", "v0.1.2 → v0.1.3 · 完成后将自动重启", 72, 76, size=11.5, color=t["sec"]),
+        rect("u_track", 24, 108, w_u - 48, 6, fill=t["subtle"], r=3, children=[
+            rect("u_fill", 0, 0, round((w_u - 48) * 0.72), 6, fill=t["accent"], r=3)
+        ]),
+        *step_nodes,
+        txt("u_detail", "正在部署 cclash.exe 与 Mihomo 内核...", 24, 178, size=11.5, color=t["sec"]),
+    ])
+
+    # 2) Top-Right (538, 28, 466x220): Live Updater Complete & Auto-Restart (100%)
+    win_done = rect("Updater_Complete_100", 538, 28, w_u, 220,
+                    fill=t["card"], stroke=t["card_b"], sw=1, r=12,
+                    effects=shadow(t["shadow_lg"], dy=10, blur=28), children=[
+        build_updater_titlebar(w_u, disable_close=False),
+        rect("ok_badge", 24, 52, 36, 36, fill=t["ok_bg"], stroke=t["ok_b"], r=10, children=[
+            vec("ok_chk", 0, 0, "M11.5 18.5 L16 23 L25 13.5", stroke=t["ok"], sw=2.2)
+        ]),
+        txt("d_title", "更新完成", 72, 52, size=15.5, color=t["text"], weight=700),
+        txt("d_pct", "100%", w_u - 24 - 56, 54, size=14, color=t["ok"], weight=700, w=56, align="right"),
+        txt("d_sub", "已成功更新至 v0.1.3", 72, 76, size=11.5, color=t["sec"]),
+        rect("d_bar", 24, 108, w_u - 48, 6, fill=t["ok"], r=3),
+        txt("d_msg", "正在重新启动 cclash 并自动恢复代理连接...", 24, 146, size=12, color=t["sec"]),
+        rect("btn_relaunch", w_u - 24 - 76, 140, 76, 28, fill=t["subtle"], stroke=t["card_b"], r=7, children=[
+            txt("lbl", "立即启动", 0, 6, size=11.5, color=t["text"], weight=500, w=76, align="center")
+        ]),
+    ])
+
+    # 3) Bottom-Left (36, 274, 466x378): Bottom-Anchored Sidebar & Rail Update States Matrix
+    def expanded_bottom_slice(sname, sx, sy, caption, state):
+        skids = [
+            hline("bottom_sep", 12, 52, 148, t["div"]),
+            rect("nav_set", 10, 61, 152, 32, fill="none", r=8, children=[
+                ic_settings(12, 8, t["muted"]),
+                txt("lbl", "设置", 36, 7, size=13, color=t["sec"], weight=400),
+            ]),
+            rect("endpoint_pill", 10, 102, 152, 28, fill=t["subtle"], r=7, children=[
+                circle("halo", 14, 8, 12, fill=t["ok"], opacity=0.22),
+                circle("dot", 16.5, 10.5, 7, fill=t["ok"]),
+                txt("port", ":7897", 36, 6, size=11.5, color=t["sec"], weight=500, family=FONT_UI),
+            ]),
+        ]
+        cap_node = build_bottom_update_capsule(t, state, collapsed=False, sep_y=52)
+        if cap_node is not None:
+            skids.insert(0, cap_node)
+        return rect(sname, sx, sy, 172, 156, fill="none", children=[
+            txt("cap", caption, 0, 0, size=10.5, color=t["sec"], weight=500),
+            rect("box", 0, 16, 172, 140, fill=t["sidebar"], stroke=t["card_b"], r=9, children=skids),
+        ])
+
+    def compact_bottom_slice(sname, sx, sy, caption, state):
+        ckids = [
+            hline("bottom_sep", 12, 46, 32, t["div"]),
+            rect("nav_set", 8, 52, 40, 30, fill="none", r=8, children=[
+                ic_settings(12, 7, t["muted"]),
+            ]),
+        ]
+        cap_node = build_bottom_update_capsule(t, state, collapsed=True, sep_y=46)
+        if cap_node is not None:
+            cap_node["y"] = 4 if state == "downloading" else 10
+            ckids.insert(0, cap_node)
+        return rect(sname, sx, sy, 56, 102, fill="none", children=[
+            txt("cap", caption, 0, 0, size=10.5, color=t["sec"], weight=500, w=56, align="center"),
+            rect("box", 0, 16, 56, 86, fill=t["sidebar"], stroke=t["card_b"], r=9, children=ckids),
+        ])
+
+    states_card = rect("Sidebar_Update_States_Matrix", 36, 274, w_u, 378,
+                       fill=t["card"], stroke=t["card_b"], sw=1, r=12,
+                       effects=shadow(t["shadow"], dy=6, blur=18), children=[
+        txt("m_hdr", "侧栏底部更新状态 · 零挤压位移", 20, 14, size=13.5, color=t["text"], weight=700),
+        expanded_bottom_slice("sl_idle", 20, 42, "常态 · 底部留白", "idle"),
+        expanded_bottom_slice("sl_avail", 202, 42, "发现新版本", "available"),
+        expanded_bottom_slice("sl_dl", 20, 208, "下载中 · 64%", "downloading"),
+        expanded_bottom_slice("sl_ready", 202, 208, "已就绪 · 待重启", "ready"),
+        compact_bottom_slice("sl_rail_avail", 390, 42, "新版本", "available"),
+        compact_bottom_slice("sl_rail_dl", 390, 152, "下载中", "downloading"),
+        compact_bottom_slice("sl_rail_ready", 390, 262, "待重启", "ready"),
+    ])
+
+    # 4) Bottom-Right (538, 295, 466x336): Ready-to-Install Floating Panel
+    ready_panel = build_update_float_panel(t, "ready", w=w_u, x=538, y=295)
+
+    return rect("CCL-30_Live_Updater_And_States_Light", x, 0, W, H,
+                fill="#E9EEF5", stroke=t["card_b"], sw=1, r=10,
+                children=[win_install, win_done, states_card, ready_panel])
+
+
+# ---------------------------------------------------------------------------
+# Artboards 31 & 32: Traffic Analytics & Leaderboard (Light & Dark)
+# ---------------------------------------------------------------------------
+
+def build_stats_content(t, range_idx, scope_idx, dim_idx,
+                        total_vol, dl_ul_txt, proxy_ratio, proxy_val_txt, direct_val_txt, conn_cnt_txt,
+                        peak_txt, bar_heights, x_labels, rows,
+                        open_menu_row=None):
+    kids = []
+
+    # 1) Top Control Bar (y=8, h=32, w=820)
+    range_seg, range_w = segmented_control(
+        "stats_range_seg", 24, 9, ["本次运行", "今日", "近 7 天", "近 30 天"],
+        range_idx, t, h=30, item_w=62,
+    )
+    scope_seg, _ = segmented_control(
+        "stats_scope_seg", 24 + range_w + 10, 9, ["全部", "仅代理", "仅直连"],
+        scope_idx, t, h=30, item_w=52,
+    )
+    btn_clear = rect("btn_clear_stats", 24 + 820 - 78, 9, 78, 30,
+                     fill=t["card"], stroke=t["card_b"], r=7, children=[
+        txt("lbl", "清空统计", 0, 7, size=12, color=t["sec"], weight=500, w=78, align="center")
+    ])
+    kids.extend([range_seg, scope_seg, btn_clear])
+
+    # 2) Band 1: Two-Column Summary Band (y=52, h=136, gap=14, col_w=403)
+    band_y = 52
+    band_h = 136
+    col_w = 403
+
+    # Left Card: Traffic Overview & Split Ratio
+    bar_w = 371
+    seam = 2
+    p_w = max(8, round(bar_w * proxy_ratio) - seam // 2)
+    d_x = p_w + seam
+    d_w = max(8, bar_w - d_x)
+
+    summary_card = rect("Stats_Summary_Card", 24, band_y, col_w, band_h,
+                        fill=t["card"], stroke=t["card_b"], r=12, children=[
+        txt("total_vol", total_vol, 16, 14, size=22, color=t["text"], weight=700, family=FONT_UI),
+        txt("dl_ul", dl_ul_txt, 160, 21, size=12, color=t["sec"], weight=500, family=FONT_UI,
+            w=227, align="right"),
+        rect("ratio_bar", 16, 56, bar_w, 8, fill="none", r=4, clip=True, children=[
+            rect("seg_proxy", 0, 0, p_w, 8, fill=t["accent"], r=3),
+            rect("seg_direct", d_x, 0, d_w, 8, fill=t["ok"], r=3),
+        ]),
+        # Legend row (y=80)
+        circle("dot_proxy", 16, 85, 7, fill=t["accent"]),
+        txt("lbl_proxy", "代理", 29, 80, size=12, color=t["sec"], weight=500),
+        txt("val_proxy", proxy_val_txt, 16, 101, size=12.5, color=t["text"], weight=600, family=FONT_UI),
+        circle("dot_direct", 148, 85, 7, fill=t["ok"]),
+        txt("lbl_direct", "直连", 161, 80, size=12, color=t["sec"], weight=500),
+        txt("val_direct", direct_val_txt, 148, 101, size=12.5, color=t["text"], weight=600, family=FONT_UI),
+        txt("conn_cnt", conn_cnt_txt, 275, 102, size=11.5, color=t["muted"], w=112, align="right"),
+    ])
+    kids.append(summary_card)
+
+    # Right Card: Hourly / Period Stacked Trend Bars
+    trend_kids = [
+        txt("trend_title", "时段趋势", 16, 14, size=12.5, color=t["text"], weight=600),
+        txt("trend_peak", peak_txt, 216, 15, size=11, color=t["muted"], family=FONT_UI, w=171, align="right"),
+        hline("trend_mid", 16, 75, 371, t["div"]),
+        hline("trend_base", 16, 108, 371, t["div"]),
+    ]
+    n_bars = len(bar_heights)
+    bw = 18
+    for i, (hp, hd) in enumerate(bar_heights):
+        bx = 16 + round(i * (371 - bw) / max(1, n_bars - 1))
+        if hp > 0:
+            trend_kids.append(rect(f"bar_p_{i}", bx, 108 - hp, bw, hp, fill=t["accent"], r=2.5))
+        if hd > 0:
+            dy = 108 - hp - 1.5 - hd if hp > 0 else 108 - hd
+            trend_kids.append(rect(f"bar_d_{i}", bx, round(dy, 1), bw, hd, fill=t["ok"], r=2.5))
+
+    x_slots = [
+        (16, 48, "left"),
+        (100, 50, "center"),
+        (176, 50, "center"),
+        (252, 50, "center"),
+        (339, 48, "right"),
+    ]
+    for i, lbl in enumerate(x_labels[:5]):
+        lx, lw, lalign = x_slots[i]
+        trend_kids.append(txt(f"xl_{i}", lbl, lx, 114, size=10, color=t["muted"],
+                              family=FONT_UI, w=lw, align=lalign))
+
+    trend_card = rect("Stats_Trend_Card", 24 + col_w + 14, band_y, col_w, band_h,
+                      fill=t["card"], stroke=t["card_b"], r=12, children=trend_kids)
+    kids.append(trend_card)
+
+    # 3) Band 2: Full-Width Top Traffic Leaderboard Card (x=24, y=202, w=820, h=388)
+    dim_seg, _ = segmented_control(
+        "stats_dim_seg", 14, 9, ["应用", "域名", "目标 IP", "策略节点"],
+        dim_idx, t, h=30, item_w=68,
+    )
+    lb_kids = [
+        rect("Leaderboard_Toolbar", 0, 0, 820, 48, fill="none", children=[
+            dim_seg,
+            rect("stats_search", 820 - 14 - 76 - 8 - 190, 10, 190, 28,
+                 fill=t["canvas"], stroke=t["card_b"], r=7, children=[
+                ic_search(8, 6, t["muted"]),
+                txt("ph", "搜索应用、域名或 IP", 29, 6.5, size=11.5, color=t["muted"]),
+            ]),
+            rect("stats_sort_pill", 820 - 14 - 76, 10, 76, 28,
+                 fill=t["subtle"], stroke=t["card_b"], r=7, children=[
+                txt("lbl", "总流量 ↓", 0, 6.5, size=11.5, color=t["sec"], weight=500, w=76, align="center")
+            ]),
+            hline("lb_hdr_div", 0, 47, 820, t["div"]),
+        ]),
+    ]
+
+    mix_bg = "#F5F3FF" if t["name"] == "light" else "#271D42"
+    mix_fg = "#7C3AED" if t["name"] == "light" else "#A78BFA"
+    mix_bd = "#DDD6FE" if t["name"] == "light" else "#4C3680"
+
+    max_pct = max((r[2] for r in rows), default=40.0)
+    bar_scale_max = max(max_pct * 1.12, 40.0)
+
+    row_h = 56
+    for idx, (rname, rtag, pct_val, vol_txt, dl_ul_row, sub_txt, p_share) in enumerate(rows):
+        ry = 48 + idx * row_h
+        is_sel = (open_menu_row == idx)
+        rkids = []
+        if idx > 0:
+            rkids.append(hline("rdiv", 16, 0, 788, t["div"]))
+        if is_sel:
+            rkids.append(rect("sel_bar", 0, 8, 3, row_h - 16, fill=t["accent"], r=1.5))
+
+        # Col 1: Rank badge + primary name + routing pill + subline
+        is_top3 = (idx < 3)
+        rkids.append(rect("rank_badge", 16, 18, 20, 20,
+                          fill=t["accent_soft"] if is_top3 else t["subtle"],
+                          stroke=t["accent_b"] if is_top3 else None, r=6, children=[
+            txt("n", str(idx + 1), 0, 2.5, size=10.5,
+                color=t["accent"] if is_top3 else t["muted"],
+                weight=700 if is_top3 else 600, family=FONT_UI, w=20, align="center")
+        ]))
+        rkids.append(txt("rname", rname, 46, 9.5, size=13, color=t["text"], weight=600, family=FONT_UI))
+        tag_x = 46 + visual_width(rname, 13) + 8
+        if rtag == "代理":
+            p_bg, p_fg, p_bd = t["accent_soft"], t["accent"], t["accent_b"]
+        elif rtag == "直连":
+            p_bg, p_fg, p_bd = t["ok_bg"], t["ok"], t["ok_b"]
+        else:
+            p_bg, p_fg, p_bd = mix_bg, mix_fg, mix_bd
+        rpill, _ = status_pill("rtag", rtag, tag_x, 10, p_bg, p_fg, p_bd,
+                               size=10, px=6, h=18, r=5, weight=600)
+        rkids.append(rpill)
+        rkids.append(txt("rsub", sub_txt, 46, 32, size=11, color=t["muted"]))
+
+        # Col 2: Proportional horizontal usage bar (w=180, h=6) + percentage
+        fill_total = max(10, round(180 * pct_val / bar_scale_max))
+        bar_kids = []
+        if p_share >= 0.99:
+            bar_kids.append(rect("fp", 0, 0, fill_total, 6, fill=t["accent"], r=3))
+        elif p_share <= 0.01:
+            bar_kids.append(rect("fd", 0, 0, fill_total, 6, fill=t["ok"], r=3))
+        else:
+            pw_seg = max(4, round(fill_total * p_share) - 1)
+            dw_seg = max(4, fill_total - pw_seg - 1.5)
+            bar_kids.append(rect("fp", 0, 0, pw_seg, 6, fill=t["accent"], r=2.5))
+            bar_kids.append(rect("fd", pw_seg + 1.5, 0, dw_seg, 6, fill=t["ok"], r=2.5))
+
+        rkids.append(rect("usage_track", 380, 25, 180, 6, fill=t["subtle"], r=3, children=bar_kids))
+        rkids.append(txt("pct_txt", f"{pct_val:.1f}%", 570, 20, size=11.5, color=t["sec"],
+                         weight=500, family=FONT_UI, w=42, align="right"))
+
+        # Col 3: Exact volume + ↓/↑ subline
+        rkids.append(txt("vol_txt", vol_txt, 624, 9.5, size=13, color=t["text"],
+                         weight=600, family=FONT_UI, w=134, align="right"))
+        rkids.append(txt("dlul_txt", dl_ul_row, 624, 32, size=10.5, color=t["muted"],
+                         family=FONT_UI, w=134, align="right"))
+
+        # Col 4: Subtle 28x26 quick-action button
+        rkids.append(rect("btn_more", 772, 15, 28, 26,
+                          fill=t["nav_active"] if is_sel else t["subtle"],
+                          stroke=t["accent_b"] if is_sel else None, r=6, children=[
+            ic_more_h(6, 5, t["accent"] if is_sel else t["sec"])
+        ]))
+
+        lb_kids.append(rect(f"lb_row_{idx}", 0, ry, 820, row_h,
+                            fill=t["accent_soft"] if is_sel else "none", children=rkids))
+
+    leaderboard_card = rect("Stats_Leaderboard_Card", 24, 202, 820, 388,
+                            fill=t["card"], stroke=t["card_b"], r=12, children=lb_kids)
+    kids.append(leaderboard_card)
+
+    # Optional anchored quick-action context menu (CCL-32) — right-aligned directly below trigger button
+    if open_menu_row is not None:
+        menu_y = 202 + 48 + open_menu_row * row_h + 44
+        menu_x = 24 + 800 - 156
+        ctx_menu = rect("Stats_Row_Context_Menu", menu_x, menu_y, 156, 146,
+                        fill=t["card"], stroke=t["accent_b"], sw=1.1, r=10,
+                        effects=shadow(t["shadow_lg"], dy=10, blur=26), children=[
+            rect("cm_direct", 6, 6, 144, 30, fill=t["nav_active"], r=6, children=[
+                ic_direct(10, 7, t["ok"]),
+                txt("t", "直连此域名", 34, 7, size=12, color=t["text"], weight=500),
+            ]),
+            rect("cm_proxy", 6, 38, 144, 30, fill="none", r=6, children=[
+                ic_nodes(10, 7, t["accent"]),
+                txt("t", "代理此域名", 34, 7, size=12, color=t["sec"]),
+            ]),
+            rect("cm_reject", 6, 70, 144, 30, fill="none", r=6, children=[
+                ic_shield_block(10, 7, t["warn"]),
+                txt("t", "拦截此域名", 34, 7, size=12, color=t["sec"]),
+            ]),
+            hline("cm_sep", 10, 105, 136, t["div"]),
+            rect("cm_copy", 6, 110, 144, 30, fill="none", r=6, children=[
+                ic_copy(10, 7, t["sec"]),
+                txt("t", "复制域名", 34, 7, size=12, color=t["sec"]),
+            ]),
+        ])
+        kids.append(ctx_menu)
+
+    return kids
+
+
+def artboard_31_stats_analytics_light(x):
+    t = LIGHT
+    rows = [
+        ("chrome.exe", "代理", 34.2, "1.58 GB", "↓ 1.49 GB  ↑ 92 MB", "184 连接 · 主要经 日本东京 01", 1.0),
+        ("steam.exe", "直连", 24.6, "1.14 GB", "↓ 1.10 GB  ↑ 41 MB", "42 连接 · 直连规则包", 0.0),
+        ("cursor.exe", "代理", 16.8, "794 MB", "↓ 682 MB  ↑ 112 MB", "312 连接 · 主要经 美国圣何塞 01", 1.0),
+        ("telegram.exe", "代理", 11.2, "530 MB", "↓ 448 MB  ↑ 82 MB", "68 连接 · 主要经 新加坡 BGP 03", 1.0),
+        ("onedrive.exe", "混合", 7.4, "350 MB", "↓ 240 MB  ↑ 110 MB", "95 连接 · 代理 62% / 直连 38%", 0.62),
+        ("git.exe", "代理", 5.8, "274 MB", "↓ 218 MB  ↑ 56 MB", "29 连接 · GitHub 规则包", 1.0),
+    ]
+    bars = [
+        (10, 6), (8, 5), (6, 4), (16, 9), (26, 14), (36, 16),
+        (30, 14), (42, 18), (46, 16), (38, 15), (34, 14), (28, 12),
+    ]
+    content = build_stats_content(
+        t, range_idx=1, scope_idx=0, dim_idx=0,
+        total_vol="4.62 GB",
+        dl_ul_txt="↓ 4.18 GB   ↑ 440 MB",
+        proxy_ratio=0.68,
+        proxy_val_txt="3.14 GB · 68%",
+        direct_val_txt="1.48 GB · 32%",
+        conn_cnt_txt="1,284 次连接",
+        peak_txt="峰值 680 MB/h",
+        bar_heights=bars,
+        x_labels=["00:00", "06:00", "12:00", "18:00", "现在"],
+        rows=rows,
+        open_menu_row=None,
+    )
+    return build_window("CCL-31_Stats_Analytics_Light", x, t, active_nav="统计", title="统计",
+                        content_children=content)
+
+
+def artboard_32_stats_analytics_dark(x):
+    t = DARK
+    rows = [
+        ("googlevideo.com", "代理", 38.4, "7.06 GB", "↓ 6.84 GB  ↑ 220 MB", "412 连接 · 日本东京 01", 1.0),
+        ("github.com", "代理", 21.0, "3.86 GB", "↓ 3.22 GB  ↑ 640 MB", "628 连接 · 日本大阪 02", 1.0),
+        ("api.anthropic.com", "代理", 14.5, "2.67 GB", "↓ 2.15 GB  ↑ 520 MB", "1,042 连接 · 美国圣何塞 01", 1.0),
+        ("cloudfront.net", "代理", 10.8, "1.99 GB", "↓ 1.84 GB  ↑ 150 MB", "276 连接 · 新加坡 BGP 03", 1.0),
+        ("registry-1.docker.io", "代理", 8.9, "1.64 GB", "↓ 1.46 GB  ↑ 180 MB", "154 连接 · 日本东京 01", 1.0),
+        ("discord.com", "代理", 6.4, "1.18 GB", "↓ 990 MB  ↑ 190 MB", "388 连接 · 香港 IEPL 02", 1.0),
+    ]
+    bars = [
+        (22, 8), (28, 10), (34, 11), (30, 9), (44, 14), (48, 13),
+        (38, 12), (42, 13), (50, 12), (36, 11), (40, 12), (34, 10),
+    ]
+    content = build_stats_content(
+        t, range_idx=2, scope_idx=1, dim_idx=1,
+        total_vol="18.4 GB",
+        dl_ul_txt="↓ 16.5 GB   ↑ 1.90 GB",
+        proxy_ratio=0.76,
+        proxy_val_txt="18.4 GB · 76%",
+        direct_val_txt="5.80 GB · 24%",
+        conn_cnt_txt="4,820 次连接",
+        peak_txt="峰值 920 MB/h",
+        bar_heights=bars,
+        x_labels=["12-21", "12-22", "12-24", "12-26", "今日"],
+        rows=rows,
+        open_menu_row=1,
+    )
+    return build_window("CCL-32_Stats_Analytics_Dark", x, t, active_nav="统计", title="统计",
+                        content_children=content)
+
+
 def run_cli(cli_path: str, *args) -> str:
     res = subprocess.run([cli_path, *map(str, args)], check=False, capture_output=True,
                          encoding="utf-8", errors="replace")
@@ -4075,7 +5284,7 @@ def main():
             artboard_04_profiles_light(11200),
             artboard_23_setup_installer_light(12320),
         )),
-        ("02 · 运维管理（连接 · 诊断 · DNS · 同步 · 设置 · 日志 · TUN）", (
+        ("02 · 运维管理（连接 · 统计 · 诊断 · DNS · 同步 · 设置 · 日志 · TUN）", (
             artboard_05_connections_dark(0),
             artboard_06_diagnostics_light(1120),
             artboard_19_dns_page_dark(2240),
@@ -4087,6 +5296,13 @@ def main():
             artboard_09_logs_dark(8960),
             artboard_10_tun_scope_modal_dark(10080),
             artboard_25_sync_webdav_float_dark(11200),
+            artboard_28_update_available_light(12320),
+            artboard_29_update_downloading_dark(13440),
+            artboard_30_live_updater_and_states_light(14560),
+            artboard_31_stats_analytics_light(15680),
+            artboard_32_stats_analytics_dark(16800),
+            artboard_33_diagnostics_websites_light(17920),
+            artboard_34_diagnostics_websites_dark(19040),
         )),
         ("03 · 规则系统（自定义规则 · 内置规则 · 订阅规则）", (
             artboard_08_rules_light(0),
@@ -4131,6 +5347,10 @@ def main():
                 exported.append(png_path)
 
         draft.replace(DOCUMENT)
+        expected_names = {p.name for p in exported}
+        for old_png in EXPORTS.glob("*.png"):
+            if old_png.name not in expected_names:
+                old_png.unlink()
         for p in exported:
             dst = EXPORTS / p.name
             p.replace(dst)

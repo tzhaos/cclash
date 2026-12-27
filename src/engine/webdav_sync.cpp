@@ -4,7 +4,8 @@
 #include <format>
 #include <vector>
 
-#include "caffe/install.hpp"
+#include "cbase/crypto.hpp"
+#include "cbase/os.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/profile_manager.hpp"
@@ -12,7 +13,6 @@
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/json.hpp"
 #include "cclash/infra/net.hpp"
-#include "cclash/infra/win_os.hpp"
 
 namespace cclash::engine {
 
@@ -120,10 +120,10 @@ std::expected<WebDavRemoteMeta, std::string> meta_from_json_str(std::string_view
 }
 
 std::expected<std::string, std::string> decrypt_webdav_password(const domain::WebDavConfig& cfg) {
-    if (domain::trim_sv(cfg.password_dpapi).empty()) {
+    if (domain::trim_sv(cfg.password_encrypted).empty()) {
         return std::string{};
     }
-    return infra::dpapi_unprotect_from_base64(cfg.password_dpapi);
+    return cbase::unprotect_secret_from_base64(cfg.password_encrypted);
 }
 
 } // namespace
@@ -160,7 +160,7 @@ std::expected<void, std::string> webdav_test_connection(
 
 std::expected<WebDavRemoteMeta, std::string> webdav_push(
     const std::filesystem::path& data_dir,
-    const domain::ClashSettings& settings,
+    const domain::AppSettings& settings,
     std::optional<uint16_t> local_proxy_port) {
     if (domain::trim_sv(settings.webdav.url).empty()) {
         return std::unexpected("WebDAV URL is not configured");
@@ -205,7 +205,7 @@ std::expected<WebDavRemoteMeta, std::string> webdav_push(
     WebDavRemoteMeta meta;
     meta.updated_at_unix = current_unix_secs();
     meta.bundle_sha256 = std::move(*sha);
-    meta.device_name = infra::current_computer_name();
+    meta.device_name = cbase::current_device_name();
     meta.profile_count = profile_count;
 
     const std::string meta_body = meta_to_json(meta).dump(2);
@@ -266,7 +266,7 @@ std::expected<std::optional<WebDavRemoteMeta>, std::string> webdav_peek_remote_m
 
 std::expected<WebDavPullResult, std::string> webdav_pull(
     const std::filesystem::path& data_dir,
-    const domain::ClashSettings& current_local_settings,
+    const domain::AppSettings& current_local_settings,
     const std::optional<std::filesystem::path>& core_exe,
     std::optional<uint16_t> local_proxy_port) {
     if (domain::trim_sv(current_local_settings.webdav.url).empty()) {
@@ -323,7 +323,7 @@ std::expected<WebDavPullResult, std::string> webdav_pull(
         data_dir, zip_span, current_local_settings, core_exe, &backup_zip);
     if (!merged_res) return std::unexpected(merged_res.error());
 
-    domain::ClashSettings merged = std::move(*merged_res);
+    domain::AppSettings merged = std::move(*merged_res);
     merged.webdav.last_synced_unix = meta->updated_at_unix;
     merged.webdav.last_synced_sha256 = meta->bundle_sha256;
     if (auto sv = save_settings(data_dir, merged); !sv) {

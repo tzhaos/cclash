@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -17,31 +18,57 @@
 namespace cclash::domain {
 
 // Canonical strong enums shared across domain, infra, engine, ui, and app layers.
-enum class ProxyMode : uint8_t {
+enum class TargetPlatform : std::uint8_t {
+    Windows = 0,
+    Android = 1,
+};
+
+[[nodiscard]] constexpr TargetPlatform default_target_platform() noexcept {
+#ifdef __ANDROID__
+    return TargetPlatform::Android;
+#else
+    return TargetPlatform::Windows;
+#endif
+}
+
+enum class TrayMode : std::uint8_t {
+    Idle = 0,
+    SystemProxy = 1,
+    Tun = 2,
+    Dual = 3,
+};
+
+enum class ElevationStatus : std::uint8_t {
+    Ok = 0,
+    Canceled = 1,
+    Failed = 2,
+};
+
+enum class ProxyMode : std::uint8_t {
     Rule = 0,
     Global = 1,
     Direct = 2,
 };
 
-enum class TunScopeMode : uint8_t {
+enum class TunScopeMode : std::uint8_t {
     Global = 0,
     Whitelist = 1,
     Blacklist = 2,
 };
 
-enum class TunStack : uint8_t {
+enum class TunStack : std::uint8_t {
     Mixed = 0,
     System = 1,
     GVisor = 2,
 };
 
-enum class RulePackMode : uint8_t {
+enum class RulePackMode : std::uint8_t {
     Off = 0,
     Direct = 1,
     Proxy = 2,
 };
 
-enum class RulePackCategory : uint8_t {
+enum class RulePackCategory : std::uint8_t {
     All = 0,
     Lan = 1,
     Office = 2,
@@ -55,17 +82,17 @@ enum class RulePackCategory : uint8_t {
     Download = 10,
 };
 
-enum class BuiltinViewMode : uint8_t {
+enum class BuiltinViewMode : std::uint8_t {
     Cards = 0,
     List = 1,
 };
 
-enum class BuiltinDetailLevel : uint8_t {
+enum class BuiltinDetailLevel : std::uint8_t {
     Compact = 0,
     Detailed = 1,
 };
 
-enum class ProfileHealthKind : uint8_t {
+enum class ProfileHealthKind : std::uint8_t {
     Healthy = 0,
     Warning = 1,
     Exhausted = 2,
@@ -73,90 +100,90 @@ enum class ProfileHealthKind : uint8_t {
     UrlInvalid = 4,
 };
 
-enum class SubFusionRole : uint8_t {
+enum class SubscriptionFusionRole : std::uint8_t {
     Primary = 0,
     Backup = 1,
     Excluded = 2,
 };
 
-enum class StickyGuardMode : uint8_t {
+enum class StickyGuardMode : std::uint8_t {
     Off = 0,
     SameRegionFallback = 1,
     StrictPin = 2,
 };
 
-enum class Language : uint8_t {
+enum class Language : std::uint8_t {
     System = 0,
     ZhCn = 1,
     EnUs = 2,
 };
 
-enum class AppearanceMode : uint8_t {
+enum class AppearanceMode : std::uint8_t {
     System = 0,
     Light = 1,
     Dark = 2,
 };
 
-enum class SidebarMode : uint8_t {
+enum class SidebarMode : std::uint8_t {
     Expanded = 0,
     Rail = 1,
 };
 
-enum class FindProcessMode : uint8_t {
+enum class FindProcessMode : std::uint8_t {
     Strict = 0,
     Always = 1,
     Off = 2,
 };
 
-enum class DnsEnhancedMode : uint8_t {
+enum class DnsEnhancedMode : std::uint8_t {
     FakeIp = 0,
     RedirHost = 1,
 };
 
-enum class DnsRoutingStrategy : uint8_t {
+enum class DnsRoutingStrategy : std::uint8_t {
     SmartConcurrent = 0,
     FastestSingle = 1,
     Manual = 2,
 };
 
-enum class SortMode : uint8_t {
+enum class SortMode : std::uint8_t {
     Default = 0,
     Latency = 1,
     Name = 2,
 };
 
-enum class RulesTab : uint8_t {
+enum class RulesTab : std::uint8_t {
     Custom = 0,
     Builtin = 1,
     Subscription = 2,
 };
 
-enum class LogLevel : uint8_t {
+enum class LogLevel : std::uint8_t {
     Debug = 0,
     Info = 1,
     Warning = 2,
     Error = 3,
 };
 
-enum class CheckStatus : uint8_t {
+enum class CheckStatus : std::uint8_t {
     Pass = 0,
-    Warn = 1,
+    Warning = 1,
     Fail = 2,
     Skipped = 3,
 };
 
-enum class TunServiceStatus : uint8_t {
+enum class TunServiceStatus : std::uint8_t {
     NotInstalled = 0,
     Stopped = 1,
     Running = 2,
 };
 
-enum class TunScopeEntryKind : uint8_t {
+enum class TunScopeEntryKind : std::uint8_t {
     Process = 0,
     Cidr = 1,
 };
 
-enum class ProxyGroupTypeKind : uint8_t {
+enum class ProxyGroupTypeKind : std::uint8_t {
     Selector = 0,
     UrlTest = 1,
     Fallback = 2,
@@ -164,7 +191,7 @@ enum class ProxyGroupTypeKind : uint8_t {
     Other = 4,
 };
 
-enum class DiagnosisCategory : uint8_t {
+enum class DiagnosisCategory : std::uint8_t {
     Healthy = 0,
     LocalConfig = 1,
     LocalNetwork = 2,
@@ -173,13 +200,13 @@ enum class DiagnosisCategory : uint8_t {
     Inconclusive = 5,
 };
 
-enum class DiagnosisConfidence : uint8_t {
+enum class DiagnosisConfidence : std::uint8_t {
     High = 0,
     Medium = 1,
     Low = 2,
 };
 
-enum class RepairActionKind : uint8_t {
+enum class RepairActionKind : std::uint8_t {
     StartCore = 0,
     RepairSystemProxy = 1,
     SwitchModeRule = 2,
@@ -188,20 +215,96 @@ enum class RepairActionKind : uint8_t {
     DisableProxyTemporarily = 5,
 };
 
-enum class RegionLockScope : uint8_t {
+enum class RegionLockScope : std::uint8_t {
     Off = 0,
-    CurrentSub = 1,
-    CrossSub = 2,
+    CurrentSubscription = 1,
+    CrossSubscription = 2,
 };
 
-enum class RegionLockSwitchMode : uint8_t {
+enum class RegionLockSwitchMode : std::uint8_t {
     FailoverOnly = 0,
     AutoFastest = 1,
 };
 
-enum class RegionLockExhaustedPolicy : uint8_t {
+enum class RegionLockExhaustedPolicy : std::uint8_t {
     StrictBlock = 0,
     FallbackOther = 1,
+};
+
+enum class StatsTimeRange : std::uint8_t {
+    Session = 0,
+    Today = 1,
+    Last7Days = 2,
+    Last30Days = 3,
+};
+
+enum class StatsTrafficScope : std::uint8_t {
+    All = 0,
+    ProxyOnly = 1,
+    DirectOnly = 2,
+};
+
+enum class StatsDimension : std::uint8_t {
+    App = 0,
+    Domain = 1,
+    DestinationIp = 2,
+    Node = 3,
+};
+
+enum class StatsSortBy : std::uint8_t {
+    TotalDesc = 0,
+    DownloadDesc = 1,
+    UploadDesc = 2,
+    ConnectionsDesc = 3,
+};
+
+enum class StatsRouteKind : std::uint8_t {
+    Proxy = 0,
+    Direct = 1,
+    Mixed = 2,
+};
+
+enum class DiagnosticsTab : std::uint8_t {
+    Link = 0,
+    Websites = 1,
+};
+
+enum class WebsiteCategory : std::uint8_t {
+    All = 0,
+    Domestic = 1,
+    Ai = 2,
+    Dev = 3,
+    Media = 4,
+    Social = 5,
+    Gaming = 6,
+    Academic = 7,
+};
+
+enum class WebsiteViewMode : std::uint8_t {
+    Cards = 0,
+    List = 1,
+};
+
+[[nodiscard]] constexpr const char* website_category_label(WebsiteCategory cat, bool zh) noexcept {
+    switch (cat) {
+        case WebsiteCategory::All:      return zh ? "全部" : "All";
+        case WebsiteCategory::Domestic: return zh ? "国内" : "Domestic";
+        case WebsiteCategory::Ai:       return "AI";
+        case WebsiteCategory::Dev:      return zh ? "开发" : "Dev";
+        case WebsiteCategory::Media:    return zh ? "影音" : "Media";
+        case WebsiteCategory::Social:   return zh ? "社媒" : "Social";
+        case WebsiteCategory::Gaming:   return zh ? "游戏" : "Gaming";
+        case WebsiteCategory::Academic: return zh ? "学术" : "Academic";
+    }
+    return zh ? "全部" : "All";
+}
+
+enum class WebsiteProbeStatus : std::uint8_t {
+    Untested = 0,
+    Probing = 1,
+    Reachable = 2,
+    GeoRestricted = 3,
+    Timeout = 4,
 };
 
 // Constexpr canonical string conversions (100% compatible with persisted JSON & Mihomo API)
@@ -339,20 +442,20 @@ enum class RegionLockExhaustedPolicy : uint8_t {
     return ProfileHealthKind::Healthy;
 }
 
-[[nodiscard]] constexpr const char* to_api_str(SubFusionRole role) noexcept {
+[[nodiscard]] constexpr const char* to_api_str(SubscriptionFusionRole role) noexcept {
     switch (role) {
-        case SubFusionRole::Primary: return "primary";
-        case SubFusionRole::Backup: return "backup";
-        case SubFusionRole::Excluded: return "excluded";
+        case SubscriptionFusionRole::Primary: return "primary";
+        case SubscriptionFusionRole::Backup: return "backup";
+        case SubscriptionFusionRole::Excluded: return "excluded";
     }
     return "primary";
 }
 
-[[nodiscard]] constexpr SubFusionRole parse_sub_fusion_role(std::string_view raw) noexcept {
+[[nodiscard]] constexpr SubscriptionFusionRole parse_subscription_fusion_role(std::string_view raw) noexcept {
     const auto s = trim_sv(raw);
-    if (iequals(s, "backup")) return SubFusionRole::Backup;
-    if (iequals(s, "excluded")) return SubFusionRole::Excluded;
-    return SubFusionRole::Primary;
+    if (iequals(s, "backup")) return SubscriptionFusionRole::Backup;
+    if (iequals(s, "excluded")) return SubscriptionFusionRole::Excluded;
+    return SubscriptionFusionRole::Primary;
 }
 
 [[nodiscard]] constexpr const char* to_api_str(StickyGuardMode mode) noexcept {
@@ -374,8 +477,8 @@ enum class RegionLockExhaustedPolicy : uint8_t {
 [[nodiscard]] constexpr const char* to_api_str(RegionLockScope scope) noexcept {
     switch (scope) {
         case RegionLockScope::Off: return "off";
-        case RegionLockScope::CurrentSub: return "current_sub";
-        case RegionLockScope::CrossSub: return "cross_sub";
+        case RegionLockScope::CurrentSubscription: return "current_sub";
+        case RegionLockScope::CrossSubscription: return "cross_sub";
     }
     return "current_sub";
 }
@@ -383,8 +486,8 @@ enum class RegionLockExhaustedPolicy : uint8_t {
 [[nodiscard]] constexpr RegionLockScope parse_region_lock_scope(std::string_view raw) noexcept {
     const auto s = trim_sv(raw);
     if (iequals(s, "off")) return RegionLockScope::Off;
-    if (iequals(s, "cross_sub") || iequals(s, "cross")) return RegionLockScope::CrossSub;
-    return RegionLockScope::CurrentSub;
+    if (iequals(s, "cross_sub") || iequals(s, "cross")) return RegionLockScope::CrossSubscription;
+    return RegionLockScope::CurrentSubscription;
 }
 
 [[nodiscard]] constexpr const char* to_api_str(RegionLockSwitchMode mode) noexcept {
@@ -447,7 +550,7 @@ enum class RegionLockExhaustedPolicy : uint8_t {
     return AppearanceMode::System;
 }
 
-[[nodiscard]] constexpr SidebarMode parse_sidebar_mode(uint64_t raw) noexcept {
+[[nodiscard]] constexpr SidebarMode parse_sidebar_mode(std::uint64_t raw) noexcept {
     return raw == 1 ? SidebarMode::Rail : SidebarMode::Expanded;
 }
 
@@ -538,7 +641,7 @@ enum class RegionLockExhaustedPolicy : uint8_t {
 [[nodiscard]] constexpr const char* to_api_str(CheckStatus status) noexcept {
     switch (status) {
         case CheckStatus::Pass: return "pass";
-        case CheckStatus::Warn: return "warn";
+        case CheckStatus::Warning: return "warn";
         case CheckStatus::Fail: return "fail";
         case CheckStatus::Skipped: return "skipped";
     }
@@ -647,11 +750,11 @@ struct WebDavConfig {
     bool auto_sync = false;
     std::string url;
     std::string username;
-    std::string password_dpapi; // DPAPI-encrypted Base64 on disk; NEVER exported into sync ZIP!
-    int64_t last_synced_unix = 0;
+    std::string password_encrypted; // DPAPI-encrypted Base64 on disk; NEVER exported into sync ZIP!
+    std::int64_t last_synced_unix = 0;
     std::string last_synced_sha256;
     bool scheduled_sync = false;
-    uint32_t sync_interval_hours = 6;
+    std::uint32_t sync_interval_hours = 6;
     bool sync_profiles = true;
     bool sync_rules = true;
     bool sync_dns = true;
@@ -660,21 +763,21 @@ struct WebDavConfig {
     [[nodiscard]] bool operator==(const WebDavConfig&) const = default;
 };
 
-struct FusedSubscriptionSource {
+struct SubscriptionSource {
     std::string id;
     std::string name;
-    SubFusionRole role = SubFusionRole::Primary;
+    SubscriptionFusionRole role = SubscriptionFusionRole::Primary;
     std::string yaml_content;
     bool health_unusable = false;
 
-    [[nodiscard]] bool operator==(const FusedSubscriptionSource&) const = default;
+    [[nodiscard]] bool operator==(const SubscriptionSource&) const = default;
 };
 
 struct ProfileHealthStatus {
     ProfileHealthKind kind = ProfileHealthKind::Healthy;
     std::string headline_zh;
     std::string headline_en;
-    int64_t checked_at_unix = 0;
+    std::int64_t checked_at_unix = 0;
 
     [[nodiscard]] bool is_quota_or_time_dead() const noexcept {
         return kind == ProfileHealthKind::Exhausted || kind == ProfileHealthKind::Expired;
@@ -694,8 +797,8 @@ struct ProfileHealthStatus {
 [[nodiscard]] std::string default_windows_proxy_bypass();
 [[nodiscard]] std::vector<RulePackConfig> default_rule_pack_configs();
 
-struct ClashSettings {
-    uint16_t mixed_port = 7897;
+struct AppSettings {
+    std::uint16_t mixed_port = 7897;
     bool allow_lan = false;
     ProxyMode mode = ProxyMode::Rule;
     bool tun_enabled = false;
@@ -704,18 +807,18 @@ struct ClashSettings {
     bool system_proxy_guard = true;
     std::string system_proxy_bypass = default_windows_proxy_bypass();
     bool socks_port_enabled = false;
-    uint16_t socks_port = 7898;
+    std::uint16_t socks_port = 7898;
     bool http_port_enabled = false;
-    uint16_t http_port = 7899;
+    std::uint16_t http_port = 7899;
     bool ipv6_enabled = false;
     bool tcp_concurrent = true;
     bool sniffer_enabled = true;
     FindProcessMode find_process_mode = FindProcessMode::Strict;
     std::string global_client_fingerprint = "chrome";
     bool tun_strict_route = true;
-    uint16_t tun_mtu = 9000;
+    std::uint16_t tun_mtu = 9000;
     std::string latency_test_url = "https://www.gstatic.com/generate_204";
-    uint32_t latency_timeout_ms = 5000;
+    std::uint32_t latency_timeout_ms = 5000;
     bool unified_delay = true;
     std::optional<std::filesystem::path> core_path;
     std::optional<std::string> active_profile_id;
@@ -739,21 +842,24 @@ struct ClashSettings {
     bool preflight_canary_enabled = true;
     bool multi_sub_fusion_enabled = false;
     StickyGuardMode sticky_guard_mode = StickyGuardMode::SameRegionFallback;
-    RegionLockScope region_lock_scope = RegionLockScope::CurrentSub;
+    RegionLockScope region_lock_scope = RegionLockScope::CurrentSubscription;
     RegionLockSwitchMode region_lock_switch = RegionLockSwitchMode::FailoverOnly;
     RegionLockExhaustedPolicy region_lock_exhausted = RegionLockExhaustedPolicy::StrictBlock;
     std::string sticky_target_region;
     std::string primary_locked_region;
     std::string sticky_allowed_regions = "US,JP,SG,TW,KR,DE,GB";
-    uint32_t smart_switch_tolerance_ms = 120;
+    std::uint32_t smart_switch_tolerance_ms = 120;
     // Explicit default-OFF subscription automation & backup failover switches
     bool auto_update_subscriptions = false;
-    uint32_t subscription_update_interval_hours = 24;
+    std::uint32_t subscription_update_interval_hours = 24;
     bool auto_failover_backup = false;
-    bool auto_check_app_update = false;
-    uint32_t app_update_interval_hours = 24;
+    bool auto_check_app_update = true;
+    std::uint32_t app_update_interval_hours = 24;
+    std::int64_t last_update_check_unix = 0;
+    std::string update_etag;
+    std::string skipped_update_version;
     bool auto_update_geodata = false;
-    uint32_t geodata_update_interval_hours = 72;
+    std::uint32_t geodata_update_interval_hours = 72;
     LogLevel core_log_level = LogLevel::Info;
     DnsConfig dns;
     // 3-Stage Rule Pipeline switches
@@ -769,18 +875,18 @@ struct ClashSettings {
     // Multi-device WebDAV Sync
     WebDavConfig webdav;
 
-    [[nodiscard]] bool operator==(const ClashSettings&) const = default;
+    [[nodiscard]] bool operator==(const AppSettings&) const = default;
 };
 
 struct SubscriptionUserInfo {
-    uint64_t upload = 0;
-    uint64_t download = 0;
-    uint64_t total = 0;
-    std::optional<int64_t> expire_unix;
+    std::uint64_t upload = 0;
+    std::uint64_t download = 0;
+    std::uint64_t total = 0;
+    std::optional<std::int64_t> expire_unix;
 
-    [[nodiscard]] constexpr uint64_t used_bytes() const noexcept {
-        if (std::numeric_limits<uint64_t>::max() - upload < download) {
-            return std::numeric_limits<uint64_t>::max();
+    [[nodiscard]] constexpr std::uint64_t used_bytes() const noexcept {
+        if (std::numeric_limits<std::uint64_t>::max() - upload < download) {
+            return std::numeric_limits<std::uint64_t>::max();
         }
         return upload + download;
     }
@@ -799,11 +905,11 @@ struct ProfileEntry {
     std::string name;
     std::optional<std::string> url;
     std::string file_name;
-    int64_t updated_at_unix = 0;
-    uint32_t update_interval_hours = 24;
+    std::int64_t updated_at_unix = 0;
+    std::uint32_t update_interval_hours = 24;
     std::optional<SubscriptionUserInfo> userinfo;
-    size_t node_count = 0;
-    SubFusionRole fusion_role = SubFusionRole::Primary;
+    std::size_t node_count = 0;
+    SubscriptionFusionRole fusion_role = SubscriptionFusionRole::Primary;
     ProfileHealthStatus health;
     std::optional<std::string> remote_error;
 
@@ -854,7 +960,7 @@ struct ProxyNode {
     std::string name;
     std::string node_type;
     bool udp = false;
-    std::optional<uint32_t> delay_ms;
+    std::optional<std::uint32_t> delay_ms;
 
     [[nodiscard]] bool operator==(const ProxyNode&) const = default;
 };
@@ -877,16 +983,16 @@ struct ActiveConnection {
     std::string rule;
     std::string rule_payload;
     std::vector<std::string> chains;
-    uint64_t upload = 0;
-    uint64_t download = 0;
+    std::uint64_t upload = 0;
+    std::uint64_t download = 0;
     std::string start;
 
     [[nodiscard]] bool operator==(const ActiveConnection&) const = default;
 };
 
 struct ConnectionsSnapshot {
-    uint64_t download_total = 0;
-    uint64_t upload_total = 0;
+    std::uint64_t download_total = 0;
+    std::uint64_t upload_total = 0;
     std::vector<ActiveConnection> connections;
 
     [[nodiscard]] bool operator==(const ConnectionsSnapshot&) const = default;
@@ -903,26 +1009,26 @@ struct RuleItem {
 struct LogEntry {
     LogLevel level = LogLevel::Info;
     std::string payload;
-    int64_t timestamp_secs = 0;
+    std::int64_t timestamp_secs = 0;
 
     [[nodiscard]] bool operator==(const LogEntry&) const = default;
 };
 
 struct TrafficTick {
-    uint64_t up_bps = 0;
-    uint64_t down_bps = 0;
+    std::uint64_t upload_bps = 0;
+    std::uint64_t download_bps = 0;
 
     [[nodiscard]] bool operator==(const TrafficTick&) const = default;
 };
 
-struct CoreRunningInfo {
+struct KernelRunningInfo {
     std::string version;
     std::string controller_addr;
     std::string secret;
-    uint32_t pid = 0;
+    std::uint32_t pid = 0;
     std::filesystem::path runtime_yaml_path;
 
-    [[nodiscard]] bool operator==(const CoreRunningInfo&) const = default;
+    [[nodiscard]] bool operator==(const KernelRunningInfo&) const = default;
 };
 
 namespace kernel_state {
@@ -933,7 +1039,7 @@ struct Starting {
     [[nodiscard]] bool operator==(const Starting&) const = default;
 };
 struct Running {
-    CoreRunningInfo info;
+    KernelRunningInfo info;
     [[nodiscard]] bool operator==(const Running&) const = default;
 };
 struct Fault {
@@ -955,7 +1061,7 @@ struct ReleaseUpdateInfo {
     std::string notes;
     std::string asset_name;
     std::string download_url;
-    uint64_t asset_size = 0;
+    std::uint64_t asset_size = 0;
     std::optional<std::string> checksums_url;
 
     [[nodiscard]] bool operator==(const ReleaseUpdateInfo&) const = default;
@@ -963,8 +1069,10 @@ struct ReleaseUpdateInfo {
 
 struct UpdateCheckResult {
     bool available = false;
+    bool not_modified = false;
     std::string current_version;
     std::string latest_version;
+    std::string etag;
     std::optional<ReleaseUpdateInfo> update;
 
     [[nodiscard]] bool operator==(const UpdateCheckResult&) const = default;
@@ -987,8 +1095,10 @@ struct Available {
 };
 struct Downloading {
     ReleaseUpdateInfo info;
-    uint64_t downloaded = 0;
-    uint64_t total = 0;
+    std::uint64_t downloaded = 0;
+    std::uint64_t total = 0;
+    std::uint64_t speed_bps = 0;
+    std::uint32_t eta_seconds = 0;
     [[nodiscard]] bool operator==(const Downloading&) const = default;
 };
 struct Ready {
@@ -1017,7 +1127,7 @@ struct ExitIpInfo {
     std::string country;
     std::string city;
     std::string isp;
-    uint32_t latency_ms = 0;
+    std::uint32_t latency_ms = 0;
 
     [[nodiscard]] std::string compact_label() const;
     [[nodiscard]] bool operator==(const ExitIpInfo&) const = default;
@@ -1027,13 +1137,13 @@ struct RepairAction {
     RepairActionKind kind = RepairActionKind::StartCore;
     std::string group;
     std::string node;
-    uint32_t delay_ms = 0;
+    std::uint32_t delay_ms = 0;
     std::string profile_id;
 
     static RepairAction start_core() { return RepairAction{RepairActionKind::StartCore, {}, {}, 0, {}}; }
     static RepairAction repair_system_proxy() { return RepairAction{RepairActionKind::RepairSystemProxy, {}, {}, 0, {}}; }
     static RepairAction switch_mode_rule() { return RepairAction{RepairActionKind::SwitchModeRule, {}, {}, 0, {}}; }
-    static RepairAction switch_fastest_node(std::string g, std::string n, uint32_t ms) {
+    static RepairAction switch_fastest_node(std::string g, std::string n, std::uint32_t ms) {
         return RepairAction{RepairActionKind::SwitchFastestNode, std::move(g), std::move(n), ms, {}};
     }
     static RepairAction update_active_subscription(std::string id) {
@@ -1050,7 +1160,7 @@ struct DiagnosisCheck {
     std::string layer;
     std::string title_key;
     CheckStatus status = CheckStatus::Skipped;
-    std::optional<uint32_t> latency_ms;
+    std::optional<std::uint32_t> latency_ms;
     std::string detail;
 
     [[nodiscard]] bool operator==(const DiagnosisCheck&) const = default;
@@ -1065,22 +1175,22 @@ struct DiagnosisReport {
     std::vector<std::string> suggestions;
     std::vector<std::string> hypotheses;
     std::vector<RepairAction> repairs;
-    uint32_t elapsed_ms = 0;
+    std::uint32_t elapsed_ms = 0;
 
     [[nodiscard]] bool operator==(const DiagnosisReport&) const = default;
 };
 
-struct ClashRuntimeState {
+struct KernelRuntimeState {
     bool running = false;
     std::string controller_addr;
     std::string secret;
     ProxyMode mode = ProxyMode::Rule;
     bool system_proxy_enabled = false;
     bool tun_enabled = false;
-    uint16_t mixed_port = 7897;
+    std::uint16_t mixed_port = 7897;
     std::string system_proxy_bypass = default_windows_proxy_bypass();
 
-    [[nodiscard]] bool operator==(const ClashRuntimeState&) const = default;
+    [[nodiscard]] bool operator==(const KernelRuntimeState&) const = default;
 };
 
 struct SanitizedName {
@@ -1093,10 +1203,79 @@ struct SanitizedName {
 struct ParsedNodeEndpoint {
     std::string name;
     std::string server;
-    uint16_t port = 0;
+    std::uint16_t port = 0;
     std::string node_type;
 
     [[nodiscard]] bool operator==(const ParsedNodeEndpoint&) const = default;
+};
+
+struct StatsTrendBar {
+    std::string label;
+    float proxy_fraction = 0.0f;
+    float direct_fraction = 0.0f;
+    bool show_label = false;
+
+    [[nodiscard]] bool operator==(const StatsTrendBar&) const = default;
+};
+
+struct StatsRow {
+    std::uint32_t rank = 1;
+    std::string target;
+    std::string sublabel;
+    StatsRouteKind route_kind = StatsRouteKind::Proxy;
+    float proxy_bar_frac = 0.0f;
+    float direct_bar_frac = 0.0f;
+    std::string share_pct_text;
+    std::string total_text;
+    std::string detail_traffic_text;
+    StatsDimension dimension = StatsDimension::App;
+
+    [[nodiscard]] bool operator==(const StatsRow&) const = default;
+};
+
+struct StatsSnapshot {
+    StatsTimeRange time_range = StatsTimeRange::Today;
+    StatsTrafficScope scope = StatsTrafficScope::All;
+    StatsDimension dimension = StatsDimension::App;
+    StatsSortBy sort_by = StatsSortBy::TotalDesc;
+    std::string search_query;
+
+    std::string total_bytes_text = "0 B";
+    std::string down_bytes_text = "0 B";
+    std::string up_bytes_text = "0 B";
+    std::string proxy_bytes_text = "0 B";
+    std::string direct_bytes_text = "0 B";
+    std::string proxy_pct_text = "0%";
+    std::string direct_pct_text = "0%";
+    float proxy_fraction = 0.0f;
+    std::string total_connections_text;
+    std::string peak_rate_text;
+    std::vector<StatsTrendBar> trend_bars;
+    std::vector<StatsRow> rows;
+
+    [[nodiscard]] bool operator==(const StatsSnapshot&) const = default;
+};
+
+struct WebsiteProbeTarget {
+    std::string id;
+    std::string name_zh;
+    std::string name_en;
+    std::string host;
+    std::string probe_url;
+    WebsiteCategory category = WebsiteCategory::Domestic;
+    bool overseas = false;
+    bool geo_sensitive = false;
+
+    [[nodiscard]] bool operator==(const WebsiteProbeTarget&) const = default;
+};
+
+struct WebsiteProbeResult {
+    std::string id;
+    WebsiteProbeStatus status = WebsiteProbeStatus::Untested;
+    std::uint32_t latency_ms = 0;
+    std::uint16_t http_status = 0;
+
+    [[nodiscard]] bool operator==(const WebsiteProbeResult&) const = default;
 };
 
 } // namespace cclash::domain

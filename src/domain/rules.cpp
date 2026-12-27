@@ -414,6 +414,115 @@ constexpr std::array<BuiltinRuleEntry, 8> kEntriesBtPt = {{
     {"GEOSITE", "tracker", false, false},
 }};
 
+// Android package name mappings corresponding to Windows `.exe` PROCESS-NAME rules.
+// Domain / GeoSite / GeoIP / IP-CIDR entries remain 100% single-source shared across platforms.
+constexpr std::array<std::string_view, 2> kAndroidPkgsMeshVpn = {
+    "com.tailscale.ipn",
+    "com.zerotier.one",
+};
+
+constexpr std::array<std::string_view, 7> kAndroidPkgsTencent = {
+    "com.tencent.mm",
+    "com.tencent.mobileqq",
+    "com.tencent.tim",
+    "com.tencent.wework",
+    "com.tencent.wemeet.app",
+    "com.tencent.voov",
+    "com.tencent.qqmusic",
+};
+
+constexpr std::array<std::string_view, 4> kAndroidPkgsCnCollab = {
+    "com.ss.android.lark",
+    "com.larksuite.suite",
+    "com.alibaba.android.rimet",
+    "cn.wps.moffice_eng",
+};
+
+constexpr std::array<std::string_view, 6> kAndroidPkgsCnFinance = {
+    "com.eg.android.AlipayGphone",
+    "com.taobao.taobao",
+    "com.tmall.wireless",
+    "com.jingdong.app.mall",
+    "com.xunmeng.pinduoduo",
+    "com.unionpay",
+};
+
+constexpr std::array<std::string_view, 1> kAndroidPkgsOneDrive = {
+    "com.microsoft.skydrive",
+};
+
+constexpr std::array<std::string_view, 1> kAndroidPkgsApple = {
+    "com.apple.android.music",
+};
+
+constexpr std::array<std::string_view, 3> kAndroidPkgsWeGame = {
+    "com.tencent.qt.sns",
+    "com.tencent.tmgp.sgame",
+    "com.tencent.lolm",
+};
+
+constexpr std::array<std::string_view, 4> kAndroidPkgsGameBooster = {
+    "com.netease.uu",
+    "com.leigod.booster",
+    "cn.qiyou.accelerator",
+    "com.xunyou.mobile",
+};
+
+constexpr std::array<std::string_view, 1> kAndroidPkgsGithub = {
+    "com.github.android",
+};
+
+constexpr std::array<std::string_view, 3> kAndroidPkgsAiCli = {
+    "com.anthropic.claude",
+    "com.openai.chatgpt",
+    "com.google.android.apps.bard",
+};
+
+constexpr std::array<std::string_view, 3> kAndroidPkgsTelegram = {
+    "org.telegram.messenger",
+    "org.telegram.messenger.web",
+    "org.thunderdog.challegram",
+};
+
+constexpr std::array<std::string_view, 6> kAndroidPkgsDiscordSocial = {
+    "com.discord",
+    "com.twitter.android",
+    "com.reddit.frontpage",
+    "com.whatsapp",
+    "org.thoughtcrime.securesms",
+    "jp.naver.line.android",
+};
+
+constexpr std::array<std::string_view, 6> kAndroidPkgsCnMedia = {
+    "tv.danmaku.bili",
+    "com.netease.cloudmusic",
+    "com.ss.android.ugc.aweme",
+    "com.xingin.xhs",
+    "com.qiyi.video",
+    "com.youku.phone",
+};
+
+constexpr std::array<std::string_view, 5> kAndroidPkgsStreaming = {
+    "com.spotify.music",
+    "com.google.android.youtube",
+    "com.netflix.mediaclient",
+    "com.disney.disneyplus",
+    "tv.twitch.android.app",
+};
+
+constexpr std::array<std::string_view, 5> kAndroidPkgsCnNetdisk = {
+    "com.baidu.netdisk",
+    "com.alicloud.databox",
+    "com.quark.browser",
+    "com.ylmf.androidclient",
+    "com.xunlei.downloadprovider",
+};
+
+constexpr std::array<std::string_view, 2> kAndroidPkgsBtPt = {
+    "com.delphicoder.flud",
+    "org.proninyaroslav.libretorrent",
+};
+
 std::string_view legacy_parent_id_for(std::string_view new_id) noexcept {
     if (new_id == "lan_private" || new_id == "mesh_vpn") return "lan_mesh";
     if (new_id == "cn_collab" || new_id == "cn_finance" || new_id == "cn_media") return "cn_work_media";
@@ -653,15 +762,59 @@ std::span<const BuiltinRuleEntry> builtin_pack_entries(std::string_view pack_id)
     return {};
 }
 
+std::span<const std::string_view> builtin_pack_android_packages(std::string_view pack_id) noexcept {
+    const auto id = trim_sv(pack_id);
+    if (iequals(id, "mesh_vpn")) return kAndroidPkgsMeshVpn;
+    if (iequals(id, "tencent")) return kAndroidPkgsTencent;
+    if (iequals(id, "cn_collab")) return kAndroidPkgsCnCollab;
+    if (iequals(id, "cn_finance")) return kAndroidPkgsCnFinance;
+    if (iequals(id, "onedrive")) return kAndroidPkgsOneDrive;
+    if (iequals(id, "apple")) return kAndroidPkgsApple;
+    if (iequals(id, "wegame")) return kAndroidPkgsWeGame;
+    if (iequals(id, "game_booster")) return kAndroidPkgsGameBooster;
+    if (iequals(id, "github")) return kAndroidPkgsGithub;
+    if (iequals(id, "ai_cli")) return kAndroidPkgsAiCli;
+    if (iequals(id, "telegram")) return kAndroidPkgsTelegram;
+    if (iequals(id, "discord_social")) return kAndroidPkgsDiscordSocial;
+    if (iequals(id, "cn_media")) return kAndroidPkgsCnMedia;
+    if (iequals(id, "streaming")) return kAndroidPkgsStreaming;
+    if (iequals(id, "cn_netdisk")) return kAndroidPkgsCnNetdisk;
+    if (iequals(id, "bt_pt")) return kAndroidPkgsBtPt;
+    return {};
+}
+
 std::vector<std::string> emit_builtin_pack_clash_lines(
     std::string_view pack_id,
     RulePackMode mode,
-    std::string_view target_policy) {
+    std::string_view target_policy,
+    TargetPlatform platform) {
     std::vector<std::string> out;
     if (mode == RulePackMode::Off || trim_sv(target_policy).empty()) return out;
     const auto entries = builtin_pack_entries(pack_id);
-    out.reserve(entries.size());
     const std::string_view pol = trim_sv(target_policy);
+
+    if (platform == TargetPlatform::Android) {
+        const auto pkgs = builtin_pack_android_packages(pack_id);
+        out.reserve(pkgs.size() + entries.size());
+        for (const std::string_view pkg : pkgs) {
+            out.push_back(std::format("PROCESS-NAME,{},{}", pkg, pol));
+        }
+        for (const auto& e : entries) {
+            if (e.rule_type == "PROCESS-NAME" || iends_with(e.payload, ".exe")) {
+                continue;
+            }
+            const std::string_view effective_pol =
+                (e.force_direct_in_proxy_mode && mode == RulePackMode::Proxy) ? std::string_view("DIRECT") : pol;
+            if (e.no_resolve) {
+                out.push_back(std::format("{},{},{},no-resolve", e.rule_type, e.payload, effective_pol));
+            } else {
+                out.push_back(std::format("{},{},{}", e.rule_type, e.payload, effective_pol));
+            }
+        }
+        return out;
+    }
+
+    out.reserve(entries.size());
     for (const auto& e : entries) {
         const std::string_view effective_pol =
             (e.force_direct_in_proxy_mode && mode == RulePackMode::Proxy) ? std::string_view("DIRECT") : pol;

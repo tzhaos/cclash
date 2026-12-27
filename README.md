@@ -1,57 +1,128 @@
 # cclash
 
 [![CI](https://github.com/tzhaos/cclash/actions/workflows/ci.yml/badge.svg)](https://github.com/tzhaos/cclash/actions/workflows/ci.yml)
+[![C++23](https://img.shields.io/badge/C%2B%2B-23%20Modules-00599C.svg)](https://en.cppreference.com/w/cpp/23)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20x64%20%7C%20Android%2015%2016KB-2563EB.svg)](#requirements)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Native Windows **Mihomo (Clash Meta)** proxy desktop client written in **pure C++23** on top of [**cgui**](https://github.com/tzhaos/cgui), [**cgui-kit**](https://github.com/tzhaos/cgui-kit), and [**caffe**](https://github.com/tzhaos/caffe).
+**English** | [简体中文](README.zh-CN.md)
+
+Cross-platform **Windows 11 & Android 15 (16 KB page-size)** native proxy client written in **100% pure C++23 Named Modules** (`import std;`), powered by our built-in native [**cproxy**](https://github.com/tzhaos/cproxy) kernel with **zero Go runtime** (`~7.1 MiB` Windows executable, `< 10 MiB` Android Release APK with embedded GeoIP/GeoSite, and `~7.5 MiB` Android `:vpn` Private Dirty RAM).
 
 ---
 
-## Highlights
+## C++23 Stack Overview
 
-- **Pure C++23 & GPU-Accelerated Native Stack (`cgui` + `cgui-kit` + `caffe`)**:
-  - Built with C++23 Named Modules, native Windows 11 DirectWrite typography (`Segoe UI Variable Text` with automatic Windows 10 `Segoe UI` and CJK `Microsoft YaHei UI` fallback, plus `Consolas` strictly for raw logs and YAML editing), Yoga Flexbox layout, spring-animated geometry transitions, and 5 interchangeable rendering backends (`D3D11`, `D3D12`, `Vulkan`, `OpenGL`, and headless `CPU`).
-  - Powered by [**caffe**](https://github.com/tzhaos/caffe) for native Windows system integration: interactive self-extracting setup & uninstaller (`CCSETUP2` SHA-256 PE overlay), thread-isolated multi-state system tray & sleep-resume observer, registry/autostart/custom URI scheme (`clash://`), named-pipe single-instance IPC, DPAPI user-bound secret encryption, and `SHA256SUMS`-verified self-updates.
-- **Native `cgui` Interactive Installer & Windows 11 In-App OOBE**:
-  - `cclash-setup-windows-x64.exe` launches a crisp `520×336` native `cgui` installer UI (install path picker, required space estimate, desktop/start-menu shortcuts, automatic UAC elevation for protected directories) while keeping `--auto-update`, `--silent`, `--uninstall-quiet`, and `--sandbox-test` unattended.
-  - First launch enters a 3-scene in-app Windows 11 OOBE initialization flow (automatic OS language detection, optional URL/file or consent-gated local Clash subscription import, and core preferences — individually skippable or 1-click skip-all) that transitions straight into the live workbench.
-- **Instant In-Place TUN Elevation & Handover**:
-  - Enabling `TUN` from an unprivileged desktop session prompts UAC in place, launches the elevated background `cclash --tun-service` worker over authenticated Named-Pipe IPC, and activates `Mihomo` TUN immediately without closing or restarting the GUI.
-- **10-Page Workbench (`1040×680` default, fluid `840×560` to 4K)**:
-  1. **Overview (`概览`)**: Optically centered empty-subscription starter, status bar (`系统代理`, `TUN`, `规则 / 全局 / 直连`), live dual-curve throughput sparkline, exit IP & subscription quota card, quota/expiry/URL rescue banner, and policy group cards.
-  2. **Nodes (`节点`)**: Group rail with **`托管`** managed vs **`自动`** subscription-native badges, crisp native vector mini-flags (`18×13` / `15×11`, zero emoji), dual-entry multi-level **Fixed Region Lock** (`固定地区 [托管]` cross-sub/single-sub pool + one-click primary group region lock), latency/name sorting, timeout filtering, and single-node, per-group, or global concurrent latency probing.
-  3. **Profiles (`订阅`)**: Single & multi-subscription fusion (`主力 / 备用 / 停用`), Base64 & raw proxy URI decoder (`vless://`, `trojan://`, `ss://`, `vmess://`, `hysteria2://`, `tuic://`, `socks5://`), 5-state subscription health verification, and pre-flight connectivity canary (`防断网保护`).
-  4. **Rules (`规则`)**: Symmetrical 3-stage pipeline (`自定义规则 › 内置规则 › 订阅规则`) with independent master switches, **28 atomic built-in rule packs** across 10 categories, `[卡片 | 列表]` × `[简略 | 详细]` white-box inspection, and `O(1)` copy-on-write virtualized browsing for 10,000+ subscription rules.
-  5. **DNS (`DNS`)**: Dedicated Smart DNS workspace with concurrent/fastest/manual upstream strategies, domestic & overseas DoH/DoT/UDP latency probing, and Fake-IP bypass chips.
-  6. **Connections (`连接`)**: Virtualized active socket table, optional localized Chinese rule/policy terms, instant process/host/rule filtering, connection inspector, and one-click rule creation.
-  7. **Diagnostics (`诊断`)**: 3-layer concurrent network diagnosis (local config / local network / subscription & exit nodes) with root-cause attribution and one-click repair.
-  8. **Logs (`日志`)**: Virtualized `Consolas` monospace kernel log stream with level filtering and search.
-  9. **Sync (`同步`)**: Vendor-neutral WebDAV workspace with clickable endpoint pill, symmetrical `2 | 2` vector icon toolbar (`[导出] [恢复] | [拉取] [上传]`), and multi-device snapshot history.
-  10. **Settings (`设置`)**: Width-clamped (`460px..560px`) single-column stream of **11 focused sections** (`外观 · 常规 · 系统代理 · 端口 · 传输 · TUN · 订阅 · 路由 · 同步 · 更新 · 内核`) with an **11-Key Hover-Expand Piano-Key Outline Navigator**, 12×4 Light & Dark theme presets, configurable hourly schedules, multi-level fixed region policy (`关闭 | 当前订阅 | 跨订阅`, `故障才切 | 择优自动`, `严格阻断 | 回退他区`), and TUN process/CIDR whitelist or blacklist scope.
-- **CLI & MCP Server (`cclash-cli`)**:
-  - Headless JSON CLI and Model Context Protocol (MCP) server for automated diagnostics, profile management, and proxy control.
+| Layer | Repository | Module / Target | Role |
+| :---: | :--- | :--- | :--- |
+| **L0** | [cstd](https://github.com/tzhaos/cstd) | `std` (`cstd_android`) | Cross-platform C++23 `import std;` toolchain glue |
+| **L1** | [cbase](https://github.com/tzhaos/cbase) | `cbase` | Headless OS, crypto, HTTP, ZIP, updater, tray & installer foundation |
+| **L2** | [cgui](https://github.com/tzhaos/cgui) | `cgui` | GPU-accelerated C++23 UI rendering & Yoga Flexbox engine |
+| **L3** | [cgui_kit](https://github.com/tzhaos/cgui_kit) | `cgui.kit` (`cgui_kit`) | Cross-platform UI widgets, themes, virtualized tables & charts |
+| **L4** | [cproxy](https://github.com/tzhaos/cproxy) | `cproxy` | Pure C++23 proxy, routing, GeoIP/GeoSite, FakeIP DNS & lwIP TUN kernel |
+| **L5** | **[cclash](https://github.com/tzhaos/cclash)** | `cclash.*` | Native Windows & Android proxy client |
 
 ---
 
-## Build & Package
+## Key Capabilities
 
-Requires **Windows 10 / 11 (x64)**, **Visual Studio 2022+ (MSVC C++23 Modules)**, and [**Xmake 2.9.8+ / 3.0+**](https://xmake.io), with `cgui`, `cgui-kit`, and `caffe` placed as sibling directories (`../cgui`, `../cgui-kit`, `../caffe`):
+- **Zero-Go Native Engine (`cproxy 1.0.0`)**: Runs `cproxy::ProxyKernel` directly in-process on Windows and inside an isolated low-RAM `:vpn` process (`libcproxy_vpn.so`, `CClashVpnService` + `CProxyBridge`) on Android, with full Clash/Mihomo YAML compatibility across Shadowsocks, SS-2022, Trojan, VMess, VLESS + Vision + Reality, Hysteria2 + Salamander, and TUIC v5.
+- **Shared Application Brain & Bilingual UI (`cclash.core` + `cclash.app` + `cclash.ui.common`)**: Unified `SessionController`, `StateProjector`, `i18n` (`简体中文` / `English` live switching), `TrafficStatsEngine`, and theme/icon system shared cleanly between Windows and Android.
+- **Complete Cross-Platform Feature Set**:
+  - **Overview & Live Telemetry**: Real-time upload/download curve, active connection count, quick mode switching (`Rule` / `Global` / `Direct`), exit IP check, and subscription quota card.
+  - **Nodes & Multi-Level Fixed Region Lock**: Policy group rail, managed vs native group badges, vector region flags, concurrent single/group/global latency probes, and cross-subscription fixed-region failover (`AutoFallback` / `StrictBlock`).
+  - **Multi-Subscription Fusion & Fail-Safe Guard**: Primary/backup subscription fusion, URI/Base64 decoder, pre-flight config validation, and automatic last-known-good rollback.
+  - **Rules, Smart DNS & Traffic Analytics**: 3-stage routing pipeline (`Custom › Built-in 28 Packs › Subscription`), FakeIP & DoH/DoT latency probing, real-time connections with native Android/Windows app icons, per-app/domain/IP/node traffic stats, and 32-site website reachability probe with real favicons.
+  - **WebDAV Sync, Per-App Proxy & CLI/MCP**: Vendor-neutral WebDAV snapshots, Android per-app whitelist/blacklist + Quick Settings tile + boot restore, Windows UAC TUN handover + `cclash-setup` installer + `cclash-cli` JSON/MCP interface.
+
+---
+
+## Repository Layout
+
+```text
+cclash/
+├── android/                     # Gradle Android 15 16KB app (`MainActivity`, `CClashVpnService`, `CProxyBridge`)
+├── apps/
+│   ├── cclash/                  # Windows GUI entrypoint
+│   ├── cclash-cli/              # Headless JSON CLI & MCP server
+│   └── cclash-setup/            # Native Windows self-extracting installer
+├── assets/
+│   ├── app-icon/                # Windows launcher & 4-state tray icons
+│   └── core/                    # Offline GeoIP & GeoSite databases
+├── design/                      # Native editable FigCraft (`.figcraft`) design SSOT & exports
+├── include/cclash/              # Public headers (`domain/`, `infra/`, `engine/`, `app/`, `ui/`)
+├── packaging/                   # Geodata staging, Windows ZIP/Setup/MSI packaging & WiX spec
+├── src/
+│   ├── cclash_core.ixx          # `export module cclash.core;`
+│   ├── domain/                  # Models, i18n, rule packs & text utilities
+│   ├── infra/                   # JSON, HTTP/WS networking, `os_win32.cpp` & `os_android.cpp`
+│   ├── engine/                  # `KernelEngine`, `KernelSupervisor`, `KernelRpcClient`, YAML, DNS, stats
+│   ├── app/                     # `export module cclash.app;` (`SessionController`, `StateProjector`)
+│   ├── ui/                      # Shared `cclash.ui.common` & Windows `cclash.ui` views
+│   └── android/                 # Modular Android `cclash.android` (`host/`, `shell/`, `views/`)
+├── tests/                       # `cclash_core_portable_tests`, `cclash_tests`, `kernel_regression_tests`
+├── xmake/                       # Modular Xmake target definitions
+└── xmake.lua
+```
+
+---
+
+## Requirements
+
+- **Sibling Dependencies**: `../cstd`, `../cbase`, `../cgui`, `../cgui_kit`, `../cproxy` (with `cproxy` BoringSSL & QUIC prebuilts generated)
+- **Windows**: Windows 10 / 11 (x64), Visual Studio 2022+ (MSVC C++23 Modules), Xmake 3.0.0+
+- **Android**: Android SDK 36, Android NDK `30.0.16248370` (API 29+, `c++_static`, 16 KB `PT_LOAD`), JDK 17
+
+---
+
+## Build & Test
+
+### Windows x64
 
 ```powershell
-# 1. Stage built-in Mihomo kernel and offline GeoIP/GeoSite databases
-pwsh -File packaging/stage-mihomo.ps1
+# 1. Stage offline GeoIP/GeoSite databases
+pwsh -NoProfile -File packaging/stage-geodata.ps1
 
-# 2. Configure & build all targets (/W4 /permissive-)
+# 2. Configure & build Release targets (/W4 /permissive-)
+$env:XMAKE_CONFIGDIR = ".xmake-win64"
 xmake f -p windows -a x64 -m release -y
-xmake build -r cclash_ui
-xmake build -y
+xmake build cclash
+xmake build cclash-cli
+xmake build cclash-setup
+xmake build cclash_core_portable_tests
+xmake build cclash_tests
+xmake build kernel_regression_tests
 
-# 3. Run core, headless @2x UI parity, and live Mihomo integration test suites
+# 3. Run full test suites
+xmake run cclash_core_portable_tests
 xmake run cclash_tests
-
-# 4. Package release deliverables (Setup EXE + Portable ZIP + MSI + SHA256SUMS.txt)
-pwsh -File packaging/package-windows.ps1 -Arch x64
+xmake run kernel_regression_tests
 ```
+
+### Android (`arm64-v8a` & `x86_64`, Android 15 16 KB)
+
+```powershell
+# 1. Build stripped 16KB-aligned native libraries (`libcclash_android.so` + `libcproxy_vpn.so`)
+pwsh -NoProfile -File android/build-native.ps1 -Mode release -Abis "arm64-v8a,x86_64"
+
+# 2. Build signed Release APKs (< 10 MiB each with embedded geodata)
+Push-Location android
+.\gradlew.bat clean assembleRelease
+Pop-Location
+```
+
+---
+
+## Packaging & Release
+
+```powershell
+# Windows: Direct-EXE Setup + Portable ZIP + optional WiX MSI + SHA256SUMS.txt
+pwsh -NoProfile -File packaging/package-windows.ps1 -Arch x64
+```
+
+Release outputs:
+- Windows: `dist/release/cclash-setup-windows-x64.exe`, `cclash-windows-x64-portable.zip`, `cclash-windows-x64.msi`, `SHA256SUMS.txt`
+- Android: `android/app/build/outputs/apk/release/app-arm64-v8a-release.apk`, `app-x86_64-release.apk`
 
 ---
 
