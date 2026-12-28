@@ -95,6 +95,7 @@ AnyElement tab_header(
     if (title_badge) left.child(std::move(*title_badge));
 
     auto bar = div().flex().flex_row().items_center().justify_between().w_full()
+                   .min_h(px(safe_top + 50.0f))
                    .pt(px(safe_top + 10.0f)).pb(px(10.0f)).px(px(16.0f))
                    .bg(p.canvas).flex_shrink_0();
     bar.child(std::move(left));

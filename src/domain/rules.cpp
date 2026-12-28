@@ -168,14 +168,29 @@ constexpr std::array<BuiltinRuleEntry, 12> kEntriesWeGame = {{
     {"GEOSITE", "riot@cn", false, false},
 }};
 
-constexpr std::array<BuiltinRuleEntry, 8> kEntriesGameBooster = {{
+constexpr std::array<BuiltinRuleEntry, 23> kEntriesGameBooster = {{
     {"PROCESS-NAME", "uu.exe", false, false},
     {"PROCESS-NAME", "uu_ball.exe", false, false},
+    {"PROCESS-NAME", "uu_net_helper.exe", false, false},
+    {"PROCESS-NAME", "UuGameBooster.exe", false, false},
+    {"PROCESS-NAME", "GameViewer.exe", false, false},
+    {"PROCESS-NAME", "GameViewerServer.exe", false, false},
+    {"PROCESS-NAME", "GameViewerHealthd.exe", false, false},
+    {"PROCESS-NAME", "GameViewerHealth.exe", false, false},
+    {"PROCESS-NAME", "uuycmgr.exe", false, false},
+    {"PROCESS-NAME", "uuyc-cli.exe", false, false},
+    {"PROCESS-NAME", "uuremote.exe", false, false},
     {"PROCESS-NAME", "leigod.exe", false, false},
     {"PROCESS-NAME", "Qiyou.exe", false, false},
     {"PROCESS-NAME", "xunyou.exe", false, false},
     {"PROCESS-NAME", "Steam++.exe", false, false},
     {"PROCESS-NAME", "WattToolkit.exe", false, false},
+    {"DOMAIN-SUFFIX", "uuyc.163.com", false, false},
+    {"DOMAIN-SUFFIX", "uu.163.com", false, false},
+    {"DOMAIN-SUFFIX", "gameviewer.cn", false, false},
+    {"DOMAIN-SUFFIX", "gameviewer.163.com", false, false},
+    {"DOMAIN-KEYWORD", "gameviewer", false, false},
+    {"DOMAIN-KEYWORD", "uuyc", false, false},
     {"GEOSITE", "category-game-accelerator-cn", false, false},
 }};
 
@@ -461,8 +476,10 @@ constexpr std::array<std::string_view, 3> kAndroidPkgsWeGame = {
     "com.tencent.lolm",
 };
 
-constexpr std::array<std::string_view, 4> kAndroidPkgsGameBooster = {
+constexpr std::array<std::string_view, 6> kAndroidPkgsGameBooster = {
     "com.netease.uu",
+    "com.netease.uuremote",
+    "com.netease.gameviewer",
     "com.leigod.booster",
     "cn.qiyou.accelerator",
     "com.xunyou.mobile",
@@ -546,7 +563,7 @@ std::string CustomRule::to_clash_rule_line() const {
 }
 
 std::string default_windows_proxy_bypass() {
-    return "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>";
+    return "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;*.uuyc.163.com;*.uu.163.com;*.gameviewer.cn;*.gameviewer.163.com;<local>";
 }
 
 std::vector<DnsUpstreamEntry> default_domestic_dns_upstreams() {
@@ -579,6 +596,11 @@ std::vector<std::string> default_fake_ip_filters() {
         "+.msftconnecttest.com",
         "time.windows.com",
         "+.stun.*.*",
+        "+.uuyc.163.com",
+        "+.uu.163.com",
+        "+.gameviewer.cn",
+        "+.gameviewer.163.com",
+        "+.turn.*.*",
     };
 }
 
@@ -643,8 +665,8 @@ std::span<const BuiltinRulePackMeta> builtin_rule_packs() noexcept {
          "wegame lol leagueoflegends riot tencent games tgp rail", RulePackMode::Direct},
         {"game_booster", RulePackCategory::Game, 20,
          "网游加速器", "Game Boosters",
-         "UU / 雷神 / 奇游 / Steam++", "UU / Leigod / Qiyou / WattToolkit",
-         "uu leigod qiyou xunyou steam++ watttoolkit booster accelerator", RulePackMode::Direct},
+         "UU远程 / 加速器 / 雷神 / 奇游", "UU Remote / Boosters / Leigod / Qiyou",
+         "uu uuremote uuyc gameviewer remote leigod qiyou xunyou steam++ watttoolkit booster accelerator", RulePackMode::Direct},
 
         // 5. Scholar (3)
         {"scholar_cn", RulePackCategory::Scholar, 32,

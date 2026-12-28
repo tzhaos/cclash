@@ -43,7 +43,7 @@ constexpr std::array<std::string_view, 22> kControlledTopKeys = {
     "ebpf",
 };
 
-constexpr std::array<std::string_view, 11> kLanMeshFakeIpFilters = {
+constexpr std::array<std::string_view, 16> kLanMeshFakeIpFilters = {
     "+.lan",
     "+.local",
     "+.internal",
@@ -55,6 +55,11 @@ constexpr std::array<std::string_view, 11> kLanMeshFakeIpFilters = {
     "+.msftncsi.com",
     "time.windows.com",
     "+.stun.*.*",
+    "+.uuyc.163.com",
+    "+.uu.163.com",
+    "+.gameviewer.cn",
+    "+.gameviewer.163.com",
+    "+.turn.*.*",
 };
 
 constexpr std::string_view kStickyGroupName = "固定地区";
@@ -1391,6 +1396,14 @@ std::string synthesize_runtime_yaml(
             smart_dns["fallback"] = fb_ns;
         }
 
+        const YAML::Node existing_dns = find_map_ci(root, "dns");
+        if (existing_dns && existing_dns.IsMap()) {
+            const YAML::Node existing_nsp = find_map_ci(existing_dns, "nameserver-policy");
+            if (existing_nsp && existing_nsp.IsMap() && existing_nsp.size() > 0) {
+                smart_dns["nameserver-policy"] = YAML::Clone(existing_nsp);
+            }
+        }
+
         remove_map_ci(root, "dns");
         root["dns"] = smart_dns;
     }
@@ -1549,6 +1562,32 @@ std::string synthesize_runtime_yaml(
             }
             try {
                 const YAML::Node src_root = load_yaml_root(src.yaml_content);
+                if (const YAML::Node src_dns = find_map_ci(src_root, "dns");
+                    src_dns && src_dns.IsMap()) {
+                    if (const YAML::Node src_nsp = find_map_ci(src_dns, "nameserver-policy");
+                        src_nsp && src_nsp.IsMap() && src_nsp.size() > 0) {
+                        YAML::Node root_dns = find_map_ci(root, "dns");
+                        if (!root_dns || !root_dns.IsMap()) {
+                            remove_map_ci(root, "dns");
+                            root["dns"] = YAML::Node(YAML::NodeType::Map);
+                            root_dns = root["dns"];
+                        }
+                        YAML::Node root_nsp = find_map_ci(root_dns, "nameserver-policy");
+                        if (!root_nsp || !root_nsp.IsMap()) {
+                            remove_map_ci(root_dns, "nameserver-policy");
+                            root_dns["nameserver-policy"] = YAML::Node(YAML::NodeType::Map);
+                            root_nsp = root_dns["nameserver-policy"];
+                        }
+                        for (const auto& kv : src_nsp) {
+                            if (!kv.first.IsScalar()) continue;
+                            const std::string key = kv.first.Scalar();
+                            const YAML::Node existing = find_map_ci(root_nsp, key);
+                            if (!existing || existing.IsNull()) {
+                                root_nsp[key] = YAML::Clone(kv.second);
+                            }
+                        }
+                    }
+                }
                 const YAML::Node src_proxies = find_map_ci(src_root, "proxies");
                 if (!src_proxies || !src_proxies.IsSequence()) continue;
                 const std::string pfx = short_sub_prefix(src.name);

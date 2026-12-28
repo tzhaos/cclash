@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <filesystem>
@@ -374,7 +375,13 @@ void AndroidAppController::on_surface_destroyed() {
 }
 void AndroidAppController::on_insets_changed(float top, float bot, float ime) {
     auto& d = *impl_;
-    d.metrics.safe_area = {px(std::max(0.0f, top)), px(0.0f), px(std::max(0.0f, std::max(bot, ime))), px(0.0f)};
+    const float next_top = std::max(0.0f, top);
+    const float next_bot = std::max(0.0f, std::max(bot, ime));
+    if (std::abs(next_top - d.metrics.safe_area.top.value) < 0.25f &&
+        std::abs(next_bot - d.metrics.safe_area.bottom.value) < 0.25f) {
+        return;
+    }
+    d.metrics.safe_area = {px(next_top), px(0.0f), px(next_bot), px(0.0f)};
     if (Window* w = d.window()) {
         w->platform_window().set_native_surface(w->platform_window().native_handle(), d.metrics);
         w->refresh();

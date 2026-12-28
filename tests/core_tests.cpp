@@ -25,6 +25,7 @@
 #include "cclash/engine/diagnostics.hpp"
 #include "cclash/engine/dns_prober.hpp"
 #include "cclash/engine/favicon_cache.hpp"
+#include "cclash/engine/kernel_engine.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/kernel_rpc_client.hpp"
 #include "cclash/engine/profile_manager.hpp"
@@ -716,7 +717,7 @@ void test_mcp_protocol_and_single_instance() {
     EXPECT_TRUE(init.has_value());
     EXPECT_EQ(init->at_or_null("result").at_or_null("protocolVersion").as_string(), "2024-11-05");
     EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("name").as_string(), "cclash");
-    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.2.1");
+    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.2.2");
 
     auto notif = handle_mcp_request(Value::object({
         {"jsonrpc", "2.0"}, {"method", "notifications/initialized"},
@@ -3218,6 +3219,178 @@ void test_w48_favicon_cache_and_wic() {
     ++g_passed;
 }
 
+void test_v022_uu_remote_dns_policy_anytls_and_group_delay() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+
+    // 1. UU Remote / GameViewer rules, Android packages, fake-ip-filter & proxy bypass
+    const auto* gb = find_builtin_rule_pack("game_booster");
+    EXPECT_TRUE(gb != nullptr);
+    EXPECT_EQ(gb->title_zh, "网游加速器");
+    EXPECT_TRUE(gb->title_zh.find("与") == std::string_view::npos);
+
+    const auto win_lines = emit_builtin_pack_clash_lines(
+        "game_booster", RulePackMode::Direct, "DIRECT", TargetPlatform::Windows);
+    auto has_line = [](const std::vector<std::string>& v, std::string_view needle) {
+        for (const auto& s : v) {
+            if (s == needle) return true;
+        }
+        return false;
+    };
+    EXPECT_TRUE(has_line(win_lines, "PROCESS-NAME,GameViewer.exe,DIRECT"));
+    EXPECT_TRUE(has_line(win_lines, "DOMAIN-SUFFIX,uuyc.163.com,DIRECT"));
+    EXPECT_TRUE(has_line(win_lines, "DOMAIN-SUFFIX,gameviewer.cn,DIRECT"));
+
+    const auto android_lines = emit_builtin_pack_clash_lines(
+        "game_booster", RulePackMode::Direct, "DIRECT", TargetPlatform::Android);
+    EXPECT_TRUE(has_line(android_lines, "PROCESS-NAME,com.netease.uuremote,DIRECT"));
+    EXPECT_TRUE(has_line(android_lines, "PROCESS-NAME,com.netease.gameviewer,DIRECT"));
+
+    const auto fip = default_fake_ip_filters();
+    EXPECT_TRUE(has_line(fip, "+.uuyc.163.com"));
+    EXPECT_TRUE(has_line(fip, "+.gameviewer.cn"));
+    const auto bypass = default_windows_proxy_bypass();
+    EXPECT_TRUE(bypass.find("*.uuyc.163.com;") != std::string::npos);
+
+    // 2. synthesize_runtime_yaml() preserves dns.nameserver-policy when takeover_enabled == true
+    //    AND merges non-colliding nameserver-policy entries from fused extra_sources
+    const std::string primary_yaml = R"(
+dns:
+  enable: true
+  nameserver-policy:
+    "+.split.example":
+      - "https://doh.example:2096/dns-query/tok#skip-cert-verify=true"
+proxies:
+  - name: "US-01"
+    type: ss
+    server: 203.0.113.10
+    port: 443
+    cipher: aes-256-gcm
+    password: "pass"
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies: [US-01, DIRECT]
+rules:
+  - MATCH,Proxy
+)";
+    const std::string extra_yaml = R"(
+dns:
+  enable: true
+  nameserver-policy:
+    "+.split.example":
+      - "https://collide.example/dns-query"
+    "+.fused.example":
+      - "https://fused-doh.example/dns-query"
+proxies:
+  - name: "JP-01"
+    type: ss
+    server: 203.0.113.20
+    port: 443
+    cipher: aes-256-gcm
+    password: "pass"
+)";
+    AppSettings s;
+    s.dns.takeover_enabled = true;
+    s.dns.fake_ip_filter.clear(); // verify kLanMeshFakeIpFilters still injects UU Remote bypass
+    s.multi_sub_fusion_enabled = true;
+    std::vector<SubscriptionSource> extras{
+        SubscriptionSource{"extra-1", "ExtraSub", SubscriptionFusionRole::Primary, extra_yaml, false},
+    };
+    const std::string synth = synthesize_runtime_yaml(primary_yaml, s, "127.0.0.1:41299", "sec", extras);
+    EXPECT_TRUE(synth.find("nameserver-policy:") != std::string::npos);
+    EXPECT_TRUE(synth.find("+.split.example") != std::string::npos);
+    EXPECT_TRUE(synth.find("https://doh.example:2096/dns-query/tok#skip-cert-verify=true") != std::string::npos);
+    EXPECT_TRUE(synth.find("https://collide.example/dns-query") == std::string::npos);
+    EXPECT_TRUE(synth.find("+.fused.example") != std::string::npos);
+    EXPECT_TRUE(synth.find("https://fused-doh.example/dns-query") != std::string::npos);
+    EXPECT_TRUE(synth.find("+.uuyc.163.com") != std::string::npos);
+    EXPECT_TRUE(synth.find("+.gameviewer.cn") != std::string::npos);
+
+    // 3. KernelEngine reports "AnyTLS" (not "Unknown") in query_proxies()
+    //    and surfaces cached group delay after a local test_node_delay on a nested group
+    WSADATA wsa{};
+    EXPECT_EQ(WSAStartup(MAKEWORD(2, 2), &wsa), 0);
+    SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    EXPECT_TRUE(listen_sock != INVALID_SOCKET);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    EXPECT_EQ(bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    int addr_len = sizeof(addr);
+    EXPECT_EQ(getsockname(listen_sock, reinterpret_cast<sockaddr*>(&addr), &addr_len), 0);
+    const uint16_t port = ntohs(addr.sin_port);
+    EXPECT_EQ(listen(listen_sock, 4), 0);
+
+    std::atomic<bool> stop_srv{false};
+    std::thread srv([&]() {
+        while (!stop_srv.load(std::memory_order_acquire)) {
+            SOCKET c = accept(listen_sock, nullptr, nullptr);
+            if (c == INVALID_SOCKET) break;
+            char buf[512]{};
+            (void)recv(c, buf, sizeof(buf) - 1, 0);
+            const char resp[] = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            (void)send(c, resp, static_cast<int>(sizeof(resp) - 1), 0);
+            closesocket(c);
+        }
+    });
+
+    const std::string kernel_yaml = R"(
+proxies:
+  - name: "AnyTLS-Node"
+    type: anytls
+    server: 203.0.113.99
+    port: 443
+    password: "test-password"
+    sni: "example.com"
+    skip-cert-verify: true
+proxy-groups:
+  - name: "Nested-Group"
+    type: select
+    proxies: [DIRECT, AnyTLS-Node]
+  - name: "Root-Group"
+    type: select
+    proxies: [Nested-Group, DIRECT]
+rules:
+  - MATCH,Root-Group
+)";
+    TempDir tmp("v022_anytls_delay");
+    KernelStartRequest req;
+    req.data_dir = tmp.path;
+    req.profile_yaml = kernel_yaml;
+    req.settings.tun_enabled = false;
+    req.settings.mixed_port = 0;
+
+    KernelEngine kernel;
+    auto started = kernel.start(req);
+    EXPECT_TRUE(started.has_value());
+
+    auto snap1 = kernel.query_proxies();
+    EXPECT_TRUE(snap1.has_value());
+    auto it_anytls = snap1->nodes.find("AnyTLS-Node");
+    EXPECT_TRUE(it_anytls != snap1->nodes.end());
+    EXPECT_EQ(it_anytls->second.node_type, "AnyTLS");
+
+    const std::string probe_url = std::format("http://127.0.0.1:{}/generate_204", port);
+    auto d = kernel.test_node_delay("Nested-Group", probe_url, 2000u);
+    EXPECT_TRUE(d.has_value());
+
+    auto snap2 = kernel.query_proxies();
+    EXPECT_TRUE(snap2.has_value());
+    auto it_grp = snap2->nodes.find("Nested-Group");
+    EXPECT_TRUE(it_grp != snap2->nodes.end());
+    EXPECT_TRUE(it_grp->second.delay_ms.has_value());
+    EXPECT_EQ(*it_grp->second.delay_ms, *d);
+
+    kernel.stop();
+    stop_srv.store(true, std::memory_order_release);
+    closesocket(listen_sock);
+    srv.join();
+    WSACleanup();
+    ++g_passed;
+}
+
 #ifdef CCLASH_UNIFIED_TESTS
 void test_oobe_step1_next_auto_imports_checked_external_profiles() {
     using namespace cclash::app;
@@ -3381,6 +3554,7 @@ int main() {
     test_w40_traffic_stats_engine();
     test_w43_mainstream_website_prober();
     test_w48_favicon_cache_and_wic();
+    test_v022_uu_remote_dns_policy_anytls_and_group_delay();
 #ifdef CCLASH_UNIFIED_TESTS
     test_oobe_step1_next_auto_imports_checked_external_profiles();
 #endif

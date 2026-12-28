@@ -426,18 +426,20 @@ AnyElement render_overview_tab(
         };
         hero.child(build_hero_power_button(vm.core_running, is_starting, p, ctx, toggle_vpn));
 
-        // Status Headline
+        // Status Headline (strictly locked 24dp height across Standby/Starting/Running)
+        auto headline = div().flex().items_center().justify_center().w_full().h(px(24.0f)).flex_shrink_0();
         if (vm.core_running) {
             const std::string dur = ctx.connected_duration_text.empty() ? std::string{"00:00:00"} : ctx.connected_duration_text;
-            hero.child(text(std::string{tr("已连接", "Connected")} + " · " + dur)
-                           .size(px(17.5f)).weight(FontWeight::Bold).color(p.text));
+            headline.child(text(std::string{tr("已连接", "Connected")} + " · " + dur)
+                               .size(px(17.0f)).weight(FontWeight::Bold).color(p.text).no_wrap());
         } else if (is_starting) {
-            hero.child(text(std::string{tr("正在启动隧道...", "Starting tunnel...")})
-                           .size(px(16.5f)).weight(FontWeight::Bold).color(p.accent));
+            headline.child(text(std::string{tr("正在启动隧道...", "Starting tunnel...")})
+                               .size(px(17.0f)).weight(FontWeight::Bold).color(p.accent).no_wrap());
         } else {
-            hero.child(text(std::string{tr("点击启动", "Tap to Connect")})
-                           .size(px(17.0f)).weight(FontWeight::Bold).color(p.text));
+            headline.child(text(std::string{tr("点击启动", "Tap to Connect")})
+                               .size(px(17.0f)).weight(FontWeight::Bold).color(p.text).no_wrap());
         }
+        hero.child(std::move(headline));
 
         // Exit Node Pill (tap -> Nodes tab)
         const std::string exit_name = !vm.exit_node_name.empty()
@@ -454,7 +456,7 @@ AnyElement render_overview_tab(
 
         auto exit_pill = div().id("ov_exit_node_pill")
                              .flex().flex_row().items_center().justify_center().gap(px(8.0f))
-                             .max_w(pct(96.0f)).px(px(14.0f)).py(px(7.0f))
+                             .max_w(pct(96.0f)).h(px(32.0f)).flex_shrink_0().px(px(14.0f))
                              .rounded(px(999.0f)).bg(p.subtle)
                              .active([](StyleRefinement& s) { s.opacity(0.80f); })
                              .on_click([&ctx](const ClickEvent&, Window&, App&) {
@@ -464,7 +466,7 @@ AnyElement render_overview_tab(
         exit_pill.child(text(exit_name).size(px(13.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
         if (is_starting) {
             exit_pill.child(text(std::string{tr("握手", "Handshake")})
-                                .size(px(12.0f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap());
+                                .size(px(12.5f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap());
         } else {
             const std::string dtxt = (vm.core_running || exit_ms != 0)
                 ? format_delay(exit_ms)
@@ -492,14 +494,18 @@ AnyElement render_overview_tab(
             },
             40.0f, 20.0f, 13.0f));
 
-        // Divider + Single-line Telemetry Footer
+        // Divider + Fixed-height Single-line Telemetry Footer (strictly 22dp across all states)
         hero.child(div().w_full().h(px(1.0f)).bg(p.divider));
         if (is_starting) {
-            hero.child(text(std::string{tr("正在初始化 TUN 网卡与本地 DNS 映射",
-                                           "Initializing TUN interface and local DNS mapping")})
-                           .size(px(12.0f)).color(p.text_secondary));
+            auto foot_starting = div().flex().flex_row().items_center().justify_center()
+                                     .w_full().h(px(22.0f)).flex_shrink_0();
+            foot_starting.child(text(std::string{tr("正在初始化 TUN 网卡与本地 DNS 映射",
+                                                    "Initializing TUN interface and local DNS mapping")})
+                                    .size(px(12.0f)).color(p.text_secondary).ellipsis());
+            hero.child(std::move(foot_starting));
         } else {
-            auto foot = div().flex().flex_row().items_center().justify_between().w_full().gap(px(8.0f));
+            auto foot = div().flex().flex_row().items_center().justify_between()
+                            .w_full().h(px(22.0f)).flex_shrink_0().gap(px(8.0f));
             auto rates = div().flex().flex_row().items_center().gap(px(14.0f)).min_w_0();
             const std::string dl_str = vm.core_running ? vm.download_speed : std::string{"0 B/s"};
             const std::string ul_str = vm.core_running ? vm.upload_speed : std::string{"0 B/s"};
@@ -576,7 +582,7 @@ AnyElement render_overview_tab(
                                 ctx.navigate_subpage(SubPage::Profiles);
                             });
         auto sub_row = div().flex().flex_row().items_center().justify_between().gap(px(10.0f))
-                           .w_full().px(px(14.0f)).py(px(12.0f));
+                           .w_full().min_h(px(62.0f)).px(px(14.0f)).py(px(12.0f));
         auto sub_l = div().flex().flex_row().items_center().gap(px(12.0f)).flex_1().min_w_0();
         auto sub_ico = div().flex().items_center().justify_center()
                            .w(px(36.0f)).h(px(36.0f)).rounded(px(10.0f)).bg(p.accent_soft).flex_shrink_0();
@@ -588,7 +594,7 @@ AnyElement render_overview_tab(
         sub_l.child(std::move(sub_txt));
         sub_row.child(std::move(sub_l));
 
-        auto sub_r = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
+        auto sub_r = div().flex().flex_row().items_center().gap(px(6.0f)).h(px(36.0f)).flex_shrink_0();
         if (!vm.core_running && !is_starting && !is_quota_dead) {
             sub_r.child(ui_widgets::status_badge(tr("已就绪", "Ready"), p.success_bg, p.success, p.success_border));
         }

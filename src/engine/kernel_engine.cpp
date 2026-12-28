@@ -28,12 +28,22 @@ domain::ProxyGroupType to_domain_group_type(cproxy::GroupType type) {
 }
 
 const char* protocol_to_clash_str(cproxy::ProtocolKind k) noexcept {
-    static constexpr const char* kNames[] = {
-        "Direct", "Reject", "Socks5", "Http", "Shadowsocks", "Trojan",
-        "Vmess", "Vless", "Hysteria2", "Tuic", "WireGuard", "Unknown",
-    };
-    const auto idx = static_cast<std::size_t>(k);
-    return idx < std::size(kNames) ? kNames[idx] : "Unknown";
+    switch (k) {
+        case cproxy::ProtocolKind::Direct:      return "Direct";
+        case cproxy::ProtocolKind::Reject:      return "Reject";
+        case cproxy::ProtocolKind::Socks5:      return "Socks5";
+        case cproxy::ProtocolKind::Http:        return "Http";
+        case cproxy::ProtocolKind::Shadowsocks: return "Shadowsocks";
+        case cproxy::ProtocolKind::Trojan:      return "Trojan";
+        case cproxy::ProtocolKind::Vmess:       return "Vmess";
+        case cproxy::ProtocolKind::Vless:       return "Vless";
+        case cproxy::ProtocolKind::Hysteria2:   return "Hysteria2";
+        case cproxy::ProtocolKind::Tuic:        return "Tuic";
+        case cproxy::ProtocolKind::WireGuard:   return "WireGuard";
+        case cproxy::ProtocolKind::AnyTls:      return "AnyTLS";
+        case cproxy::ProtocolKind::Unknown:     return "Unknown";
+    }
+    return "Unknown";
 }
 
 const char* rule_type_to_clash_str(cproxy::RuleType t) noexcept {
@@ -264,7 +274,8 @@ std::expected<domain::ProxiesSnapshot, std::string> KernelEngine::query_proxies(
     }
     for (const auto& g : live_groups) {
         domain::ProxyGroup dg{g.name, to_domain_group_type(g.type), g.selected, g.proxies, g.name.starts_with("__cclash_")};
-        snap.nodes.insert_or_assign(dg.name, domain::ProxyNode{dg.name, dg.group_type.as_display_str(), true, std::nullopt});
+        snap.nodes.insert_or_assign(
+            dg.name, domain::ProxyNode{dg.name, dg.group_type.as_display_str(), true, kernel_.cached_node_delay(dg.name)});
         snap.groups.push_back(std::move(dg));
     }
     return snap;

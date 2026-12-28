@@ -86,7 +86,7 @@ public:
     std::string_view update_asset_suffix() const noexcept override { return "android-arm64-v8a.apk"; }
     std::filesystem::path data_dir() const override {
         static const cbase::AppIdentity kId{
-            "cclash", "cclash", "ArtCraft", "0.2.1",
+            "cclash", "cclash", "ArtCraft", "0.2.2",
             "cclash", "cclash-setup", "cclash", "portable.txt",
             cbase::AppIdentity::make_magic("CCSETUP2")};
         return cbase::resolve_app_data_dir(kId);
@@ -2345,6 +2345,20 @@ struct SessionController::Impl {
             }
             {
                 std::lock_guard lk(mu);
+                for (const auto& g : proxies_snap.groups) {
+                    if (g.name != group) continue;
+                    for (const auto& member : g.all) {
+                        if (member == "REJECT" || member == "REJECT-DROP") continue;
+                        if (auto node_it = proxies_snap.nodes.find(member); node_it != proxies_snap.nodes.end()) {
+                            if (auto delay_it = res->find(member); delay_it != res->end()) {
+                                node_it->second.delay_ms = delay_it->second;
+                            } else {
+                                node_it->second.delay_ms = 0u;
+                            }
+                        }
+                    }
+                    break;
+                }
                 for (const auto& [name, ms] : *res) {
                     if (auto it = proxies_snap.nodes.find(name); it != proxies_snap.nodes.end()) {
                         it->second.delay_ms = ms;
@@ -3067,6 +3081,20 @@ struct SessionController::Impl {
                     if (!alive_tok->load(std::memory_order_acquire)) return;
                     if (auto res = kernel.test_group_delay(gname, url, timeout)) {
                         std::lock_guard lk(mu);
+                        for (const auto& g : proxies_snap.groups) {
+                            if (g.name != gname) continue;
+                            for (const auto& member : g.all) {
+                                if (member == "REJECT" || member == "REJECT-DROP") continue;
+                                if (auto node_it = proxies_snap.nodes.find(member); node_it != proxies_snap.nodes.end()) {
+                                    if (auto delay_it = res->find(member); delay_it != res->end()) {
+                                        node_it->second.delay_ms = delay_it->second;
+                                    } else {
+                                        node_it->second.delay_ms = 0u;
+                                    }
+                                }
+                            }
+                            break;
+                        }
                         for (const auto& [name, ms] : *res) {
                             if (auto it = proxies_snap.nodes.find(name); it != proxies_snap.nodes.end()) {
                                 it->second.delay_ms = ms;
@@ -3330,6 +3358,13 @@ struct SessionController::Impl {
                         settings.active_profile_id =
                             profiles.empty() ? std::nullopt : std::optional<std::string>(profiles.front().id);
                         reload = true;
+                    }
+                    if (profiles.empty()) {
+                        proxies_snap = ProxiesSnapshot{};
+                        vm.groups.clear();
+                        vm.exit_node_name.clear();
+                        vm.exit_region_code = "--";
+                        vm.exit_delay_ms = 0;
                     }
                     refresh_active_yaml_cache_locked();
                     persist_settings_locked();
@@ -5383,8 +5418,6 @@ struct SessionController::Impl {
             vm.active_connections_count = 0;
             last_down_bps = 0;
             last_up_bps = 0;
-            proxies_snap = ProxiesSnapshot{};
-            vm.groups.clear();
             save_runtime_state_locked();
         }
         schedule_ui_sync();

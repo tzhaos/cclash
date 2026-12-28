@@ -338,7 +338,7 @@ struct UiSettingsState {
     std::string webdav_username;
 
     std::string geo_version = "2026-12";
-    std::string app_version = "cclash v0.2.1";
+    std::string app_version = "cclash v0.2.2";
     std::string kernel_version = "cproxy 1.0.0";
     domain::UpdateLifecycle update_state = domain::update_state::Idle{};
     std::optional<domain::ReleaseUpdateInfo> last_update_info;

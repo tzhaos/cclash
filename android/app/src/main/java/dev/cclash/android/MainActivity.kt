@@ -363,15 +363,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
         setContentView(surfaceView)
 
         ViewCompat.setOnApplyWindowInsetsListener(surfaceView) { _, insets ->
-            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            val density = resources.displayMetrics.density.coerceAtLeast(1f)
-            safeTopDp = sysBars.top / density
-            safeBottomDp = sysBars.bottom / density
-            imeBottomDp = ime.bottom / density
-            if (NativeBridge.loaded) {
-                nativeBridge.nativeInsetsChanged(safeTopDp, safeBottomDp, imeBottomDp)
-            }
+            updateInsets(insets, notifyNative = true)
             insets
         }
 
@@ -505,9 +497,30 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
         return true
     }
 
+    private fun updateInsets(insets: WindowInsetsCompat?, notifyNative: Boolean) {
+        if (insets == null) return
+        val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val newTop = sysBars.top / density
+        val newBot = sysBars.bottom / density
+        val newIme = ime.bottom / density
+        val changed = kotlin.math.abs(newTop - safeTopDp) >= 0.25f ||
+            kotlin.math.abs(newBot - safeBottomDp) >= 0.25f ||
+            kotlin.math.abs(newIme - imeBottomDp) >= 0.25f
+        if (!changed) return
+        safeTopDp = newTop
+        safeBottomDp = newBot
+        imeBottomDp = newIme
+        if (notifyNative && NativeBridge.loaded) {
+            nativeBridge.nativeInsetsChanged(safeTopDp, safeBottomDp, imeBottomDp)
+        }
+    }
+
     // SurfaceHolder.Callback
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (!NativeBridge.loaded) return
+        updateInsets(ViewCompat.getRootWindowInsets(window.decorView), notifyNative = false)
         val rect = holder.surfaceFrame
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         nativeBridge.nativeSurfaceCreated(
@@ -526,6 +539,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         if (!NativeBridge.loaded) return
+        updateInsets(ViewCompat.getRootWindowInsets(window.decorView), notifyNative = false)
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         nativeBridge.nativeSurfaceChanged(
             holder.surface,
