@@ -1856,6 +1856,119 @@ struct SessionController::Impl {
         hot_reload_core_async(true, true);
     }
 
+    bool import_selected_external_profiles_async(bool silent_if_none) {
+        std::vector<std::size_t> selected_indices;
+        std::vector<DiscoveredExternalProfile> to_import;
+        std::filesystem::path dir;
+        {
+            std::lock_guard lk(mu);
+            dir = data_dir;
+            for (std::size_t i = 0; i < vm.external_profiles.size() && i < discovered_external_cache.size(); ++i) {
+                auto& row = vm.external_profiles[i];
+                if (row.selected && !row.already_exists) {
+                    // Claim selection immediately under lock so clicking "Import" followed quickly
+                    // by "Continue" never enqueues duplicate imports of the same rows.
+                    row.selected = false;
+                    selected_indices.push_back(i);
+                    to_import.push_back(discovered_external_cache[i]);
+                }
+            }
+        }
+        if (to_import.empty()) {
+            if (!silent_if_none) {
+                show_toast(std::string(tr("请先选择要导入的订阅", "Select at least one profile to import")), false);
+            }
+            return false;
+        }
+
+        pool.post([this, alive_tok = alive, dir, selected_indices = std::move(selected_indices), to_import = std::move(to_import)]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            ProfileStore store(dir);
+            std::size_t imported_count = 0;
+            std::optional<std::string> first_id;
+            std::optional<std::string> preferred_active_id;
+            std::string last_name;
+            std::vector<std::size_t> succeeded_indices;
+
+            for (std::size_t k = 0; k < to_import.size(); ++k) {
+                const auto& item = to_import[k];
+                auto saved = store.save_profile(
+                    std::nullopt,
+                    item.name,
+                    item.url,
+                    item.yaml_content,
+                    item.userinfo,
+                    item.update_interval_hours);
+                if (saved) {
+                    ++imported_count;
+                    if (!first_id) first_id = saved->id;
+                    if (item.is_active_in_source && (!preferred_active_id || !item.is_unusable())) {
+                        preferred_active_id = saved->id;
+                    }
+                    last_name = saved->name;
+                    succeeded_indices.push_back(selected_indices[k]);
+                }
+            }
+
+            if (imported_count == 0) {
+                {
+                    std::lock_guard lk(mu);
+                    for (std::size_t idx : selected_indices) {
+                        if (idx < vm.external_profiles.size() && !vm.external_profiles[idx].already_exists) {
+                            vm.external_profiles[idx].selected = true;
+                        }
+                    }
+                }
+                schedule_ui_sync();
+                show_toast(std::string(tr("导入外部订阅失败", "Failed to import selected profiles")), true);
+                return;
+            }
+
+            bool need_start_core = false;
+            {
+                std::lock_guard lk(mu);
+                if (auto list = store.list()) profiles = std::move(*list);
+                if (vm.modal.kind == UiModalKind::ImportProfile) {
+                    vm.modal = UiModalState{};
+                }
+                onboarding_imported_name = last_name;
+                const bool active_exists =
+                    settings.active_profile_id &&
+                    std::any_of(profiles.begin(), profiles.end(), [&](const ProfileEntry& p) {
+                        return p.id == *settings.active_profile_id;
+                    });
+                if (!active_exists && (preferred_active_id || first_id)) {
+                    settings.active_profile_id = preferred_active_id ? *preferred_active_id : *first_id;
+                    need_start_core = true;
+                }
+                for (std::size_t idx : succeeded_indices) {
+                    if (idx < discovered_external_cache.size()) {
+                        discovered_external_cache[idx].already_exists = true;
+                    }
+                    if (idx < vm.external_profiles.size()) {
+                        vm.external_profiles[idx].already_exists = true;
+                        vm.external_profiles[idx].selected = false;
+                        vm.external_profiles[idx].meta_text = std::string(tr("已存在", "Already exists"));
+                    }
+                }
+                refresh_active_yaml_cache_locked();
+                persist_settings_locked();
+                rebuild_vm_static_locked();
+            }
+            schedule_ui_sync();
+            show_toast(
+                is_zh() ? std::format("已导入 {} 个订阅", imported_count)
+                        : std::format("Imported {} profiles", imported_count),
+                false);
+            if (need_start_core) {
+                start_core_async(true);
+            } else {
+                hot_reload_core_async(false, true);
+            }
+        });
+        return true;
+    }
+
     void finish_onboarding() {
         {
             std::lock_guard lk(mu);
@@ -2669,15 +2782,25 @@ struct SessionController::Impl {
         };
 
         cbs.on_onboarding_next_or_finish = [this]() {
+            bool should_auto_import_ext = false;
             bool done = false;
             {
                 std::lock_guard lk(mu);
+                if (onboarding_step == 1u) {
+                    should_auto_import_ext = std::any_of(
+                        vm.external_profiles.begin(),
+                        vm.external_profiles.end(),
+                        [](const UiExternalProfileItem& row) { return row.selected && !row.already_exists; });
+                }
                 if (onboarding_step < 2u) {
                     ++onboarding_step;
                     vm.onboarding_step = onboarding_step;
                 } else {
                     done = true;
                 }
+            }
+            if (should_auto_import_ext) {
+                (void)import_selected_external_profiles_async(true);
             }
             if (done) finish_onboarding();
             else schedule_ui_sync();
@@ -3004,7 +3127,12 @@ struct SessionController::Impl {
                     std::lock_guard lk(mu);
                     if (auto list = store.list()) profiles = std::move(*list);
                     onboarding_imported_name = res->name;
-                    if (!settings.active_profile_id || profiles.size() == 1) {
+                    const bool active_exists =
+                        settings.active_profile_id &&
+                        std::any_of(profiles.begin(), profiles.end(), [&](const ProfileEntry& p) {
+                            return p.id == *settings.active_profile_id;
+                        });
+                    if (!active_exists || profiles.size() == 1) {
                         settings.active_profile_id = res->id;
                         need_restart = true;
                     }
@@ -3095,96 +3223,7 @@ struct SessionController::Impl {
         };
 
         cbs.on_confirm_import_external_profiles = [this]() {
-            std::vector<std::size_t> selected_indices;
-            std::vector<DiscoveredExternalProfile> to_import;
-            std::filesystem::path dir;
-            {
-                std::lock_guard lk(mu);
-                dir = data_dir;
-                for (std::size_t i = 0; i < vm.external_profiles.size() && i < discovered_external_cache.size(); ++i) {
-                    const auto& row = vm.external_profiles[i];
-                    if (row.selected && !row.already_exists) {
-                        selected_indices.push_back(i);
-                        to_import.push_back(discovered_external_cache[i]);
-                    }
-                }
-            }
-            if (to_import.empty()) {
-                show_toast(std::string(tr("请先选择要导入的订阅", "Select at least one profile to import")), false);
-                return;
-            }
-
-            pool.post([this, alive_tok = alive, dir, selected_indices = std::move(selected_indices), to_import = std::move(to_import)]() {
-                if (!alive_tok->load(std::memory_order_acquire)) return;
-                ProfileStore store(dir);
-                std::size_t imported_count = 0;
-                std::optional<std::string> first_id;
-                std::optional<std::string> preferred_active_id;
-                std::string last_name;
-                std::vector<std::size_t> succeeded_indices;
-
-                for (std::size_t k = 0; k < to_import.size(); ++k) {
-                    const auto& item = to_import[k];
-                    auto saved = store.save_profile(
-                        std::nullopt,
-                        item.name,
-                        item.url,
-                        item.yaml_content,
-                        item.userinfo,
-                        item.update_interval_hours);
-                    if (saved) {
-                        ++imported_count;
-                        if (!first_id) first_id = saved->id;
-                        if (item.is_active_in_source && (!preferred_active_id || !item.is_unusable())) {
-                            preferred_active_id = saved->id;
-                        }
-                        last_name = saved->name;
-                        succeeded_indices.push_back(selected_indices[k]);
-                    }
-                }
-
-                if (imported_count == 0) {
-                    show_toast(std::string(tr("导入外部订阅失败", "Failed to import selected profiles")), true);
-                    return;
-                }
-
-                bool need_start_core = false;
-                {
-                    std::lock_guard lk(mu);
-                    if (auto list = store.list()) profiles = std::move(*list);
-                    if (vm.modal.kind == UiModalKind::ImportProfile) {
-                        vm.modal = UiModalState{};
-                    }
-                    onboarding_imported_name = last_name;
-                    if (!settings.active_profile_id && (preferred_active_id || first_id)) {
-                        settings.active_profile_id = preferred_active_id ? *preferred_active_id : *first_id;
-                        need_start_core = true;
-                    }
-                    for (std::size_t idx : succeeded_indices) {
-                        if (idx < discovered_external_cache.size()) {
-                            discovered_external_cache[idx].already_exists = true;
-                        }
-                        if (idx < vm.external_profiles.size()) {
-                            vm.external_profiles[idx].already_exists = true;
-                            vm.external_profiles[idx].selected = false;
-                            vm.external_profiles[idx].meta_text = std::string(tr("已存在", "Already exists"));
-                        }
-                    }
-                    refresh_active_yaml_cache_locked();
-                    persist_settings_locked();
-                    rebuild_vm_static_locked();
-                }
-                schedule_ui_sync();
-                show_toast(
-                    is_zh() ? std::format("已导入 {} 个订阅", imported_count)
-                            : std::format("Imported {} profiles", imported_count),
-                    false);
-                if (need_start_core) {
-                    start_core_async(true);
-                } else {
-                    hot_reload_core_async(false, true);
-                }
-            });
+            (void)import_selected_external_profiles_async(false);
         };
 
         cbs.on_edit_profile = [this](std::string id, std::string url, std::string name) {

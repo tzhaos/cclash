@@ -371,9 +371,8 @@ AnyElement render_overview_tab(
     MobileUiContext& ctx) {
     const auto& p = ctx.palette;
     const bool is_quota_dead = vm.active_profile_health.is_quota_or_time_dead();
-    const bool has_sub = vm.has_profiles &&
-                         ((!vm.active_profile_name.empty() && vm.active_profile_name != "-") ||
-                          !vm.profiles.empty());
+    const bool has_sub = !vm.profiles.empty() ||
+                         (vm.has_profiles && !vm.active_profile_name.empty() && vm.active_profile_name != "-");
     const std::string active_sub_name =
         (!vm.active_profile_name.empty() && vm.active_profile_name != "-")
             ? vm.active_profile_name

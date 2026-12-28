@@ -359,9 +359,8 @@ AnyElement render_nodes_tab(
                      .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
 
     if (!active_grp) {
-        const bool has_sub = vm.has_profiles &&
-                             ((!vm.active_profile_name.empty() && vm.active_profile_name != "-") ||
-                              !vm.profiles.empty());
+        const bool has_sub = !vm.profiles.empty() ||
+                             (vm.has_profiles && !vm.active_profile_name.empty() && vm.active_profile_name != "-");
         const std::string active_sub_name =
             (!vm.active_profile_name.empty() && vm.active_profile_name != "-")
                 ? vm.active_profile_name

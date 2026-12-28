@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -719,6 +720,21 @@ cgui::AnyElement render_onboarding(
                 }
             }
 
+            std::size_t selected_ext_count = 0;
+            bool all_ext_imported = !vm.external_profiles.empty();
+            for (const auto& item : vm.external_profiles) {
+                if (item.selected && !item.already_exists) ++selected_ext_count;
+                if (!item.already_exists) all_ext_imported = false;
+            }
+            const std::string ext_btn_label =
+                selected_ext_count > 0
+                    ? (is_zh() ? std::format("导入选中 ({})", selected_ext_count)
+                               : std::format("Import Selected ({})", selected_ext_count))
+                    : (all_ext_imported ? std::string(tr("已导入", "Imported"))
+                                        : std::string(tr("导入", "Import")));
+            const auto ext_btn_bg = (selected_ext_count > 0) ? p.accent : p.subtle;
+            const auto ext_btn_fg = (selected_ext_count > 0) ? p.on_accent : p.text_secondary;
+
             auto disc_card =
                 div()
                     .flex()
@@ -787,15 +803,15 @@ cgui::AnyElement render_onboarding(
                                           .h(px(28.0f))
                                           .px(px(14.0f))
                                           .rounded(px(6.0f))
-                                          .bg(p.accent)
+                                          .bg(ext_btn_bg)
                                           .cursor_pointer()
                                           .on_click([cb = cbs.on_confirm_import_external_profiles](const ClickEvent&, Window&, App&) {
                                               if (cb) cb();
                                           })
-                                          .child(text(tr("导入", "Import"))
+                                          .child(text(ext_btn_label)
                                                      .size(px(11.5f))
                                                      .weight(FontWeight::SemiBold)
-                                                     .color(p.on_accent)
+                                                     .color(ext_btn_fg)
                                                      .no_wrap())));
             cards_col.child(std::move(disc_card));
         }
@@ -1019,7 +1035,19 @@ cgui::AnyElement render_onboarding(
             .rounded(px(8.0f))
             .bg(p.accent)
             .cursor_pointer()
-            .on_click([cb = cbs.on_onboarding_next_or_finish](const ClickEvent&, Window&, App&) {
+            .on_click([step,
+                       ent = handles.onboarding_url,
+                       on_import = cbs.on_import_profile,
+                       cb = cbs.on_onboarding_next_or_finish](const ClickEvent&, Window&, App& a) {
+                if (step == 1u && on_import && ent.valid()) {
+                    const std::string raw = ent.read(a).value();
+                    if (std::any_of(raw.begin(), raw.end(), [](unsigned char ch) {
+                            return ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n';
+                        })) {
+                        on_import(raw, {});
+                        ent.update(a, [](InputState& s, Context<InputState>&) { s.set_value(""); });
+                    }
+                }
                 if (cb) cb();
             })
             .child(text(step < 2u ? tr("继续", "Continue") : tr("开始使用", "Get Started"))

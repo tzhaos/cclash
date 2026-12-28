@@ -37,6 +37,9 @@
 #include "cclash/infra/net.hpp"
 #include "cclash/infra/task_runner.hpp"
 #include "cclash/infra/os.hpp"
+#ifdef CCLASH_UNIFIED_TESTS
+#include "cclash/app/session_controller.hpp"
+#endif
 
 namespace {
 
@@ -3215,6 +3218,131 @@ void test_w48_favicon_cache_and_wic() {
     ++g_passed;
 }
 
+#ifdef CCLASH_UNIFIED_TESTS
+void test_oobe_step1_next_auto_imports_checked_external_profiles() {
+    using namespace cclash::app;
+    using namespace cclash::domain;
+    using namespace cclash::infra;
+    using namespace cclash::ui;
+
+    class IsolatedTestHost final : public PlatformHost {
+    public:
+        explicit IsolatedTestHost(std::filesystem::path dir) : dir_(std::move(dir)) {}
+        TargetPlatform target_platform() const noexcept override { return TargetPlatform::Windows; }
+        std::string_view update_asset_suffix() const noexcept override { return "windows-x64.exe"; }
+        std::filesystem::path data_dir() const override { return dir_; }
+        std::optional<std::filesystem::path> core_exe_path(
+            const std::filesystem::path&,
+            const std::optional<std::filesystem::path>&) const override {
+            return std::nullopt;
+        }
+        bool is_system_language_zh() const override { return true; }
+        bool wait_for_local_port(uint16_t, std::chrono::milliseconds) const override { return false; }
+
+    private:
+        std::filesystem::path dir_;
+    };
+
+    TempDir data_tmp("oobe_ext_data");
+    TempDir ext_tmp("oobe_ext_verge");
+    std::filesystem::create_directories(ext_tmp.path / L"profiles");
+
+    const std::string sample_yaml =
+        "proxies:\n"
+        "  - {name: HK-01, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: secret}\n"
+        "proxy-groups:\n"
+        "  - {name: Proxy, type: select, proxies: [HK-01]}\n"
+        "rules:\n"
+        "  - MATCH,Proxy\n";
+    EXPECT_TRUE(write_atomic_string(ext_tmp.path / L"profiles" / L"r1.yaml", sample_yaml).has_value());
+    EXPECT_TRUE(write_atomic_string(ext_tmp.path / L"profiles" / L"l1.yaml", sample_yaml).has_value());
+
+    const std::string idx = R"(current: r1
+items:
+  - uid: r1
+    type: remote
+    name: Alpha Sub
+    file: r1.yaml
+    url: https://example.com/sub-alpha
+  - uid: l1
+    type: local
+    name: Beta Local
+    file: l1.yaml
+)";
+    EXPECT_TRUE(write_atomic_string(ext_tmp.path / L"profiles.yaml", idx).has_value());
+
+    std::mutex vm_mu;
+    WorkbenchState latest_vm;
+
+    UiBridge bridge;
+    bridge.post_to_ui = [](std::function<void()> fn) {
+        if (fn) fn();
+    };
+    bridge.apply_vm = [&](const WorkbenchState& vm) {
+        std::lock_guard lk(vm_mu);
+        latest_vm = vm;
+    };
+    bridge.is_system_dark = []() { return false; };
+    bridge.open_directory_dialog = [p = ext_tmp.path](std::string_view) -> std::optional<std::string> {
+        return wide_to_utf8(p.wstring());
+    };
+
+    LaunchOptions opts;
+    opts.isolated = true;
+    opts.force_onboarding = true;
+
+    SessionController controller(opts, std::move(bridge), std::make_unique<IsolatedTestHost>(data_tmp.path));
+    {
+        std::lock_guard lk(vm_mu);
+        latest_vm = controller.initial_vm();
+    }
+    auto cbs = controller.make_callbacks();
+
+    // Advance OOBE Step 0 -> Step 1 (Subscription Import)
+    cbs.on_onboarding_next_or_finish();
+    // Pick external Clash directory (explicit consent path)
+    cbs.on_pick_external_clash_dir();
+
+    const auto wait_until = [&](auto&& pred, int timeout_ms) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::lock_guard lk(vm_mu);
+                if (pred(latest_vm)) return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        std::lock_guard lk(vm_mu);
+        return pred(latest_vm);
+    };
+
+    EXPECT_TRUE(wait_until([](const WorkbenchState& vm) {
+        return !vm.external_scan_busy && vm.external_profiles.size() == 2u;
+    }, 3000));
+
+    // User clicks primary "Continue" on Step 1 WITHOUT manually clicking the small "Import" button,
+    // then finishes Step 2. Checked external profiles must auto-import and populate Overview!
+    cbs.on_onboarding_next_or_finish();
+    cbs.on_onboarding_next_or_finish();
+
+    EXPECT_TRUE(wait_until([](const WorkbenchState& vm) {
+        return !vm.onboarding_active && vm.has_profiles && vm.profiles.size() == 2u &&
+               !vm.active_profile_name.empty() && vm.active_profile_name != "-";
+    }, 5000));
+
+    {
+        std::lock_guard lk(vm_mu);
+        EXPECT_TRUE(!latest_vm.onboarding_active);
+        EXPECT_TRUE(latest_vm.has_profiles);
+        EXPECT_EQ(latest_vm.profiles.size(), 2u);
+        EXPECT_EQ(latest_vm.active_profile_name, "Alpha Sub");
+    }
+
+    controller.shutdown();
+    ++g_passed;
+}
+#endif
+
 } // namespace
 
 #ifdef CCLASH_UNIFIED_TESTS
@@ -3253,6 +3381,9 @@ int main() {
     test_w40_traffic_stats_engine();
     test_w43_mainstream_website_prober();
     test_w48_favicon_cache_and_wic();
+#ifdef CCLASH_UNIFIED_TESTS
+    test_oobe_step1_next_auto_imports_checked_external_profiles();
+#endif
     benchmark_yyjson_connections_and_unordered_dense();
 
     std::cout << "cclash_core_tests: " << g_passed << " passed, " << g_failed << " failed\n";

@@ -136,7 +136,7 @@ cgui::AnyElement render_overview_view(
     using namespace cgui;
     using namespace cgui::kit;
 
-    if (!vm.has_profiles) {
+    if (!vm.has_profiles && vm.profiles.empty()) {
         return render_empty_profiles_state(cbs, p, 72.0f);
     }
 
