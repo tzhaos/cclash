@@ -773,7 +773,7 @@ std::expected<domain::ExitIpInfo, std::string> probe_exit_ip(uint16_t mixed_port
         infra::HttpRequest req;
         req.method = "GET";
         req.url = url;
-        req.headers.emplace_back("User-Agent", "cclash/0.2.2");
+        req.headers.emplace_back("User-Agent", "cclash/0.2.3");
         req.headers.emplace_back("Accept", "application/json");
         req.timeout_ms = 10000;
         req.max_response_bytes = 64 * 1024;
@@ -815,7 +815,7 @@ std::expected<size_t, std::string> update_geodata_files(
             infra::HttpRequest req;
             req.method = "GET";
             req.url = url;
-            req.headers.emplace_back("User-Agent", "cclash/0.2.2");
+            req.headers.emplace_back("User-Agent", "cclash/0.2.3");
             req.timeout_ms = 45000;
             req.max_response_bytes = kMaxGeodataBytes;
             if (use_proxy && mixed_port > 0) {

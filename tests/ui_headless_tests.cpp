@@ -803,6 +803,46 @@ void test_headless_scenes(const std::filesystem::path& out_dir) {
         render_scene("25_nodes_region_lock_dark.png", ThemePreset::FluentDark, vm);
     }
 
+    // 29: Nodes Active Speedtest Progress + Per-Node Spinners + Pinned Fixed Region "恢复自动" Pill Light
+    {
+        auto vm = make_base_fixture();
+        vm.active_tab = UiTab::Nodes;
+        vm.selected_group = "固定地区";
+        vm.settings.region_lock_scope = RegionLockScope::CrossSubscription;
+        vm.settings.region_lock_switch = RegionLockSwitchMode::FailoverOnly;
+        vm.settings.region_lock_exhausted = RegionLockExhaustedPolicy::StrictBlock;
+        vm.settings.sticky_target_region = "US";
+        vm.region_lock_sub_count = 2;
+        vm.speedtest_running = true;
+        vm.speedtest_total = 6;
+        vm.speedtest_completed = 2;
+        vm.speedtest_group = "固定地区";
+        vm.testing_nodes = {"us-02", "us-03"};
+        for (auto& g : vm.groups) {
+            if (g.name == "固定地区") {
+                g.now_node = "美国洛杉矶 02";
+                g.fixed_node = "us-02";
+                g.nodes = {
+                    {"us-01", "美国圣何塞 01", "US", "Hysteria2 · UDP", 132, false, true, false},
+                    {"us-02", "美国洛杉矶 02", "US", "Hysteria2 · UDP", 188, true, true, false},
+                    {"us-03", "美国西雅图 03", "US", "TUIC · UDP", 0, false, true, false},
+                    {"[Sakura] US-01", "美国硅谷 01", "US", "Hysteria2 · UDP", 320, false, true, true},
+                    {"[Sakura] US-02", "美国达拉斯 02", "US", "Trojan · UDP", 620, false, true, true},
+                    {"[Sakura] US-03", "美国纽约 03", "US", "VLESS · UDP", -1, false, true, true},
+                };
+            }
+        }
+        render_scene("29_nodes_speedtest_and_fixed_pin_light.png", ThemePreset::FluentLight, vm);
+    }
+
+    // 30: Profiles Card Active Refresh Spinner Motion Light
+    {
+        auto vm = make_base_fixture();
+        vm.active_tab = UiTab::Profiles;
+        vm.refreshing_profile_ids = {"p1"};
+        render_scene("30_profiles_refreshing_motion_light.png", ThemePreset::FluentLight, vm);
+    }
+
     // 26: Settings Routing 6-Row Multi-Level Fixed Region Lock Light (CCL-27)
     {
         auto vm = make_base_fixture();

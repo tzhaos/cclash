@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <string>
@@ -287,8 +288,8 @@ void commit_u16_on_blur(
 cgui::Hsla latency_color(std::int32_t ms, const UiPalette& p) noexcept {
     if (ms < 0) return p.danger;
     if (ms == 0) return p.muted;
-    if (ms < 100) return p.success;
-    if (ms < 260) return p.warn;
+    if (ms <= 200) return p.success;
+    if (ms <= 500) return p.warn;
     return p.danger;
 }
 
@@ -1062,25 +1063,111 @@ cgui::AnyElement render_sparkline(
                 ul_raw.push_back({px(x), px(chart_b - up * chart_h)});
             }
 
-            auto dl_clamped = catmull_rom_curve(dl_raw, 5);
-            auto ul_clamped = catmull_rom_curve(ul_raw, 5);
+            auto dl_clamped = catmull_rom_curve(dl_raw, 12);
+            auto ul_clamped = catmull_rom_curve(ul_raw, 12);
             for (auto& pt : dl_clamped) pt.y = px(std::clamp(pt.y.value, chart_t, chart_b));
             for (auto& pt : ul_clamped) pt.y = px(std::clamp(pt.y.value, chart_t, chart_b));
 
             paint.fill_area_under_polyline(
                 dl_clamped, px(chart_b),
-                pal.accent.with_alpha(pal.is_dark ? 0.16f : 0.13f),
+                pal.accent.with_alpha(pal.is_dark ? 0.17f : 0.13f),
                 pal.accent.with_alpha(0.01f));
             paint.stroke_polyline(ul_clamped, px(1.35f), pal.upload);
-            paint.stroke_polyline(dl_clamped, px(1.85f), pal.accent);
+            paint.stroke_polyline(dl_clamped, px(1.9f), pal.accent);
 
             const auto tip = dl_clamped.back();
+            paint.fill_circle(tip, px(6.5f), pal.accent.with_alpha(0.16f));
             paint.fill_circle(tip, px(4.5f), pal.card);
             paint.fill_circle(tip, px(3.0f), pal.accent);
         })
             .w_full()
             .flex_1()
             .min_h(px(76.0f)));
+}
+
+cgui::AnyElement cclash_spinner(
+    std::string_view id,
+    float size,
+    float thickness,
+    cgui::Hsla color,
+    std::optional<cgui::Hsla> track_color) {
+    using namespace cgui;
+    const Hsla track = track_color.value_or(color.with_alpha(0.20f));
+    return into_any_element(
+        div()
+            .w(px(size))
+            .h(px(size))
+            .flex_shrink_0()
+            .with_animation(
+                ElementId::from_string(id),
+                Animation{std::chrono::milliseconds{850}}.repeat(),
+                [thickness, color, track](Div& d, float t) {
+                    const float tau = 2.0f * std::numbers::pi_v<float>;
+                    const float start_rad = t * tau - std::numbers::pi_v<float> * 0.5f;
+                    const float sweep_rad = 4.15f;
+                    d.child(
+                        canvas([thickness, color, track, start_rad, sweep_rad](PaintContext& paint) {
+                            const auto b = paint.bounds();
+                            const float dim = std::min(b.size.width.value, b.size.height.value);
+                            const float rad = std::max(1.5f, dim * 0.5f - thickness * 0.6f);
+                            const auto center = b.center();
+                            paint.stroke_arc(
+                                center, px(rad), 0.0f, 2.0f * std::numbers::pi_v<float>,
+                                px(thickness), track, 28);
+                            paint.stroke_arc(
+                                center, px(rad), start_rad, sweep_rad,
+                                px(thickness), color, 24);
+                        })
+                            .size_full());
+                }));
+}
+
+cgui::AnyElement cclash_progress_bar(
+    cgui::Window& window,
+    std::string_view id,
+    float fraction,
+    float height,
+    cgui::Hsla track_col,
+    cgui::Hsla fill_col,
+    float radius) {
+    using namespace cgui;
+    const float clamped = std::clamp(fraction, 0.0f, 1.0f);
+    const float anim_frac = animate_float(
+        window,
+        "__pb_f:" + std::string(id),
+        clamped,
+        std::chrono::milliseconds{180});
+    const bool active_shimmer = (clamped > 0.0f && clamped < 0.999f);
+    auto bar = div()
+                   .relative()
+                   .w_full()
+                   .h(px(height))
+                   .flex_shrink_0()
+                   .rounded(px(radius))
+                   .bg(track_col)
+                   .overflow_hidden()
+                   .child(div()
+                              .h_full()
+                              .w(pct(std::clamp(anim_frac, 0.0f, 1.0f) * 100.0f))
+                              .rounded(px(radius))
+                              .bg(fill_col));
+    if (active_shimmer) {
+        bar.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(pct(28.0f))
+                .with_animation(
+                    ElementId::from_string("__pb_sh:" + std::string(id)),
+                    Animation{std::chrono::milliseconds{1200}}.repeat().with_easing(easing::ease_in_out),
+                    [fill_col, radius](Div& d, float t) {
+                        d.left(pct(-28.0f + t * 128.0f))
+                            .rounded(px(radius))
+                            .bg(fill_col.with_alpha(0.32f));
+                    }));
+    }
+    return into_any_element(std::move(bar));
 }
 
 } // namespace cclash::ui

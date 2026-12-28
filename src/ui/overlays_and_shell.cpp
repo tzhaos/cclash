@@ -393,6 +393,12 @@ cgui::AnyElement render_workbench_impl(
 
     auto make_nav_row = [&](UiTab tab, UiIcon ic, std::string_view lbl) {
         const bool act = (vm.active_tab == tab);
+        const Hsla nav_bg = animate_color(
+            window, ElementId::indexed("__sb_nav_bg", static_cast<std::size_t>(tab)),
+            act ? p.nav_active : transparent_black(), std::chrono::milliseconds{150});
+        const Hsla nav_ic = animate_color(
+            window, ElementId::indexed("__sb_nav_ic", static_cast<std::size_t>(tab)),
+            act ? p.accent : p.muted, std::chrono::milliseconds{150});
         auto row = div()
                        .id(ElementId::indexed("sb-nav", static_cast<std::size_t>(tab)))
                        .relative()
@@ -405,13 +411,13 @@ cgui::AnyElement render_workbench_impl(
                        .px(px(is_rail ? 0.0f : 12.0f))
                        .gap(px(10.0f))
                        .rounded(px(8.0f))
-                       .bg(act ? p.nav_active : transparent_black())
+                       .bg(nav_bg)
                        .cursor_pointer()
                        .when(!act, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
                        .on_click([tab, cb = cbs.on_select_tab](const ClickEvent&, Window&, App&) {
                            if (cb) cb(tab);
                        })
-                       .child(render_icon(ic, act ? p.accent : p.muted, 16.0f));
+                       .child(render_icon(ic, nav_ic, 16.0f));
         if (!is_rail) {
             row.child(div()
                           .flex()
@@ -973,7 +979,7 @@ cgui::AnyElement render_workbench_impl(
         window,
         ElementId::from_string("__cclash_tab_presence"),
         static_cast<std::uint64_t>(vm.active_tab),
-        std::chrono::milliseconds{135});
+        std::chrono::milliseconds{180});
 
     const std::uint64_t toast_key = (vm.toast.visible && !vm.toast.message.empty())
                                         ? (ElementId::from_string(vm.toast.message).hash | 1ull)
@@ -1029,8 +1035,8 @@ cgui::AnyElement render_workbench_impl(
                        .min_h(px(0.0f))
                        .w_full()
                        .h_full()
-                       .opacity(0.35f + 0.65f * tab_p)
-                       .paint_offset({px(0.0f), px((1.0f - tab_p) * 5.0f)})
+                       .opacity(0.25f + 0.75f * tab_p)
+                       .paint_offset({px(0.0f), px((1.0f - tab_p) * 7.0f)})
                        .child(std::move(active_view)));
 
     if (vm.toast.visible && !vm.toast.message.empty()) {

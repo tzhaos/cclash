@@ -48,6 +48,8 @@ public:
     [[nodiscard]] std::expected<void, std::string> select_proxy(
         std::string_view group,
         std::string_view node) const;
+    [[nodiscard]] std::expected<void, std::string> clear_fixed_proxy(
+        std::string_view group) const;
 
     [[nodiscard]] std::expected<uint32_t, std::string> test_node_delay(
         std::string_view node,

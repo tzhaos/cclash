@@ -313,12 +313,19 @@ constexpr std::array<BuiltinRuleEntry, 17> kEntriesDevTools = {{
     {"GEOSITE", "stackexchange", false, false},
 }};
 
-constexpr std::array<BuiltinRuleEntry, 17> kEntriesAiCli = {{
+constexpr std::array<BuiltinRuleEntry, 24> kEntriesAiCli = {{
     {"PROCESS-NAME", "claude.exe", false, false},
     {"PROCESS-NAME", "codex.exe", false, false},
+    {"PROCESS-NAME", "Antigravity.exe", false, false},
+    {"PROCESS-NAME", "language_server.exe", false, false},
+    {"PROCESS-NAME", "language_server_windows_x64.exe", false, false},
     {"DOMAIN-SUFFIX", "anthropic.com", false, false},
     {"DOMAIN-SUFFIX", "claude.ai", false, false},
     {"DOMAIN-SUFFIX", "openrouter.ai", false, false},
+    {"DOMAIN-SUFFIX", "cloudcode-pa.googleapis.com", false, false},
+    {"DOMAIN-SUFFIX", "antigravity-unleash.goog", false, false},
+    {"DOMAIN-SUFFIX", "antigravity.google", false, false},
+    {"DOMAIN-SUFFIX", "generativelanguage.googleapis.com", false, false},
     {"GEOSITE", "anthropic", false, false},
     {"GEOSITE", "openai", false, false},
     {"GEOSITE", "google-gemini", false, false},

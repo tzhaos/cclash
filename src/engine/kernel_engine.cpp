@@ -231,6 +231,26 @@ std::expected<void, std::string> KernelEngine::select_proxy(std::string_view gro
     return {};
 }
 
+std::expected<void, std::string> KernelEngine::clear_fixed_proxy(std::string_view group) {
+    bool ext = false;
+    { std::lock_guard lock(state_mu_); ext = externally_attached_; }
+    if (ext) { auto api = create_rpc_client(); return api ? api->clear_fixed_proxy(group) : std::unexpected(api.error()); }
+    if (!kernel_.clear_fixed_proxy(group)) {
+        return std::unexpected(std::format("clear_fixed_proxy failed for group='{}'", group));
+    }
+    return {};
+}
+
+bool KernelEngine::promote_auto_selection(std::string_view group, std::string_view node) {
+    bool ext = false;
+    {
+        std::lock_guard lock(state_mu_);
+        ext = externally_attached_;
+        if (!running_ || ext) return false;
+    }
+    return kernel_.promote_auto_selection(group, node);
+}
+
 std::expected<uint32_t, std::string> KernelEngine::test_node_delay(
     std::string_view node, std::string_view test_url, uint32_t timeout_ms) {
     bool ext = false;
@@ -240,11 +260,23 @@ std::expected<uint32_t, std::string> KernelEngine::test_node_delay(
 }
 
 std::expected<ankerl::unordered_dense::map<std::string, uint32_t>, std::string>
-KernelEngine::test_group_delay(std::string_view group, std::string_view test_url, uint32_t timeout_ms) {
+KernelEngine::test_group_delay(
+    std::string_view group,
+    std::string_view test_url,
+    uint32_t timeout_ms,
+    DelayProgressCallback on_node_done) {
     bool ext = false;
     { std::lock_guard lock(state_mu_); ext = externally_attached_; if (!running_ && !ext) return std::unexpected(std::string("cproxy is not running")); }
-    if (ext) { auto api = create_rpc_client(); return api ? api->test_group_delay(group, test_url, timeout_ms) : std::unexpected(api.error()); }
-    auto res = kernel_.test_group_delay(group, test_url, timeout_ms);
+    if (ext) {
+        auto api = create_rpc_client();
+        if (!api) return std::unexpected(api.error());
+        auto res = api->test_group_delay(group, test_url, timeout_ms);
+        if (res && on_node_done) {
+            for (const auto& [name, ms] : *res) on_node_done(name, ms);
+        }
+        return res;
+    }
+    auto res = kernel_.test_group_delay(group, test_url, timeout_ms, std::move(on_node_done));
     if (!res) return std::unexpected(std::move(res.error()));
     ankerl::unordered_dense::map<std::string, uint32_t> delays;
     delays.reserve(res->size());
@@ -273,7 +305,7 @@ std::expected<domain::ProxiesSnapshot, std::string> KernelEngine::query_proxies(
             p.name, domain::ProxyNode{p.name, protocol_to_clash_str(p.protocol), p.udp, kernel_.cached_node_delay(p.name)});
     }
     for (const auto& g : live_groups) {
-        domain::ProxyGroup dg{g.name, to_domain_group_type(g.type), g.selected, g.proxies, g.name.starts_with("__cclash_")};
+        domain::ProxyGroup dg{g.name, to_domain_group_type(g.type), g.selected, g.proxies, g.hidden || g.name.starts_with("__cclash_"), g.fixed};
         snap.nodes.insert_or_assign(
             dg.name, domain::ProxyNode{dg.name, dg.group_type.as_display_str(), true, kernel_.cached_node_delay(dg.name)});
         snap.groups.push_back(std::move(dg));

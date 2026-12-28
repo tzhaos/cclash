@@ -717,7 +717,7 @@ void test_mcp_protocol_and_single_instance() {
     EXPECT_TRUE(init.has_value());
     EXPECT_EQ(init->at_or_null("result").at_or_null("protocolVersion").as_string(), "2024-11-05");
     EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("name").as_string(), "cclash");
-    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.2.2");
+    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.2.3");
 
     auto notif = handle_mcp_request(Value::object({
         {"jsonrpc", "2.0"}, {"method", "notifications/initialized"},
@@ -3391,30 +3391,143 @@ rules:
     ++g_passed;
 }
 
+void test_v023_fixed_region_pinning_and_streaming_delay() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+    using namespace cclash::infra;
+
+    // 1. Verify parse_proxies_json decodes Mihomo `fixed` field cleanly.
+    const std::string sample_json = R"({
+      "proxies": {
+        "固定地区": {
+          "type": "Fallback",
+          "now": "US-02",
+          "fixed": "US-02",
+          "all": ["US-01", "US-02"]
+        },
+        "US-01": {"type": "Hysteria2", "udp": true, "history": [{"delay": 110}]},
+        "US-02": {"type": "Hysteria2", "udp": true, "history": [{"delay": 95}]}
+      }
+    })";
+    auto parsed = json::parse_proxies_json(sample_json);
+    EXPECT_TRUE(parsed.has_value());
+    bool saw_fixed_json = false;
+    for (const auto& g : parsed->groups) {
+        if (g.name == "固定地区") {
+            EXPECT_TRUE(g.group_type.is_pinnable());
+            EXPECT_EQ(g.now, "US-02");
+            EXPECT_EQ(g.fixed, "US-02");
+            saw_fixed_json = true;
+        }
+    }
+    EXPECT_TRUE(saw_fixed_json);
+
+    // 2. Verify live KernelEngine pinning, streaming delay progress, and unpinning on 固定地区 (Fallback).
+    const std::string yaml = R"yaml(
+proxies:
+  - {name: "US-01", type: socks5, server: 198.51.100.1, port: 1080}
+  - {name: "US-02", type: socks5, server: 198.51.100.2, port: 1080}
+proxy-groups:
+  - {name: "节点选择", type: select, proxies: ["US-01", "US-02"]}
+rules:
+  - MATCH,节点选择
+)yaml";
+    TempDir tmp("v023_fixed_region_pin");
+    KernelStartRequest req;
+    req.data_dir = tmp.path;
+    req.profile_yaml = yaml;
+    req.settings.tun_enabled = false;
+    req.settings.system_proxy_enabled = false;
+    req.settings.mixed_port = 0;
+    req.settings.region_lock_scope = RegionLockScope::CurrentSubscription;
+    req.settings.region_lock_switch = RegionLockSwitchMode::FailoverOnly;
+    req.settings.sticky_target_region = "US";
+
+    KernelEngine kernel;
+    auto started = kernel.start(req);
+    EXPECT_TRUE(started.has_value());
+
+    auto snap1 = kernel.query_proxies();
+    EXPECT_TRUE(snap1.has_value());
+    const ProxyGroup* fixed_grp = nullptr;
+    for (const auto& g : snap1->groups) {
+        if (g.name == "固定地区") {
+            fixed_grp = &g;
+            break;
+        }
+    }
+    EXPECT_TRUE(fixed_grp != nullptr);
+    EXPECT_TRUE(fixed_grp->group_type.is_pinnable());
+    EXPECT_TRUE(fixed_grp->all.size() >= 2u);
+    EXPECT_TRUE(fixed_grp->fixed.empty());
+
+    const std::string target = fixed_grp->all[1];
+    auto sel = kernel.select_proxy("固定地区", target);
+    EXPECT_TRUE(sel.has_value());
+
+    auto snap2 = kernel.query_proxies();
+    EXPECT_TRUE(snap2.has_value());
+    bool pinned_ok = false;
+    for (const auto& g : snap2->groups) {
+        if (g.name == "固定地区") {
+            pinned_ok = (g.now == target && g.fixed == target);
+        }
+    }
+    EXPECT_TRUE(pinned_ok);
+
+    // Streaming progress callback must fire once per candidate in 固定地区.
+    std::atomic<std::size_t> progress_hits{0};
+    auto delays = kernel.test_group_delay(
+        "固定地区", "http://127.0.0.1:1/generate_204", 150u,
+        [&](std::string_view, std::optional<uint32_t>) {
+            progress_hits.fetch_add(1u, std::memory_order_relaxed);
+        });
+    EXPECT_TRUE(delays.has_value());
+    EXPECT_EQ(progress_hits.load(), fixed_grp->all.size());
+
+    // Clear pin restores auto selection mode.
+    auto clr = kernel.clear_fixed_proxy("固定地区");
+    EXPECT_TRUE(clr.has_value());
+    auto snap3 = kernel.query_proxies();
+    EXPECT_TRUE(snap3.has_value());
+    bool cleared_ok = false;
+    for (const auto& g : snap3->groups) {
+        if (g.name == "固定地区") {
+            cleared_ok = g.fixed.empty();
+        }
+    }
+    EXPECT_TRUE(cleared_ok);
+
+    kernel.stop();
+    ++g_passed;
+}
+
 #ifdef CCLASH_UNIFIED_TESTS
+class IsolatedTestHost final : public cclash::app::PlatformHost {
+public:
+    explicit IsolatedTestHost(std::filesystem::path dir) : dir_(std::move(dir)) {}
+    cclash::domain::TargetPlatform target_platform() const noexcept override {
+        return cclash::domain::TargetPlatform::Windows;
+    }
+    std::string_view update_asset_suffix() const noexcept override { return "windows-x64.exe"; }
+    std::filesystem::path data_dir() const override { return dir_; }
+    std::optional<std::filesystem::path> core_exe_path(
+        const std::filesystem::path&,
+        const std::optional<std::filesystem::path>&) const override {
+        return std::nullopt;
+    }
+    bool is_system_language_zh() const override { return true; }
+    bool wait_for_local_port(uint16_t, std::chrono::milliseconds) const override { return false; }
+
+private:
+    std::filesystem::path dir_;
+};
+
 void test_oobe_step1_next_auto_imports_checked_external_profiles() {
     using namespace cclash::app;
     using namespace cclash::domain;
     using namespace cclash::infra;
     using namespace cclash::ui;
-
-    class IsolatedTestHost final : public PlatformHost {
-    public:
-        explicit IsolatedTestHost(std::filesystem::path dir) : dir_(std::move(dir)) {}
-        TargetPlatform target_platform() const noexcept override { return TargetPlatform::Windows; }
-        std::string_view update_asset_suffix() const noexcept override { return "windows-x64.exe"; }
-        std::filesystem::path data_dir() const override { return dir_; }
-        std::optional<std::filesystem::path> core_exe_path(
-            const std::filesystem::path&,
-            const std::optional<std::filesystem::path>&) const override {
-            return std::nullopt;
-        }
-        bool is_system_language_zh() const override { return true; }
-        bool wait_for_local_port(uint16_t, std::chrono::milliseconds) const override { return false; }
-
-    private:
-        std::filesystem::path dir_;
-    };
 
     TempDir data_tmp("oobe_ext_data");
     TempDir ext_tmp("oobe_ext_verge");
@@ -3514,6 +3627,109 @@ items:
     controller.shutdown();
     ++g_passed;
 }
+
+void test_v024_antigravity_rules_and_delay_persistence() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+    using namespace cclash::ui;
+    using namespace cclash::app;
+
+    // 1. Verify Antigravity client processes & domains are unified in ai_cli -> 固定地区.
+    const std::string base_yaml = R"(
+proxies:
+  - { name: "JP-01", type: socks5, server: 198.51.100.1, port: 1080 }
+  - { name: "JP-02", type: socks5, server: 198.51.100.2, port: 1080 }
+proxy-groups:
+  - { name: "节点选择", type: select, proxies: [JP-01, JP-02] }
+rules:
+  - MATCH,节点选择
+)";
+    AppSettings st;
+    st.mixed_port = 0;
+    st.tun_enabled = false;
+    st.system_proxy_enabled = false;
+    st.sticky_target_region = "JP";
+    const std::string synth = synthesize_runtime_yaml(base_yaml, st, "127.0.0.1:0", "sec");
+    EXPECT_TRUE(synth.find("PROCESS-NAME,Antigravity.exe,固定地区") != std::string::npos);
+    EXPECT_TRUE(synth.find("PROCESS-NAME,language_server.exe,固定地区") != std::string::npos);
+    EXPECT_TRUE(synth.find("PROCESS-NAME,language_server_windows_x64.exe,固定地区") != std::string::npos);
+    EXPECT_TRUE(synth.find("DOMAIN-SUFFIX,cloudcode-pa.googleapis.com,固定地区") != std::string::npos);
+    EXPECT_TRUE(synth.find("DOMAIN-SUFFIX,antigravity.google,固定地区") != std::string::npos);
+    EXPECT_TRUE(synth.find("DOMAIN-SUFFIX,generativelanguage.googleapis.com,固定地区") != std::string::npos);
+
+    // 2. Verify speedtest delay cache (including timeout -> -1) persists across tab switches & proxy refreshes.
+    TempDir data_tmp("v024_delay_persist");
+    std::mutex vm_mu;
+    WorkbenchState latest_vm;
+    UiBridge bridge;
+    bridge.post_to_ui = [](std::function<void()> fn) { if (fn) fn(); };
+    bridge.apply_vm = [&](const WorkbenchState& vm) {
+        std::lock_guard lk(vm_mu);
+        latest_vm = vm;
+    };
+    bridge.is_system_dark = []() { return false; };
+
+    LaunchOptions opts;
+    opts.isolated = true;
+    SessionController controller(opts, std::move(bridge), std::make_unique<IsolatedTestHost>(data_tmp.path));
+    {
+        std::lock_guard lk(vm_mu);
+        latest_vm = controller.initial_vm();
+    }
+    auto cbs = controller.make_callbacks();
+
+    const auto wait_until = [&](auto&& pred, int timeout_ms) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            {
+                std::lock_guard lk(vm_mu);
+                if (pred(latest_vm)) return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        std::lock_guard lk(vm_mu);
+        return pred(latest_vm);
+    };
+
+    controller.on_local_yaml_imported("TestSub", base_yaml);
+    EXPECT_TRUE(wait_until([](const WorkbenchState& vm) {
+        if (!vm.core_running) return false;
+        for (const auto& g : vm.groups) {
+            for (const auto& n : g.nodes) {
+                if (n.name == "JP-01") return true;
+            }
+        }
+        return false;
+    }, 8000));
+
+    // Probe JP-01 (TEST-NET-2 times out within hard cap -> recorded as timeout = -1).
+    cbs.on_test_single_node("JP-01");
+    auto jp01_delay = [](const WorkbenchState& vm) -> std::int32_t {
+        for (const auto& g : vm.groups) {
+            for (const auto& n : g.nodes) {
+                if (n.name == "JP-01") return n.delay_ms;
+            }
+        }
+        return 0;
+    };
+    EXPECT_TRUE(wait_until([&](const WorkbenchState& vm) {
+        return jp01_delay(vm) == -1;
+    }, 8000));
+
+    // Switch pages and trigger refresh_proxies -> cached timeout (-1) MUST survive!
+    cbs.on_select_tab(UiTab::Profiles);
+    cbs.on_select_tab(UiTab::Overview);
+    cbs.on_select_tab(UiTab::Nodes);
+    cbs.on_refresh_proxies();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    {
+        std::lock_guard lk(vm_mu);
+        EXPECT_EQ(jp01_delay(latest_vm), -1);
+    }
+
+    controller.shutdown();
+    ++g_passed;
+}
 #endif
 
 } // namespace
@@ -3555,8 +3771,10 @@ int main() {
     test_w43_mainstream_website_prober();
     test_w48_favicon_cache_and_wic();
     test_v022_uu_remote_dns_policy_anytls_and_group_delay();
+    test_v023_fixed_region_pinning_and_streaming_delay();
 #ifdef CCLASH_UNIFIED_TESTS
     test_oobe_step1_next_auto_imports_checked_external_profiles();
+    test_v024_antigravity_rules_and_delay_persistence();
 #endif
     benchmark_yyjson_connections_and_unordered_dense();
 

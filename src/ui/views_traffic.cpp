@@ -892,7 +892,9 @@ cgui::AnyElement render_rules_view(
                            .px(px(12.0f))
                            .flex_shrink_0()
                            .rounded(px(7.0f))
-                           .bg(sel ? p.nav_active : transparent_black())
+                           .bg(animate_color(
+                               window, ElementId::indexed("__rl_cat_bg", static_cast<std::size_t>(cat)),
+                               sel ? p.nav_active : transparent_black(), std::chrono::milliseconds{145}))
                            .cursor_pointer()
                            .when(!sel, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
                            .on_click([cat, cb = cbs.on_set_builtin_category](const ClickEvent&, Window&, App&) {
@@ -1450,9 +1452,13 @@ cgui::AnyElement render_logs_view(
                                   .h(px(28.0f))
                                   .px(px(10.0f))
                                   .rounded(px(7.0f))
-                                  .bg(vm.logs_paused ? p.accent_soft : p.card)
+                                  .bg(animate_color(
+                                      window, ElementId::from_string("__logs_pause_bg"),
+                                      vm.logs_paused ? p.accent_soft : p.card, std::chrono::milliseconds{145}))
                                   .border_1()
-                                  .border_color(vm.logs_paused ? p.accent_border : p.card_border)
+                                  .border_color(animate_color(
+                                      window, ElementId::from_string("__logs_pause_bd"),
+                                      vm.logs_paused ? p.accent_border : p.card_border, std::chrono::milliseconds{145}))
                                   .cursor_pointer()
                                   .on_click([paused = vm.logs_paused, cb = cbs.on_toggle_logs_paused](
                                                 const ClickEvent&, Window&, App&) {

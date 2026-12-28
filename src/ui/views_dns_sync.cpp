@@ -159,7 +159,9 @@ cgui::AnyElement render_dns_view(
                                   .on_click([cb = cbs.on_dns_run_probe](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(render_icon(UiIcon::Bolt, p.on_accent, 13.5f))
+                                  .child(dns.probing_all
+                                             ? cclash_spinner("dns-spin-btn", 13.0f, 1.8f, p.on_accent)
+                                             : into_any_element(render_icon(UiIcon::Bolt, p.on_accent, 13.5f)))
                                   .child(text(dns.probing_all ? tr("测速中", "Testing") : tr("测速", "Test"))
                                              .size(px(11.5f))
                                              .weight(FontWeight::SemiBold)
@@ -199,7 +201,26 @@ cgui::AnyElement render_dns_view(
 
             AnyElement status_el;
             if (r.probing) {
-                status_el = status_pill(tr("测速中", "Testing"), p.accent_soft, p.accent, p.accent_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
+                status_el = into_any_element(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(4.5f))
+                        .h(px(20.0f))
+                        .px(px(7.0f))
+                        .flex_shrink_0()
+                        .rounded(px(5.0f))
+                        .bg(p.accent_soft)
+                        .border_1()
+                        .border_color(p.accent_border)
+                        .child(cclash_spinner("dns-spin-" + r.id, 10.5f, 1.55f, p.accent))
+                        .child(text(tr("测速中", "Testing"))
+                                   .size(px(10.0f))
+                                   .weight(FontWeight::SemiBold)
+                                   .color(p.accent)
+                                   .no_wrap()));
             } else if (r.polluted) {
                 status_el = status_pill(tr("受污染", "Polluted"), p.danger_bg, p.danger, p.danger_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
             } else if (r.delay_ms < 0) {
@@ -277,9 +298,13 @@ cgui::AnyElement render_dns_view(
                                         .h(px(18.0f))
                                         .flex_shrink_0()
                                         .rounded(px(5.0f))
-                                        .bg(r.enabled ? p.accent : p.card)
+                                        .bg(animate_color(
+                                            window, ElementId::from_string("__dns_chk_bg:" + r.id),
+                                            r.enabled ? p.accent : p.card, std::chrono::milliseconds{145}))
                                         .border_1()
-                                        .border_color(r.enabled ? p.accent : p.card_border)
+                                        .border_color(animate_color(
+                                            window, ElementId::from_string("__dns_chk_bd:" + r.id),
+                                            r.enabled ? p.accent : p.card_border, std::chrono::milliseconds{145}))
                                         .when(r.enabled, [&](auto& d) {
                                             d.child(render_icon(UiIcon::Check, p.on_accent, 11.0f));
                                         }))
@@ -536,11 +561,13 @@ cgui::AnyElement render_sync_view(
 
     sync_port_and_url_focus_commit(handles, cbs, window, app);
     (void)rl;
-    (void)window;
     (void)app;
 
     const auto& sp = vm.sync_page;
-    const Hsla dot_col = sp.connected ? p.success : (sp.configured ? p.warn : p.muted);
+    const Hsla dot_col = animate_color(
+        window, ElementId::from_string("__sync_dot_col"),
+        sp.connected ? p.success : (sp.configured ? p.warn : p.muted),
+        std::chrono::milliseconds{180});
     const std::string_view url_lbl =
         sp.url_display.empty() ? tr("未配置 · 点击连接", "Not set · Click to connect") : std::string_view{sp.url_display};
 
@@ -551,10 +578,11 @@ cgui::AnyElement render_sync_view(
                                int kind /* 0=subtle, 1=card_pull, 2=primary_accent */,
                                std::function<void()> fn) {
         const bool is_hov = (handles.sync_hovered_action == tooltip_key);
+        const bool show_spin = sp.busy && (kind == 1 || kind == 2);
         const Hsla btn_bg = (kind == 2)
                                 ? p.accent
-                                : ((kind == 1) ? (is_hov ? p.accent_soft : p.card) : p.subtle);
-        const Hsla btn_bd = (kind == 1 && is_hov) ? p.accent_border : p.card_border;
+                                : ((kind == 1) ? ((is_hov || show_spin) ? p.accent_soft : p.card) : p.subtle);
+        const Hsla btn_bd = (kind == 1 && (is_hov || show_spin)) ? p.accent_border : p.card_border;
         const Hsla ic_col = (kind == 2) ? p.on_accent : ((kind == 1) ? p.accent : p.text_secondary);
 
         auto btn = div()
@@ -582,7 +610,9 @@ cgui::AnyElement render_sync_view(
                        .on_click([fn = std::move(fn)](const ClickEvent&, Window&, App&) {
                            if (fn) fn();
                        })
-                       .child(render_icon(ic, ic_col, 15.0f));
+                       .child(show_spin
+                                  ? cclash_spinner("sync-spin-" + std::string(tooltip_key), 13.5f, 1.85f, ic_col)
+                                  : into_any_element(render_icon(ic, ic_col, 15.0f)));
         if (kind == 0) {
             btn.border_1().border_color(btn_bd).hover([hv = p.nav_active](auto& s) { s.bg(hv); });
         } else if (kind == 1) {
@@ -591,13 +621,17 @@ cgui::AnyElement render_sync_view(
             });
         }
 
+        const float tip_op = animate_float(
+            window, ElementId::from_string("__sync_tip:" + std::string(tooltip_key)),
+            is_hov ? 1.0f : 0.0f, std::chrono::milliseconds{115});
+
         auto wrap = div()
                         .relative()
                         .w(px(30.0f))
                         .h(px(30.0f))
                         .flex_shrink_0()
                         .child(std::move(btn));
-        if (is_hov) {
+        if (tip_op > 0.02f) {
             auto tip_pill = div()
                                 .flex()
                                 .items_center()
@@ -607,6 +641,8 @@ cgui::AnyElement render_sync_view(
                                 .rounded(px(6.0f))
                                 .bg(p.is_dark ? p.card : hex(0x181A1F))
                                 .when(p.is_dark, [&](auto& d) { d.border_1().border_color(p.card_border); })
+                                .opacity(tip_op)
+                                .paint_offset({px(0.0f), px((1.0f - tip_op) * 4.0f)})
                                 .child(text(tooltip_lbl)
                                            .size(px(11.0f))
                                            .weight(FontWeight::Medium)

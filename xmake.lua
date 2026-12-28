@@ -1,5 +1,5 @@
 set_project("cclash")
-set_version("0.2.2")
+set_version("0.2.3")
 set_xmakever("3.0.0")
 
 add_rules("mode.debug", "mode.release", "mode.releasedbg")

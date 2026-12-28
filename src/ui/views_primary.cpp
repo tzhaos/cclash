@@ -299,6 +299,12 @@ cgui::AnyElement render_overview_view(
                 if (cb) cb(static_cast<domain::ProxyMode>(idx));
             });
 
+        const Hsla sys_bg = animate_color(
+            window, ElementId::from_string("__ov_sys_bg"),
+            vm.system_proxy ? p.success_bg : p.subtle, std::chrono::milliseconds{155});
+        const Hsla sys_bd = animate_color(
+            window, ElementId::from_string("__ov_sys_bd"),
+            vm.system_proxy ? p.success_border : p.card_border, std::chrono::milliseconds{155});
         auto sys_pill = div()
                             .id("ov-pill-sysproxy")
                             .flex()
@@ -308,9 +314,9 @@ cgui::AnyElement render_overview_view(
                             .h(px(32.0f))
                             .px(px(12.0f))
                             .rounded(px(16.0f))
-                            .bg(vm.system_proxy ? p.success_bg : p.subtle)
+                            .bg(sys_bg)
                             .border_1()
-                            .border_color(vm.system_proxy ? p.success_border : p.card_border)
+                            .border_color(sys_bd)
                             .cursor_pointer()
                             .on_click([on = vm.system_proxy, cb = cbs.on_toggle_system_proxy](const ClickEvent&, Window&, App&) {
                                 if (cb) cb(!on);
@@ -322,6 +328,12 @@ cgui::AnyElement render_overview_view(
                                        .no_wrap())
                             .child(cclash_toggle(window, "ov-sw-sys", vm.system_proxy, p, p.success, cbs.on_toggle_system_proxy));
 
+        const Hsla tun_bg = animate_color(
+            window, ElementId::from_string("__ov_tun_bg"),
+            vm.tun_enabled ? p.accent_soft : p.subtle, std::chrono::milliseconds{155});
+        const Hsla tun_bd = animate_color(
+            window, ElementId::from_string("__ov_tun_bd"),
+            vm.tun_enabled ? p.accent_border : p.card_border, std::chrono::milliseconds{155});
         auto tun_pill = div()
                             .id("ov-pill-tun")
                             .flex()
@@ -331,9 +343,9 @@ cgui::AnyElement render_overview_view(
                             .h(px(32.0f))
                             .px(px(12.0f))
                             .rounded(px(16.0f))
-                            .bg(vm.tun_enabled ? p.accent_soft : p.subtle)
+                            .bg(tun_bg)
                             .border_1()
-                            .border_color(vm.tun_enabled ? p.accent_border : p.card_border)
+                            .border_color(tun_bd)
                             .cursor_pointer()
                             .on_click([on = vm.tun_enabled, cb = cbs.on_toggle_tun](const ClickEvent&, Window&, App&) {
                                 if (cb) cb(!on);
@@ -364,6 +376,29 @@ cgui::AnyElement render_overview_view(
         }
         takeover_right.child(std::move(sys_pill)).child(std::move(tun_pill)).child(std::move(mode_seg));
 
+        const bool is_live_active = vm.core_running && (vm.system_proxy || vm.tun_enabled);
+        auto status_badge_dot =
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(20.0f))
+                .h(px(20.0f))
+                .flex_shrink_0()
+                .rounded_full()
+                .bg(dot_col.with_alpha(0.18f))
+                .child(div().w(px(9.0f)).h(px(9.0f)).rounded_full().bg(dot_col));
+        AnyElement status_dot_el =
+            is_live_active
+                ? into_any_element(
+                      std::move(status_badge_dot)
+                          .with_animation(
+                              ElementId::from_string("__ov_live_halo"),
+                              Animation{std::chrono::milliseconds{2200}}.repeat().with_easing(
+                                  easing::pulsating_between(0.12f, 0.34f)),
+                              [dot_col](auto& d, float alpha) { d.bg(dot_col.with_alpha(alpha)); }))
+                : into_any_element(std::move(status_badge_dot));
+
         top_bar_card = into_any_element(
             div()
                 .flex()
@@ -385,16 +420,7 @@ cgui::AnyElement render_overview_view(
                            .gap(px(12.0f))
                            .flex_1()
                            .min_w(px(0.0f))
-                           .child(div()
-                                      .flex()
-                                      .items_center()
-                                      .justify_center()
-                                      .w(px(20.0f))
-                                      .h(px(20.0f))
-                                      .flex_shrink_0()
-                                      .rounded_full()
-                                      .bg(dot_col.with_alpha(0.18f))
-                                      .child(div().w(px(9.0f)).h(px(9.0f)).rounded_full().bg(dot_col)))
+                           .child(std::move(status_dot_el))
                            .child(text(status_title).size(px(15.0f)).weight(FontWeight::Bold).color(p.text).ellipsis()))
                 .child(std::move(takeover_right)));
     }
@@ -506,9 +532,12 @@ cgui::AnyElement render_overview_view(
                                   .on_click([cb = cbs.on_refresh_exit_ip](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f))));
+                                  .child(vm.refreshing_exit_ip
+                                             ? cclash_spinner("ov-spin-ip", 13.0f, 1.8f, p.accent)
+                                             : into_any_element(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f)))));
 
     const float qfrac = is_quota_dead ? 1.0f : std::clamp(vm.active_profile_quota_fraction, 0.0f, 1.0f);
+    const float anim_qfrac = animate_float(window, "__ov_qfrac", qfrac, std::chrono::milliseconds{220});
     const bool is_warn_q = (health_kind == domain::ProfileHealthKind::Warning);
     const Hsla qbar_col = is_quota_dead ? p.danger : (is_warn_q ? p.warn : p.accent);
     const Hsla qtxt_col = is_quota_dead ? p.danger : (is_warn_q ? p.warn : p.text_secondary);
@@ -551,7 +580,7 @@ cgui::AnyElement render_overview_view(
                        .rounded(px(3.0f))
                        .bg(is_quota_dead ? p.danger_bg : p.subtle)
                        .overflow_hidden()
-                       .child(div().h_full().w(pct(qfrac * 100.0f)).rounded(px(3.0f)).bg(qbar_col)))
+                       .child(div().h_full().w(pct(std::clamp(anim_qfrac, 0.0f, 1.0f) * 100.0f)).rounded(px(3.0f)).bg(qbar_col)))
             .child(text(vm.active_profile_quota_text)
                        .size(px(11.0f))
                        .weight((is_quota_dead || is_warn_q) ? FontWeight::SemiBold : FontWeight::Normal)
@@ -608,7 +637,9 @@ cgui::AnyElement render_overview_view(
                                       ev.stop_propagation();
                                       if (cb) cb();
                                   })
-                                  .child(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f))));
+                                  .child(vm.refreshing_profile
+                                             ? cclash_spinner("ov-spin-sub", 13.0f, 1.8f, p.accent)
+                                             : into_any_element(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f)))));
 
     auto chain_card =
         div()
@@ -637,6 +668,14 @@ cgui::AnyElement render_overview_view(
                         .child(std::move(chain_card));
 
     // Bottom Section: Policy Groups
+    const std::string ov_test_lbl =
+        vm.speedtest_running
+            ? ((vm.speedtest_total > 0)
+                   ? (std::string{tr("测速中 ", "Testing ")} + std::to_string(vm.speedtest_completed) + "/" +
+                      std::to_string(vm.speedtest_total))
+                   : std::string{tr("测速中", "Testing")})
+            : std::string{tr("测速")};
+
     auto pg_header =
         div()
             .flex()
@@ -657,20 +696,26 @@ cgui::AnyElement render_overview_view(
                                   .flex_row()
                                   .items_center()
                                   .justify_center()
-                                  .gap(px(5.0f))
+                                  .gap(px(6.0f))
                                   .h(px(28.0f))
                                   .px(px(12.0f))
                                   .rounded(px(7.0f))
-                                  .bg(p.card)
+                                  .bg(vm.speedtest_running ? p.accent_soft : p.card)
                                   .border_1()
-                                  .border_color(p.card_border)
+                                  .border_color(vm.speedtest_running ? p.accent_border : p.card_border)
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([cb = cbs.on_test_all_groups](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(render_icon(UiIcon::Bolt, p.accent, 14.0f))
-                                  .child(text(tr("测速")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()))
+                                  .child(vm.speedtest_running
+                                             ? cclash_spinner("ov-spin-test", 13.0f, 1.8f, p.accent)
+                                             : into_any_element(render_icon(UiIcon::Bolt, p.accent, 14.0f)))
+                                  .child(text(ov_test_lbl)
+                                             .size(px(12.0f))
+                                             .weight(vm.speedtest_running ? FontWeight::SemiBold : FontWeight::Medium)
+                                             .color(vm.speedtest_running ? p.accent : p.text)
+                                             .no_wrap()))
                        .child(div()
                                   .id("ov-all-nodes")
                                   .flex()
@@ -729,6 +774,12 @@ cgui::AnyElement render_overview_view(
                                   .color(latency_color(g.now_delay_ms, p))
                                   .no_wrap();
 
+        const Hsla card_bg = animate_color(
+            window, ElementId::from_string("__ov_gbg:" + g.name),
+            is_act ? p.accent_soft : p.card, std::chrono::milliseconds{155});
+        const Hsla card_bd = animate_color(
+            window, ElementId::from_string("__ov_gbd:" + g.name),
+            is_act ? p.accent : p.card_border, std::chrono::milliseconds{155});
         auto card = div()
                         .id(ElementId::from_string("ov-grp-" + g.name))
                         .animate_bounds()
@@ -741,9 +792,9 @@ cgui::AnyElement render_overview_view(
                         .px(px(14.0f))
                         .py(px(11.0f))
                         .rounded(px(11.0f))
-                        .bg(is_act ? p.accent_soft : p.card)
+                        .bg(card_bg)
                         .border_1()
-                        .border_color(is_act ? p.accent : p.card_border)
+                        .border_color(card_bd)
                         .cursor_pointer()
                         .hover([hv = is_act ? p.accent_soft : p.subtle.with_alpha(0.55f)](auto& s) { s.bg(hv); })
                         .on_click([gname = g.name, sel_grp = cbs.on_select_group, sel_tab = cbs.on_select_tab](
@@ -829,6 +880,14 @@ cgui::AnyElement render_nodes_view(
 
     const float search_w = std::clamp(rl.content_w * 0.215f, 136.0f, 240.0f);
 
+    const std::string nodes_test_lbl =
+        vm.speedtest_running
+            ? ((vm.speedtest_total > 0)
+                   ? (std::string{tr("测速中 ", "Testing ")} + std::to_string(vm.speedtest_completed) + "/" +
+                      std::to_string(vm.speedtest_total))
+                   : std::string{tr("测速中", "Testing")})
+            : std::string{tr("测速")};
+
     auto toolbar =
         div()
             .flex()
@@ -881,9 +940,15 @@ cgui::AnyElement render_nodes_view(
                                   .w(px(28.0f))
                                   .h(px(28.0f))
                                   .rounded(px(7.0f))
-                                  .bg(vm.hide_timeout_nodes ? p.accent_soft : p.card)
+                                  .bg(animate_color(
+                                      window, ElementId::from_string("__nd_hide_bg"),
+                                      vm.hide_timeout_nodes ? p.accent_soft : p.card,
+                                      std::chrono::milliseconds{145}))
                                   .border_1()
-                                  .border_color(vm.hide_timeout_nodes ? p.accent_border : p.card_border)
+                                  .border_color(animate_color(
+                                      window, ElementId::from_string("__nd_hide_bd"),
+                                      vm.hide_timeout_nodes ? p.accent_border : p.card_border,
+                                      std::chrono::milliseconds{145}))
                                   .cursor_pointer()
                                   .on_click([cur = vm.hide_timeout_nodes, cb = cbs.on_toggle_hide_timeout](
                                                 const ClickEvent&, Window&, App&) {
@@ -896,13 +961,16 @@ cgui::AnyElement render_nodes_view(
                                   .flex_row()
                                   .items_center()
                                   .justify_center()
-                                  .gap(px(5.0f))
+                                  .gap(px(6.0f))
                                   .h(px(28.0f))
                                   .px(px(12.0f))
                                   .rounded(px(7.0f))
                                   .bg(p.accent_soft)
                                   .border_1()
-                                  .border_color(p.accent_border)
+                                  .border_color(animate_color(
+                                      window, ElementId::from_string("__nd_test_bd"),
+                                      vm.speedtest_running ? p.accent : p.accent_border,
+                                      std::chrono::milliseconds{150}))
                                   .cursor_pointer()
                                   .on_click([grp = vm.selected_group, on_view = cbs.on_test_active_view,
                                              on_grp = cbs.on_test_group_latency](
@@ -910,8 +978,10 @@ cgui::AnyElement render_nodes_view(
                                       if (on_view) on_view();
                                       else if (on_grp) on_grp(grp);
                                   })
-                                  .child(render_icon(UiIcon::Bolt, p.accent, 14.0f))
-                                  .child(text(vm.speedtest_running ? tr("测速中", "Testing") : tr("测速"))
+                                  .child(vm.speedtest_running
+                                             ? cclash_spinner("nodes-spin-btn", 13.0f, 1.8f, p.accent)
+                                             : into_any_element(render_icon(UiIcon::Bolt, p.accent, 14.0f)))
+                                  .child(text(nodes_test_lbl)
                                              .size(px(11.5f))
                                              .weight(FontWeight::SemiBold)
                                              .color(p.accent)
@@ -995,6 +1065,9 @@ cgui::AnyElement render_nodes_view(
                     .ellipsis());
         }
 
+        const Hsla rail_bg = animate_color(
+            window, ElementId::indexed("__nd_rbg", i),
+            sel ? p.nav_active : transparent_black(), std::chrono::milliseconds{145});
         auto item = div()
                         .id(ElementId::indexed("nodes-rail-g", i))
                         .relative()
@@ -1007,7 +1080,7 @@ cgui::AnyElement render_nodes_view(
                         .gap(px(3.0f))
                         .flex_shrink_0()
                         .rounded(px(8.0f))
-                        .bg(sel ? p.nav_active : transparent_black())
+                        .bg(rail_bg)
                         .cursor_pointer()
                         .when(!sel, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
                         .on_click([gname = g.name, cb = cbs.on_select_group](const ClickEvent&, Window&, App&) {
@@ -1084,6 +1157,12 @@ cgui::AnyElement render_nodes_view(
         for (const auto& [code, cnt] : sticky_opts) {
             const bool act = domain::iequals(active_sticky, code);
             const std::string lbl = std::string{region_label_zh(code)} + " " + std::to_string(cnt);
+            const Hsla pill_bg = animate_color(
+                window, ElementId::from_string("__nd_stk_bg:" + code),
+                act ? p.accent_soft : p.card, std::chrono::milliseconds{145});
+            const Hsla pill_bd = animate_color(
+                window, ElementId::from_string("__nd_stk_bd:" + code),
+                act ? p.accent_border : p.card_border, std::chrono::milliseconds{145});
             pills_left.child(
                 div()
                     .id("nodes-sticky-" + code)
@@ -1095,10 +1174,11 @@ cgui::AnyElement render_nodes_view(
                     .h(px(26.0f))
                     .px(px(9.0f))
                     .rounded(px(13.0f))
-                    .bg(act ? p.accent_soft : p.card)
+                    .bg(pill_bg)
                     .border_1()
-                    .border_color(act ? p.accent_border : p.card_border)
+                    .border_color(pill_bd)
                     .cursor_pointer()
+                    .when(!act, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
                     .on_click([code, cb = cbs.on_set_sticky_target_region](const ClickEvent&, Window&, App&) {
                         if (cb) cb(code);
                     })
@@ -1117,12 +1197,45 @@ cgui::AnyElement render_nodes_view(
                        ? ("跨订阅守护 · " + std::to_string(std::max<std::uint32_t>(1u, vm.region_lock_sub_count)) + " 订阅")
                        : ("Cross-Sub · " + std::to_string(std::max<std::uint32_t>(1u, vm.region_lock_sub_count)) + " subs"))
                 : std::string{tr("当前订阅守护", "Current Sub Guard")};
+        auto sticky_right = div().flex().flex_row().items_center().gap(px(8.0f)).flex_shrink_0();
+        if (!active_grp->fixed_node.empty()) {
+            sticky_right.child(
+                div()
+                    .id("nodes-clear-fixed-sticky")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(24.0f))
+                    .px(px(9.0f))
+                    .rounded(px(6.0f))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.accent_border)
+                    .cursor_pointer()
+                    .hover([hv = p.accent_soft](auto& s) { s.bg(hv); })
+                    .on_click([gn = active_grp->name, cb = cbs.on_clear_fixed_node](const ClickEvent&, Window&, App&) {
+                        if (cb) cb(gn);
+                    })
+                    .child(text(tr("恢复自动", "Restore Auto"))
+                               .size(px(11.0f))
+                               .weight(FontWeight::SemiBold)
+                               .color(p.accent)
+                               .no_wrap()));
+        }
+        sticky_right.child(status_pill(scope_lbl, p.accent_soft, p.accent, p.accent_border, p, false, 24.0f, 9.0f, 6.0f, 11.0f));
         pills_row
             .child(std::move(pills_left))
-            .child(status_pill(scope_lbl, p.accent_soft, p.accent, p.accent_border, p, false, 24.0f, 9.0f, 6.0f, 11.0f));
+            .child(std::move(sticky_right));
     } else {
         auto make_flt_pill = [&](std::string_view id, std::string label, std::string code, bool act) {
             const bool has_flag = !code.empty();
+            const std::string anim_key = std::string(id);
+            const Hsla pill_bg = animate_color(
+                window, ElementId::from_string("__nd_flt_bg:" + anim_key),
+                act ? p.accent_soft : p.card, std::chrono::milliseconds{145});
+            const Hsla pill_bd = animate_color(
+                window, ElementId::from_string("__nd_flt_bd:" + anim_key),
+                act ? p.accent_border : p.card_border, std::chrono::milliseconds{145});
             auto pill = div()
                             .id(id)
                             .flex()
@@ -1133,10 +1246,11 @@ cgui::AnyElement render_nodes_view(
                             .h(px(26.0f))
                             .px(px(has_flag ? 9.0f : 10.0f))
                             .rounded(px(13.0f))
-                            .bg(act ? p.accent_soft : p.card)
+                            .bg(pill_bg)
                             .border_1()
-                            .border_color(act ? p.accent_border : p.card_border)
-                            .cursor_pointer();
+                            .border_color(pill_bd)
+                            .cursor_pointer()
+                            .when(!act, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); });
             if (has_flag) {
                 pill.child(region_flag(code, p, 15.0f, 11.0f));
             }
@@ -1167,6 +1281,32 @@ cgui::AnyElement render_nodes_view(
 
         pills_row.child(std::move(pills_left));
 
+        if (active_grp && active_grp->is_auto && !active_grp->fixed_node.empty()) {
+            pills_row.child(
+                div()
+                    .id("nodes-clear-fixed")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(26.0f))
+                    .px(px(10.0f))
+                    .flex_shrink_0()
+                    .rounded(px(7.0f))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.accent_border)
+                    .cursor_pointer()
+                    .hover([hv = p.accent_soft](auto& s) { s.bg(hv); })
+                    .on_click([gn = active_grp->name, cb = cbs.on_clear_fixed_node](const ClickEvent&, Window&, App&) {
+                        if (cb) cb(gn);
+                    })
+                    .child(text(tr("恢复自动", "Restore Auto"))
+                               .size(px(11.5f))
+                               .weight(FontWeight::SemiBold)
+                               .color(p.accent)
+                               .no_wrap()));
+        }
+
         const bool can_quick_lock =
             active_grp &&
             !active_grp->is_auto &&
@@ -1194,9 +1334,13 @@ cgui::AnyElement render_nodes_view(
                     .px(px(10.0f))
                     .flex_shrink_0()
                     .rounded(px(7.0f))
-                    .bg(is_locked ? p.accent_soft : p.card)
+                    .bg(animate_color(
+                        window, ElementId::from_string("__nd_qlk_bg"),
+                        is_locked ? p.accent_soft : p.card, std::chrono::milliseconds{145}))
                     .border_1()
-                    .border_color(is_locked ? p.accent_border : p.card_border)
+                    .border_color(animate_color(
+                        window, ElementId::from_string("__nd_qlk_bd"),
+                        is_locked ? p.accent_border : p.card_border, std::chrono::milliseconds{145}))
                     .cursor_pointer()
                     .on_click([target_reg, cb = cbs.on_toggle_primary_region_lock](const ClickEvent&, Window&, App&) {
                         if (cb) cb(target_reg);
@@ -1281,8 +1425,26 @@ cgui::AnyElement render_nodes_view(
 
         AnyElement delay_pill;
         if (is_testing) {
-            delay_pill = status_pill(
-                tr("测速中", "Testing"), p.accent_soft, p.accent, p.accent_border, p, false, 20.0f, 7.0f, 5.0f, 10.5f);
+            delay_pill = into_any_element(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.5f))
+                    .h(px(20.0f))
+                    .px(px(7.0f))
+                    .flex_shrink_0()
+                    .rounded(px(5.0f))
+                    .bg(p.accent_soft)
+                    .border_1()
+                    .border_color(p.accent_border)
+                    .child(cclash_spinner("nd-spin-" + n.name, 10.5f, 1.55f, p.accent))
+                    .child(text(tr("测速中", "Testing"))
+                               .size(px(10.0f))
+                               .weight(FontWeight::SemiBold)
+                               .color(p.accent)
+                               .no_wrap()));
         } else {
             auto delay_txt = text(format_delay(n.delay_ms))
                                  .size(px(10.5f))
@@ -1310,6 +1472,13 @@ cgui::AnyElement render_nodes_view(
                     .child(std::move(delay_txt)));
         }
 
+        const Hsla card_bg = animate_color(
+            window, ElementId::from_string("__nd_bg:" + n.name),
+            n.selected ? p.accent_soft : p.card, std::chrono::milliseconds{150});
+        const Hsla card_bd = animate_color(
+            window, ElementId::from_string("__nd_bd:" + n.name),
+            n.selected ? p.accent : p.card_border, std::chrono::milliseconds{150});
+
         auto card =
             div()
                 .id(ElementId::from_string("nd-card-" + n.name))
@@ -1323,9 +1492,9 @@ cgui::AnyElement render_nodes_view(
                 .px(px(10.0f))
                 .py(px(8.0f))
                 .rounded(px(9.0f))
-                .bg(n.selected ? p.accent_soft : p.card)
+                .bg(card_bg)
                 .border_1()
-                .border_color(n.selected ? p.accent : p.card_border)
+                .border_color(card_bd)
                 .cursor_pointer()
                 .hover([hv = n.selected ? p.accent_soft : p.subtle.with_alpha(0.55f)](auto& s) { s.bg(hv); })
                 .on_click([gname, nname = n.name, cb = cbs.on_select_node](const ClickEvent&, Window&, App&) {
@@ -1359,7 +1528,17 @@ cgui::AnyElement render_nodes_view(
                                           d.child(status_pill(tr("备用订阅", "Backup Sub"), p.subtle, p.text_secondary, p.card_border, p, false, 18.0f, 5.0f, 4.0f, 9.5f));
                                       })
                                       .child(std::move(delay_pill))));
-        node_cards.push_back(into_any_element(std::move(card)));
+        if (is_testing) {
+            node_cards.push_back(into_any_element(
+                std::move(card).with_animation(
+                    ElementId::from_string("__nd_pulse:" + n.name),
+                    Animation{std::chrono::milliseconds{1100}}.repeat().with_easing(easing::pulsating_between(0.32f, 0.92f)),
+                    [accent = p.accent](auto& d, float alpha) {
+                        d.border_color(accent.with_alpha(alpha));
+                    })));
+        } else {
+            node_cards.push_back(into_any_element(std::move(card)));
+        }
     }
     auto grid = responsive_grid(node_cols, px(12.0f), std::move(node_cards));
 
@@ -1380,21 +1559,28 @@ cgui::AnyElement render_nodes_view(
                             .child(std::move(pills_row))
                             .child(std::move(grid));
 
-    return into_any_element(
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(p.canvas)
-            .child(std::move(toolbar))
-            .child(div()
-                       .flex()
-                       .flex_row()
-                       .flex_1()
-                       .min_h(px(0.0f))
-                       .w_full()
-                       .child(std::move(rail))
-                       .child(std::move(right_canvas))));
+    auto nodes_root = div()
+                          .flex()
+                          .flex_col()
+                          .size_full()
+                          .bg(p.canvas)
+                          .child(std::move(toolbar));
+    if (vm.speedtest_running && vm.speedtest_total > 0) {
+        const float progress_frac =
+            static_cast<float>(vm.speedtest_completed) /
+            static_cast<float>(std::max<std::uint32_t>(1u, vm.speedtest_total));
+        nodes_root.child(cclash_progress_bar(
+            window, "nodes-speedtest-bar", progress_frac, 3.0f, p.accent_soft, p.accent, 0.0f));
+    }
+    nodes_root.child(div()
+                         .flex()
+                         .flex_row()
+                         .flex_1()
+                         .min_h(px(0.0f))
+                         .w_full()
+                         .child(std::move(rail))
+                         .child(std::move(right_canvas)));
+    return into_any_element(std::move(nodes_root));
 }
 
 // ============================================================================
@@ -1460,16 +1646,28 @@ cgui::AnyElement render_profiles_view(
                                   .h(px(28.0f))
                                   .px(px(12.0f))
                                   .rounded(px(7.0f))
-                                  .bg(p.card)
+                                  .bg(animate_color(
+                                      window, ElementId::from_string("__prof_updall_bg"),
+                                      vm.refreshing_all_profiles ? p.accent_soft : p.card,
+                                      std::chrono::milliseconds{150}))
                                   .border_1()
-                                  .border_color(p.card_border)
+                                  .border_color(animate_color(
+                                      window, ElementId::from_string("__prof_updall_bd"),
+                                      vm.refreshing_all_profiles ? p.accent_border : p.card_border,
+                                      std::chrono::milliseconds{150}))
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
                                   .on_click([cb = cbs.on_update_all_profiles](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f))
-                                  .child(text(tr("更新全部")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()))
+                                  .child(vm.refreshing_all_profiles
+                                             ? cclash_spinner("prof-spin-all", 13.0f, 1.8f, p.accent)
+                                             : into_any_element(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f)))
+                                  .child(text(vm.refreshing_all_profiles ? tr("更新中", "Updating") : tr("更新全部"))
+                                             .size(px(12.0f))
+                                             .weight(vm.refreshing_all_profiles ? FontWeight::SemiBold : FontWeight::Medium)
+                                             .color(vm.refreshing_all_profiles ? p.accent : p.text)
+                                             .no_wrap()))
                        .child(div()
                                   .id("prof-btn-import")
                                   .flex()
@@ -1546,7 +1744,32 @@ cgui::AnyElement render_profiles_view(
             {tr("备用"), domain::SubscriptionFusionRole::Backup},
             {tr("停用"), domain::SubscriptionFusionRole::Excluded},
         }};
+        std::size_t active_idx = 0;
+        for (std::size_t i = 0; i < opts.size(); ++i) {
+            if (pr.fusion_role == opts[i].second) {
+                active_idx = i;
+                break;
+            }
+        }
+        const float thumb_x = animate_float(
+            window, ElementId::from_string("__prof_rx:" + pr.id),
+            2.0f + static_cast<float>(active_idx) * 36.0f, std::chrono::milliseconds{155});
+        Hsla target_bg = p.accent;
+        Hsla target_bd = transparent_black();
+        if (pr.fusion_role == domain::SubscriptionFusionRole::Backup) {
+            target_bg = p.warn_bg;
+            target_bd = p.warning_border;
+        } else if (pr.fusion_role == domain::SubscriptionFusionRole::Excluded) {
+            target_bg = p.card;
+            target_bd = p.card_border;
+        }
+        const Hsla thumb_bg = animate_color(
+            window, ElementId::from_string("__prof_rbg:" + pr.id), target_bg, std::chrono::milliseconds{155});
+        const Hsla thumb_bd = animate_color(
+            window, ElementId::from_string("__prof_rbd:" + pr.id), target_bd, std::chrono::milliseconds{155});
+
         auto bar = div()
+                       .relative()
                        .flex()
                        .flex_row()
                        .items_center()
@@ -1556,43 +1779,48 @@ cgui::AnyElement render_profiles_view(
                        .rounded(px(6.0f))
                        .bg(p.subtle)
                        .border_1()
-                       .border_color(p.card_border);
+                       .border_color(p.card_border)
+                       .child(div()
+                                  .absolute()
+                                  .left(px(thumb_x))
+                                  .top(px(2.0f))
+                                  .bottom(px(2.0f))
+                                  .w(px(36.0f))
+                                  .rounded(px(4.5f))
+                                  .bg(thumb_bg)
+                                  .border_1()
+                                  .border_color(thumb_bd));
         for (const auto& [lbl, role] : opts) {
             const bool act = (pr.fusion_role == role);
-            Hsla bg = transparent_black();
-            std::optional<Hsla> bd;
             Hsla fg = p.muted;
             if (act && role == domain::SubscriptionFusionRole::Primary) {
-                bg = p.accent; fg = p.on_accent;
+                fg = p.on_accent;
             } else if (act && role == domain::SubscriptionFusionRole::Backup) {
-                bg = p.warn_bg; bd = p.warning_border; fg = p.warn;
+                fg = p.warn;
             } else if (act && role == domain::SubscriptionFusionRole::Excluded) {
-                bg = p.card; bd = p.card_border; fg = p.text_secondary;
+                fg = p.text_secondary;
             }
-            auto seg = div()
-                           .id(ElementId::indexed("prof-role-" + pr.id, static_cast<std::size_t>(role)))
-                           .flex()
-                           .items_center()
-                           .justify_center()
-                           .w(px(36.0f))
-                           .h_full()
-                           .rounded(px(4.5f))
-                           .bg(bg)
-                           .cursor_pointer()
-                           .on_click([id = pr.id, role, cb = cbs.on_set_profile_fusion_role](
-                                         const ClickEvent& ev, Window&, App&) {
-                               ev.stop_propagation();
-                               if (cb) cb(id, role);
-                           })
-                           .child(text(lbl)
-                                      .size(px(10.5f))
-                                      .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
-                                      .color(fg)
-                                      .no_wrap());
-            if (bd.has_value()) {
-                seg.border_1().border_color(*bd);
-            }
-            bar.child(std::move(seg));
+            bar.child(div()
+                          .id(ElementId::indexed("prof-role-" + pr.id, static_cast<std::size_t>(role)))
+                          .relative()
+                          .flex()
+                          .items_center()
+                          .justify_center()
+                          .w(px(36.0f))
+                          .h_full()
+                          .rounded(px(4.5f))
+                          .bg(transparent_black())
+                          .cursor_pointer()
+                          .on_click([id = pr.id, role, cb = cbs.on_set_profile_fusion_role](
+                                        const ClickEvent& ev, Window&, App&) {
+                              ev.stop_propagation();
+                              if (cb) cb(id, role);
+                          })
+                          .child(text(lbl)
+                                     .size(px(10.5f))
+                                     .weight(act ? FontWeight::SemiBold : FontWeight::Normal)
+                                     .color(fg)
+                                     .no_wrap()));
         }
         return into_any_element(std::move(bar));
     };
@@ -1668,7 +1896,18 @@ cgui::AnyElement render_profiles_view(
         if (grid_mode && is_inv) {
             actions.child(make_change_url_btn());
         }
+        const bool is_refreshing =
+            std::find(vm.refreshing_profile_ids.begin(), vm.refreshing_profile_ids.end(), pr.id) !=
+                vm.refreshing_profile_ids.end() ||
+            (pr.active && vm.refreshing_profile);
+
         if (!pr.is_local) {
+            const Hsla ref_bg = animate_color(
+                window, ElementId::from_string("__prof_ref_bg:" + pr.id),
+                is_refreshing ? p.accent_soft : p.subtle, std::chrono::milliseconds{145});
+            const Hsla ref_bd = animate_color(
+                window, ElementId::from_string("__prof_ref_bd:" + pr.id),
+                is_refreshing ? p.accent_border : transparent_black(), std::chrono::milliseconds{145});
             actions.child(div()
                               .id(ElementId::indexed("prof-ref", idx))
                               .flex()
@@ -1677,14 +1916,18 @@ cgui::AnyElement render_profiles_view(
                               .w(px(28.0f))
                               .h(px(28.0f))
                               .rounded(px(7.0f))
-                              .bg(p.subtle)
+                              .bg(ref_bg)
+                              .border_1()
+                              .border_color(ref_bd)
                               .cursor_pointer()
-                              .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
+                              .hover([hv = is_refreshing ? p.accent_soft : p.nav_active](auto& s) { s.bg(hv); })
                               .on_click([id = pr.id, cb = cbs.on_update_profile](const ClickEvent& ev, Window&, App&) {
                                   ev.stop_propagation();
                                   if (cb) cb(id);
                               })
-                              .child(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f)));
+                              .child(is_refreshing
+                                         ? cclash_spinner("prof-spin-" + pr.id, 13.5f, 1.85f, p.accent)
+                                         : into_any_element(render_icon(UiIcon::Refresh, p.text_secondary, 14.0f))));
         }
         actions.child(div()
                           .id(ElementId::indexed("prof-more", idx))
@@ -1719,7 +1962,11 @@ cgui::AnyElement render_profiles_view(
         }
         if (!is_inv && pr.quota_fraction >= 0.0f) {
             const float pct_w = std::clamp(pr.quota_fraction, 0.0f, 1.0f) * 100.0f;
-            const Hsla bar_col = is_dead ? p.danger : (is_low ? p.warn : p.accent);
+            const float anim_pct_w = animate_float(
+                window, ElementId::from_string("__prof_q:" + pr.id), pct_w, std::chrono::milliseconds{220});
+            const Hsla bar_col = animate_color(
+                window, ElementId::from_string("__prof_qcol:" + pr.id),
+                is_dead ? p.danger : (is_low ? p.warn : p.accent), std::chrono::milliseconds{180});
             const Hsla txt_col = is_dead ? p.danger : (is_low ? p.warn : p.text_secondary);
             quota_box
                 .child(div()
@@ -1729,7 +1976,7 @@ cgui::AnyElement render_profiles_view(
                            .rounded(px(3.0f))
                            .bg(is_dead ? p.danger_bg : p.subtle)
                            .overflow_hidden()
-                           .child(div().h_full().w(pct(pct_w)).rounded(px(3.0f)).bg(bar_col)))
+                           .child(div().h_full().w(pct(std::clamp(anim_pct_w, 0.0f, 100.0f))).rounded(px(3.0f)).bg(bar_col)))
                 .child(div()
                            .when(!grid_mode, [](auto& d) { d.w(px(98.0f)).flex().justify_end().flex_shrink_0(); })
                            .child(text(pr.quota_text)
@@ -1741,7 +1988,9 @@ cgui::AnyElement render_profiles_view(
             quota_box.child(make_change_url_btn());
         }
 
-        const Hsla card_bd = pr.active ? p.accent : (is_err ? p.danger_border : p.card_border);
+        const Hsla target_card_bd = pr.active ? p.accent : (is_err ? p.danger_border : p.card_border);
+        const Hsla card_bd = animate_color(
+            window, ElementId::from_string("__prof_bd:" + pr.id), target_card_bd, std::chrono::milliseconds{160});
         auto card = div()
                         .id(ElementId::from_string("prof-card-" + pr.id))
                         .animate_bounds()
@@ -1758,6 +2007,7 @@ cgui::AnyElement render_profiles_view(
                         .border_1()
                         .border_color(card_bd)
                         .cursor_pointer()
+                        .hover([hv = p.subtle.with_alpha(0.42f)](auto& s) { s.bg(hv); })
                         .on_click([id = pr.id, cb = cbs.on_activate_profile](const ClickEvent&, Window&, App&) {
                             if (cb) cb(id);
                         });

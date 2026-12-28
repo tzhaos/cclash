@@ -138,7 +138,9 @@ cgui::AnyElement render_stats_view(
 
     // 2) Band 1: Left Summary Card + Right 12-Bar Stacked Trend Card (equal width, h=136)
     const bool has_split_data = (st.proxy_bytes_text != "0 B" || st.direct_bytes_text != "0 B");
-    const float p_frac = has_split_data ? std::clamp(st.proxy_fraction, 0.0f, 1.0f) : 0.0f;
+    const float raw_p_frac = has_split_data ? std::clamp(st.proxy_fraction, 0.0f, 1.0f) : 0.0f;
+    const float p_frac = std::clamp(
+        animate_float(window, "__stats_p_frac", raw_p_frac, std::chrono::milliseconds{220}), 0.0f, 1.0f);
     const float d_frac = has_split_data ? std::clamp(1.0f - p_frac, 0.0f, 1.0f) : 0.0f;
 
     auto split_bar_canvas =

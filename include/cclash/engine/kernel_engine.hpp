@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -63,6 +64,12 @@ public:
     [[nodiscard]] std::expected<void, std::string> select_proxy(
         std::string_view group,
         std::string_view node);
+    [[nodiscard]] std::expected<void, std::string> clear_fixed_proxy(
+        std::string_view group);
+    bool promote_auto_selection(std::string_view group, std::string_view node);
+
+    using DelayProgressCallback =
+        std::function<void(std::string_view node, std::optional<uint32_t> delay_ms)>;
 
     [[nodiscard]] std::expected<uint32_t, std::string> test_node_delay(
         std::string_view node,
@@ -73,7 +80,8 @@ public:
     test_group_delay(
         std::string_view group,
         std::string_view test_url,
-        uint32_t timeout_ms);
+        uint32_t timeout_ms,
+        DelayProgressCallback on_node_done = {});
 
     [[nodiscard]] std::expected<domain::ProxiesSnapshot, std::string> query_proxies();
     [[nodiscard]] std::expected<std::vector<domain::RuleItem>, std::string> query_rules();

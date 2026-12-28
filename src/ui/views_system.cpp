@@ -139,8 +139,10 @@ cgui::AnyElement render_diagnostics_view(
                 .on_click([cb = cbs.on_run_diagnostics](const ClickEvent&, Window&, App&) {
                     if (cb) cb();
                 })
-                .child(render_icon(UiIcon::Refresh, recheck_primary ? p.on_accent : p.text_secondary, 14.0f))
-                .child(text(tr("重新诊断"))
+                .child(dg.running
+                           ? cclash_spinner("diag-spin-recheck", 13.0f, 1.8f, recheck_primary ? p.on_accent : p.accent)
+                           : into_any_element(render_icon(UiIcon::Refresh, recheck_primary ? p.on_accent : p.text_secondary, 14.0f)))
+                .child(text(dg.running ? tr("诊断中", "Running") : tr("重新诊断"))
                            .size(px(12.0f))
                            .weight(recheck_primary ? FontWeight::SemiBold : FontWeight::Medium)
                            .color(recheck_primary ? p.on_accent : p.text)
@@ -204,16 +206,25 @@ cgui::AnyElement render_diagnostics_view(
                            .gap(px(10.0f))
                            .flex_1()
                            .min_w(px(0.0f))
-                           .child(div()
-                                      .flex()
-                                      .items_center()
-                                      .justify_center()
-                                      .w(px(20.0f))
-                                      .h(px(20.0f))
-                                      .flex_shrink_0()
-                                      .rounded_full()
-                                      .bg(overall_col.with_alpha(0.18f))
-                                      .child(div().w(px(9.0f)).h(px(9.0f)).rounded_full().bg(overall_col)))
+                           .child(dg.running
+                                      ? div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(20.0f))
+                                            .h(px(20.0f))
+                                            .flex_shrink_0()
+                                            .child(cclash_spinner("diag-spin-hdr", 15.0f, 1.9f, p.accent))
+                                      : div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .w(px(20.0f))
+                                            .h(px(20.0f))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(overall_col.with_alpha(0.18f))
+                                            .child(div().w(px(9.0f)).h(px(9.0f)).rounded_full().bg(overall_col)))
                            .child(text(dg.headline)
                                       .size(px(14.5f))
                                       .weight(FontWeight::Bold)
@@ -295,6 +306,21 @@ cgui::AnyElement render_diagnostics_view(
                     if (is_err) {
                         return into_any_element(
                             text(ck.badge_text).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.danger).no_wrap());
+                    }
+                    if (ck.status == UiCheckStatus::Running) {
+                        return into_any_element(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(5.0f))
+                                .flex_shrink_0()
+                                .child(cclash_spinner("diag-ck-spin-" + ck.label, 11.0f, 1.6f, p.accent))
+                                .child(text(ck.badge_text.empty() ? std::string(tr("检测中", "Checking")) : ck.badge_text)
+                                           .size(px(11.5f))
+                                           .weight(FontWeight::Medium)
+                                           .color(p.accent)
+                                           .no_wrap()));
                     }
                     if (is_pending) {
                         return into_any_element(
@@ -483,8 +509,14 @@ cgui::AnyElement render_diagnostics_view(
             .on_click([cb = cbs.on_diag_probe_websites](const ClickEvent&, Window&, App&) {
                 if (cb) cb();
             })
-            .child(render_icon(UiIcon::Bolt, p.on_accent, 14.0f))
-            .child(text(tr("测速")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap());
+            .child(dg.websites_running
+                       ? cclash_spinner("diag-spin-sites", 13.0f, 1.8f, p.on_accent)
+                       : into_any_element(render_icon(UiIcon::Bolt, p.on_accent, 14.0f)))
+            .child(text(dg.websites_running ? tr("测速中", "Testing") : tr("测速"))
+                       .size(px(12.0f))
+                       .weight(FontWeight::SemiBold)
+                       .color(p.on_accent)
+                       .no_wrap());
 
     auto top_bar =
         div()
@@ -546,6 +578,9 @@ cgui::AnyElement render_diagnostics_view(
     for (std::size_t ci = 0; ci < kSiteCats.size(); ++ci) {
         const auto cat = kSiteCats[ci];
         const bool sel = (dg.site_category == cat);
+        const Hsla cat_bg = animate_color(
+            window, ElementId::indexed("__diag_cat_bg", ci),
+            sel ? p.nav_active : transparent_black(), std::chrono::milliseconds{145});
         auto row =
             div()
                 .id(ElementId::indexed("diag-site-cat", ci))
@@ -558,7 +593,7 @@ cgui::AnyElement render_diagnostics_view(
                 .px(px(14.0f))
                 .flex_shrink_0()
                 .rounded(px(7.0f))
-                .bg(sel ? p.nav_active : transparent_black())
+                .bg(cat_bg)
                 .cursor_pointer()
                 .when(!sel, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
                 .on_click([cat, cb = cbs.on_diag_set_site_category](const ClickEvent&, Window&, App&) {
@@ -638,15 +673,16 @@ cgui::AnyElement render_diagnostics_view(
                 case domain::WebsiteProbeStatus::Reachable: {
                     http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 200";
                     val_txt = std::format("{} ms", s->latency_ms);
-                    const bool fast = (s->latency_ms <= 150u);
-                    val_col = fast ? p.success : p.warn;
-                    bar_col = fast ? p.success : p.warn;
-                    if (fast) {
+                    val_col = latency_color(static_cast<std::int32_t>(s->latency_ms), p);
+                    bar_col = val_col;
+                    if (s->latency_ms <= 200u) {
                         bar_w = std::clamp(
-                            108.0f * (1.0f - static_cast<float>(s->latency_ms) / 260.0f), 38.0f, 98.0f);
+                            108.0f * (1.0f - static_cast<float>(s->latency_ms) / 360.0f), 48.0f, 100.0f);
+                    } else if (s->latency_ms <= 500u) {
+                        bar_w = std::clamp(
+                            108.0f * (0.68f - static_cast<float>(s->latency_ms - 200u) / 680.0f), 26.0f, 54.0f);
                     } else {
-                        bar_w = std::clamp(
-                            108.0f * (1.0f - static_cast<float>(s->latency_ms) / 480.0f), 26.0f, 54.0f);
+                        bar_w = 18.0f;
                     }
                     break;
                 }
@@ -671,6 +707,12 @@ cgui::AnyElement render_diagnostics_view(
                     break;
             }
 
+            const bool is_probing = (s->status == domain::WebsiteProbeStatus::Probing);
+            const float anim_bar_w = animate_float(
+                window, ElementId::from_string("__site_bw:" + s->id), bar_w, std::chrono::milliseconds{200});
+            const Hsla anim_tile_bd = animate_color(
+                window, ElementId::from_string("__site_bd:" + s->id),
+                is_probing ? p.accent_border : tile_border, std::chrono::milliseconds{160});
             auto card =
                 div()
                     .id(ElementId::from_string("diag-site-card-" + s->id))
@@ -683,7 +725,7 @@ cgui::AnyElement render_diagnostics_view(
                     .rounded(px(11.0f))
                     .bg(p.card)
                     .border_1()
-                    .border_color(tile_border)
+                    .border_color(anim_tile_bd)
                     .cursor_pointer()
                     .hover([hb = (tile_border == p.card_border) ? p.accent_border : tile_border](auto& st) {
                         st.border_color(hb);
@@ -722,7 +764,7 @@ cgui::AnyElement render_diagnostics_view(
                                .mt(px(7.0f))
                                .gap(px(6.0f))
                                .child(text(s->host).size(px(11.0f)).color(p.muted).ellipsis())
-                               .child(text(http_txt).size(px(10.0f)).color(http_col).no_wrap()))
+                               .child(text(http_txt).size(px(10.0f)).color(is_probing ? p.accent : http_col).no_wrap()))
                     .child(div()
                                .flex()
                                .flex_row()
@@ -737,14 +779,16 @@ cgui::AnyElement render_diagnostics_view(
                                           .rounded(px(2.25f))
                                           .bg(p.subtle)
                                           .overflow_hidden()
-                                          .when(bar_w > 0.0f, [&](auto& trk) {
-                                              trk.child(div().w(px(bar_w)).h_full().rounded(px(2.25f)).bg(bar_col));
+                                          .when(anim_bar_w > 0.5f, [&](auto& trk) {
+                                              trk.child(div().w(px(anim_bar_w)).h_full().rounded(px(2.25f)).bg(bar_col));
                                           }))
-                               .child(text(val_txt)
-                                          .size(px(13.0f))
-                                          .weight(FontWeight::Bold)
-                                          .color(val_col)
-                                          .no_wrap()));
+                               .child(is_probing
+                                          ? cclash_spinner("site-card-spin-" + s->id, 12.5f, 1.75f, p.accent)
+                                          : into_any_element(text(val_txt)
+                                                                 .size(px(13.0f))
+                                                                 .weight(FontWeight::Bold)
+                                                                 .color(val_col)
+                                                                 .no_wrap())));
 
             site_cards.push_back(into_any_element(std::move(card)));
         }
@@ -808,12 +852,15 @@ cgui::AnyElement render_diagnostics_view(
                 case domain::WebsiteProbeStatus::Reachable: {
                     http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 200";
                     val_txt = std::format("{} ms", s->latency_ms);
-                    const bool fast = (s->latency_ms <= 150u);
-                    val_col = fast ? p.success : p.warn;
-                    bar_col = fast ? p.success : p.warn;
-                    bar_w = fast
-                                ? std::clamp(54.0f * (1.0f - static_cast<float>(s->latency_ms) / 260.0f), 20.0f, 50.0f)
-                                : std::clamp(54.0f * (1.0f - static_cast<float>(s->latency_ms) / 480.0f), 14.0f, 26.0f);
+                    val_col = latency_color(static_cast<std::int32_t>(s->latency_ms), p);
+                    bar_col = val_col;
+                    if (s->latency_ms <= 200u) {
+                        bar_w = std::clamp(54.0f * (1.0f - static_cast<float>(s->latency_ms) / 360.0f), 24.0f, 50.0f);
+                    } else if (s->latency_ms <= 500u) {
+                        bar_w = std::clamp(54.0f * (0.68f - static_cast<float>(s->latency_ms - 200u) / 680.0f), 14.0f, 28.0f);
+                    } else {
+                        bar_w = 10.0f;
+                    }
                     break;
                 }
                 case domain::WebsiteProbeStatus::GeoRestricted:
@@ -921,8 +968,11 @@ cgui::AnyElement render_diagnostics_view(
                                       .rounded(px(2.0f))
                                       .bg(p.subtle)
                                       .overflow_hidden()
-                                      .when(bar_w > 0.0f, [&](auto& trk) {
-                                          trk.child(div().w(px(bar_w)).h_full().rounded(px(2.0f)).bg(bar_col));
+                                      .when(animate_float(window, ElementId::from_string("__site_lbw:" + s->id), bar_w, std::chrono::milliseconds{200}) > 0.5f, [&](auto& trk) {
+                                          const float abw = animate_float(
+                                              window, ElementId::from_string("__site_lbw:" + s->id),
+                                              bar_w, std::chrono::milliseconds{200});
+                                          trk.child(div().w(px(abw)).h_full().rounded(px(2.0f)).bg(bar_col));
                                       }))
                            .child(text(val_txt)
                                       .size(px(12.5f))
@@ -949,7 +999,9 @@ cgui::AnyElement render_diagnostics_view(
                                                     const ClickEvent&, Window&, App&) {
                                           if (cb) cb(sid);
                                       })
-                                      .child(render_icon(UiIcon::Restart, p.muted, 13.0f))));
+                                      .child((s->status == domain::WebsiteProbeStatus::Probing)
+                                                 ? cclash_spinner("site-row-spin-" + s->id, 12.0f, 1.7f, p.accent)
+                                                 : into_any_element(render_icon(UiIcon::Restart, p.muted, 13.0f)))));
 
             table.child(std::move(row));
         }
@@ -1556,6 +1608,7 @@ cgui::AnyElement render_settings_view(
                                       .color(p.success)
                                       .no_wrap())));
     } else {
+        const bool is_checking_upd = std::holds_alternative<domain::update_state::Checking>(st.update_state);
         const std::string_view upd_btn_lbl = std::visit(
             Overloaded{
                 [](const domain::update_state::Idle&) { return tr("检查更新"); },
@@ -1567,6 +1620,31 @@ cgui::AnyElement render_settings_view(
                 [](const domain::update_state::Failed&) { return tr("检查更新"); },
             },
             st.update_state);
+        AnyElement upd_btn_el =
+            is_checking_upd
+                ? into_any_element(
+                      div()
+                          .id("set-chk-upd")
+                          .flex()
+                          .flex_row()
+                          .items_center()
+                          .justify_center()
+                          .gap(px(5.0f))
+                          .min_w(px(74.0f))
+                          .h(px(26.0f))
+                          .px(px(10.0f))
+                          .flex_shrink_0()
+                          .rounded(px(6.0f))
+                          .bg(p.accent_soft)
+                          .border_1()
+                          .border_color(p.accent_border)
+                          .child(cclash_spinner("set-spin-upd", 12.0f, 1.7f, p.accent))
+                          .child(text(upd_btn_lbl)
+                                     .size(px(11.5f))
+                                     .weight(FontWeight::SemiBold)
+                                     .color(p.accent)
+                                     .no_wrap()))
+                : into_any_element(small_btn("set-chk-upd", upd_btn_lbl, true, cbs.on_check_update));
         app_version_ctrl = into_any_element(
             div()
                 .flex()
@@ -1574,7 +1652,7 @@ cgui::AnyElement render_settings_view(
                 .items_center()
                 .gap(px(10.0f))
                 .child(text(st.app_version).size(px(11.5f)).color(p.text_secondary).no_wrap())
-                .child(small_btn("set-chk-upd", upd_btn_lbl, true, cbs.on_check_update)));
+                .child(std::move(upd_btn_el)));
     }
 
     std::vector<std::pair<std::string_view, AnyElement>> rows_update;
@@ -1586,6 +1664,31 @@ cgui::AnyElement render_settings_view(
             st.app_update_interval_hours, st.auto_check_app_update, p,
             cbs.on_set_app_update_interval, cbs.on_set_auto_check_app_update,
             &handles.last_synced_app_upd_hours));
+    AnyElement geo_btn_el =
+        vm.geodata_updating
+            ? into_any_element(
+                  div()
+                      .id("set-geo-upd")
+                      .flex()
+                      .flex_row()
+                      .items_center()
+                      .justify_center()
+                      .gap(px(5.0f))
+                      .min_w(px(68.0f))
+                      .h(px(26.0f))
+                      .px(px(10.0f))
+                      .flex_shrink_0()
+                      .rounded(px(6.0f))
+                      .bg(p.accent_soft)
+                      .border_1()
+                      .border_color(p.accent_border)
+                      .child(cclash_spinner("set-spin-geo", 12.0f, 1.7f, p.accent))
+                      .child(text(tr("更新中", "Updating"))
+                                 .size(px(11.5f))
+                                 .weight(FontWeight::SemiBold)
+                                 .color(p.accent)
+                                 .no_wrap()))
+            : into_any_element(small_btn("set-geo-upd", tr("更新", "Update"), false, cbs.on_update_geodata));
     rows_update.emplace_back(
         tr("分流数据库"),
         into_any_element(
@@ -1595,7 +1698,7 @@ cgui::AnyElement render_settings_view(
                 .items_center()
                 .gap(px(10.0f))
                 .child(text(st.geo_version).size(px(11.5f)).color(p.muted).no_wrap())
-                .child(small_btn("set-geo-upd", tr("更新", "Update"), false, cbs.on_update_geodata))));
+                .child(std::move(geo_btn_el))));
     rows_update.emplace_back(
         tr("自动更新数据库"),
         hourly_schedule_control(

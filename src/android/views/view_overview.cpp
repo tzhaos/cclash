@@ -38,7 +38,7 @@ using cclash::i18n::tr;
 Hsla latency_color(std::int32_t ms, const ui::UiPalette& p) noexcept {
     if (ms < 0) return p.danger;
     if (ms == 0) return p.muted;
-    return ms < 100 ? p.success : (ms < 260 ? p.warn : p.danger);
+    return ms <= 200 ? p.success : (ms <= 500 ? p.warn : p.danger);
 }
 
 std::string format_delay(std::int32_t ms) {

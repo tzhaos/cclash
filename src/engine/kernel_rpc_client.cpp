@@ -214,6 +214,12 @@ std::expected<void, std::string> KernelRpcClient::select_proxy(
     return send_json_no_body("PUT", path, infra::json::Value::object({{"name", std::string(node)}}));
 }
 
+std::expected<void, std::string> KernelRpcClient::clear_fixed_proxy(
+    std::string_view group) const {
+    const std::string path = std::format("/proxies/{}", percent_encode_path_segment(group));
+    return delete_req(path);
+}
+
 std::expected<uint32_t, std::string> KernelRpcClient::test_node_delay(
     std::string_view node,
     std::string_view test_url,

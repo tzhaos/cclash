@@ -62,6 +62,7 @@ struct UiGroupItem {
     bool is_auto = false;
     bool is_managed = false;
     std::vector<UiNodeCard> nodes;
+    std::string fixed_node;    // Non-empty when an auto group (URLTest/Fallback) has a manual pin
 };
 
 struct UiExternalProfileItem {
@@ -338,7 +339,7 @@ struct UiSettingsState {
     std::string webdav_username;
 
     std::string geo_version = "2026-12";
-    std::string app_version = "cclash v0.2.2";
+    std::string app_version = "cclash v0.2.3";
     std::string kernel_version = "cproxy 1.0.0";
     domain::UpdateLifecycle update_state = domain::update_state::Idle{};
     std::optional<domain::ReleaseUpdateInfo> last_update_info;
@@ -449,6 +450,11 @@ struct WorkbenchState {
     bool hide_timeout_nodes = false;
     std::string nodes_search;
     bool speedtest_running = false;
+    std::uint32_t speedtest_total = 0;
+    std::uint32_t speedtest_completed = 0;
+    std::string speedtest_group;
+    bool refreshing_exit_ip = false;
+    bool refreshing_profile = false;
     std::vector<std::string> testing_nodes;
     std::vector<UiGroupItem> groups;
     std::vector<std::pair<std::string, std::size_t>> sticky_regions; // (region_code, node_count)
@@ -511,6 +517,11 @@ struct WorkbenchState {
     UiModalState modal;
     UiContextMenuState context_menu;
     UiToast toast;
+
+    // Fine-grained busy indicators for UI motion feedback
+    std::vector<std::string> refreshing_profile_ids;
+    bool refreshing_all_profiles = false;
+    bool geodata_updating = false;
 };
 
 struct WorkbenchCallbacks {
@@ -545,6 +556,7 @@ struct WorkbenchCallbacks {
     // Nodes & Policy Groups
     std::function<void(std::string)> on_select_group;
     std::function<void(std::string, std::string)> on_select_node;
+    std::function<void(std::string)> on_clear_fixed_node;
     std::function<void(std::string)> on_set_region_filter;
     std::function<void()> on_cycle_sort_mode;
     std::function<void(bool)> on_toggle_hide_timeout;

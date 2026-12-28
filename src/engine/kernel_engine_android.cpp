@@ -108,6 +108,15 @@ std::expected<void, std::string> KernelEngine::select_proxy(std::string_view gro
     return api ? api->select_proxy(group, node) : std::unexpected(api.error());
 }
 
+std::expected<void, std::string> KernelEngine::clear_fixed_proxy(std::string_view group) {
+    auto api = create_rpc_client();
+    return api ? api->clear_fixed_proxy(group) : std::unexpected(api.error());
+}
+
+bool KernelEngine::promote_auto_selection(std::string_view, std::string_view) {
+    return false;
+}
+
 std::expected<uint32_t, std::string> KernelEngine::test_node_delay(
     std::string_view node, std::string_view test_url, uint32_t timeout_ms) {
     auto api = create_rpc_client();
@@ -115,9 +124,18 @@ std::expected<uint32_t, std::string> KernelEngine::test_node_delay(
 }
 
 std::expected<ankerl::unordered_dense::map<std::string, uint32_t>, std::string>
-KernelEngine::test_group_delay(std::string_view group, std::string_view test_url, uint32_t timeout_ms) {
+KernelEngine::test_group_delay(
+    std::string_view group,
+    std::string_view test_url,
+    uint32_t timeout_ms,
+    DelayProgressCallback on_node_done) {
     auto api = create_rpc_client();
-    return api ? api->test_group_delay(group, test_url, timeout_ms) : std::unexpected(api.error());
+    if (!api) return std::unexpected(api.error());
+    auto res = api->test_group_delay(group, test_url, timeout_ms);
+    if (res && on_node_done) {
+        for (const auto& [name, ms] : *res) on_node_done(name, ms);
+    }
+    return res;
 }
 
 std::expected<domain::ProxiesSnapshot, std::string> KernelEngine::query_proxies() {

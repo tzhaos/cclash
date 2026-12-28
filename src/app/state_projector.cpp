@@ -794,14 +794,29 @@ void project_groups(
         ug.is_auto = (g.group_type.kind == ProxyGroupTypeKind::UrlTest ||
                       g.group_type.kind == ProxyGroupTypeKind::Fallback ||
                       g.group_type.kind == ProxyGroupTypeKind::LoadBalance);
+        ug.fixed_node = g.fixed;
 
         const std::string resolved_now =
             (g.now == "__cclash_primary_lock__" && !primary_lock_now.empty()) ? primary_lock_now : g.now;
         const auto now_san = sanitize_display_name(resolved_now);
         ug.now_node = now_san.display_name.empty() ? resolved_now : now_san.display_name;
         ug.now_region_code = now_san.region_badge.empty() ? classify_region(resolved_now) : now_san.region_badge;
-        if (auto it = snap.nodes.find(resolved_now); it != snap.nodes.end() && it->second.delay_ms) {
-            ug.now_delay_ms = static_cast<std::int32_t>(*it->second.delay_ms);
+
+        // Resolve delay through nested groups so group cards/rails reflect the active leaf node
+        // and accurately map 0u -> -1 (timeout) instead of losing it to "--".
+        std::string cur_delay_key = resolved_now;
+        for (std::size_t depth = 0; depth <= snap.groups.size(); ++depth) {
+            if (auto it = snap.nodes.find(cur_delay_key); it != snap.nodes.end() && it->second.delay_ms.has_value()) {
+                ug.now_delay_ms = (*it->second.delay_ms == 0u)
+                                      ? -1
+                                      : static_cast<std::int32_t>(*it->second.delay_ms);
+                break;
+            }
+            const auto git = std::find_if(snap.groups.begin(), snap.groups.end(), [&](const ProxyGroup& sub) {
+                return sub.name == cur_delay_key;
+            });
+            if (git == snap.groups.end() || git->now.empty() || git->now == cur_delay_key) break;
+            cur_delay_key = git->now;
         }
 
         ug.nodes.reserve(g.all.size());

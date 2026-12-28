@@ -189,7 +189,7 @@ std::expected<PreparedWinHttp, HttpError> open_and_send_winhttp(const HttpReques
         path_and_query.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     }
 
-    std::wstring user_agent = L"cclash/0.2.2";
+    std::wstring user_agent = L"cclash/0.2.3";
     for (const auto& [k, v] : req.headers) {
         if (domain::iequals(k, "User-Agent")) {
             user_agent = utf8_to_wide(v);
@@ -317,7 +317,7 @@ cbase::HttpRequest to_cbase_http_request(const HttpRequest& req) {
     cbase::HttpRequest out{};
     out.method = req.method.empty() ? "GET" : req.method;
     out.url = req.url;
-    out.user_agent = "cclash/0.2.2";
+    out.user_agent = "cclash/0.2.3";
     out.body = req.body;
     out.timeout_ms = req.timeout_ms;
     out.allow_loopback_http = !req.https_only;

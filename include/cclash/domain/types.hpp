@@ -943,6 +943,11 @@ struct ProxyGroupType {
     [[nodiscard]] constexpr bool is_selectable() const noexcept {
         return kind == ProxyGroupTypeKind::Selector;
     }
+    [[nodiscard]] constexpr bool is_pinnable() const noexcept {
+        return kind == ProxyGroupTypeKind::Selector ||
+               kind == ProxyGroupTypeKind::UrlTest ||
+               kind == ProxyGroupTypeKind::Fallback;
+    }
     [[nodiscard]] bool operator==(const ProxyGroupType&) const = default;
 };
 
@@ -952,6 +957,7 @@ struct ProxyGroup {
     std::string now;
     std::vector<std::string> all;
     bool hidden = false;
+    std::string fixed;
 
     [[nodiscard]] bool operator==(const ProxyGroup&) const = default;
 };

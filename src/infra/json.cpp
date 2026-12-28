@@ -499,6 +499,7 @@ std::expected<domain::ProxiesSnapshot, std::string> parse_proxies_json(std::stri
             grp.group_type = domain::ProxyGroupType::from_api_str(raw_type);
             grp.now = yy_str(yyjson_obj_get(val, "now"));
             grp.hidden = yy_bool(yyjson_obj_get(val, "hidden"), false);
+            grp.fixed = yy_str(yyjson_obj_get(val, "fixed"));
             grp.all.reserve(yyjson_arr_size(all_arr));
             size_t ai = 0;
             size_t am = 0;

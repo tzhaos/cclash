@@ -236,6 +236,20 @@ void sync_port_and_url_focus_commit(
     std::string peak_label,
     const UiPalette& pal,
     bool flat_danger = false);
+[[nodiscard]] cgui::AnyElement cclash_spinner(
+    std::string_view id,
+    float size,
+    float thickness,
+    cgui::Hsla color,
+    std::optional<cgui::Hsla> track_color = std::nullopt);
+[[nodiscard]] cgui::AnyElement cclash_progress_bar(
+    cgui::Window& window,
+    std::string_view id,
+    float fraction,
+    float height,
+    cgui::Hsla track_col,
+    cgui::Hsla fill_col,
+    float radius = 2.0f);
 
 // onboarding_oobe.cpp
 [[nodiscard]] cgui::AnyElement render_onboarding(

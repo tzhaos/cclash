@@ -6,6 +6,7 @@
 #include <chrono>
 #include <filesystem>
 #include <format>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -86,7 +87,7 @@ public:
     std::string_view update_asset_suffix() const noexcept override { return "android-arm64-v8a.apk"; }
     std::filesystem::path data_dir() const override {
         static const cbase::AppIdentity kId{
-            "cclash", "cclash", "ArtCraft", "0.2.2",
+            "cclash", "cclash", "ArtCraft", "0.2.3",
             "cclash", "cclash-setup", "cclash", "portable.txt",
             cbase::AppIdentity::make_magic("CCSETUP2")};
         return cbase::resolve_app_data_dir(kId);
@@ -142,6 +143,14 @@ struct SessionController::Impl {
     std::optional<std::filesystem::path> pending_update_on_exit_installer;
     std::atomic<bool> live_update_triggered{false};
     ProxiesSnapshot proxies_snap;
+    struct CachedNodeDelay {
+        std::uint32_t delay_ms = 0; // 0 = timeout, >0 = measured ms
+        std::chrono::steady_clock::time_point updated_at{};
+    };
+    static constexpr auto kNodeDelayCacheTtl = std::chrono::minutes{15};
+    ankerl::unordered_dense::map<std::string, CachedNodeDelay> node_delay_cache;
+    std::atomic<std::uint64_t> speedtest_gen{0};
+    std::atomic<bool> fixed_region_healing{false};
     std::optional<ConnectionsSnapshot> last_connections_snap;
     std::optional<DiagnosisReport> last_diag_report;
     bool favicons_fetching = false;
@@ -169,7 +178,7 @@ struct SessionController::Impl {
     StatsDimension stats_dimension = StatsDimension::App;
     StatsSortBy stats_sort_by = StatsSortBy::TotalDesc;
     std::string stats_search;
-    TaskRunner pool{4};
+    TaskRunner pool{6};
 
     std::mutex ws_mu;
     std::shared_ptr<std::atomic<bool>> ws_cancel;
@@ -401,6 +410,53 @@ struct SessionController::Impl {
                     card.category = t.category;
                     card.overseas = t.overseas;
                     break;
+                }
+            }
+        }
+    }
+
+    [[nodiscard]] std::string delay_cache_key_locked(std::string_view node_name) const {
+        const std::string_view pid = settings.active_profile_id
+                                         ? std::string_view{*settings.active_profile_id}
+                                         : std::string_view{};
+        std::string key;
+        key.reserve(pid.size() + 1u + node_name.size());
+        key.append(pid);
+        key.push_back('\x1f');
+        key.append(node_name);
+        return key;
+    }
+
+    void prune_delay_cache_locked(std::chrono::steady_clock::time_point now) {
+        for (auto it = node_delay_cache.begin(); it != node_delay_cache.end(); ) {
+            if (now - it->second.updated_at > kNodeDelayCacheTtl) {
+                it = node_delay_cache.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    void record_node_delay_locked(
+        std::string_view node_name,
+        std::optional<std::uint32_t> delay_ms,
+        std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
+        if (node_name.empty() || node_name == "REJECT" || node_name == "REJECT-DROP") return;
+        prune_delay_cache_locked(now);
+        const std::uint32_t stored = delay_ms ? *delay_ms : 0u;
+        node_delay_cache.insert_or_assign(delay_cache_key_locked(node_name), CachedNodeDelay{stored, now});
+    }
+
+    void apply_cached_delays_locked(ProxiesSnapshot& snap) {
+        const auto now = std::chrono::steady_clock::now();
+        prune_delay_cache_locked(now);
+        for (auto& [name, node] : snap.nodes) {
+            const std::string key = delay_cache_key_locked(name);
+            if (node.delay_ms.has_value() && *node.delay_ms > 0u) {
+                node_delay_cache.insert_or_assign(key, CachedNodeDelay{*node.delay_ms, now});
+            } else if (!node.delay_ms.has_value()) {
+                if (auto it = node_delay_cache.find(key); it != node_delay_cache.end()) {
+                    node.delay_ms = it->second.delay_ms;
                 }
             }
         }
@@ -690,17 +746,19 @@ struct SessionController::Impl {
                         (void)traffic_stats.save_if_dirty(stats_path);
                     }
 
-                    std::lock_guard lk(mu);
-                    vm.active_connections_count = static_cast<std::uint32_t>(snap->connections.size());
-                    vm.total_traffic = format_bytes(snap->download_total + snap->upload_total);
-                    if (vm.active_tab == UiTab::Stats && now - last_stats_ui >= std::chrono::seconds(1)) {
-                        last_stats_ui = now;
-                        refresh_stats_vm_locked();
-                    }
-                    if (!vm.connections_paused) {
-                        const bool loc_zh = settings.localize_terms && is_zh();
-                        vm.connections = project_connections(*snap, loc_zh);
-                        last_connections_snap = std::move(*snap);
+                    {
+                        std::lock_guard lk(mu);
+                        vm.active_connections_count = static_cast<std::uint32_t>(snap->connections.size());
+                        vm.total_traffic = format_bytes(snap->download_total + snap->upload_total);
+                        if (vm.active_tab == UiTab::Stats && now - last_stats_ui >= std::chrono::seconds(1)) {
+                            last_stats_ui = now;
+                            refresh_stats_vm_locked();
+                        }
+                        if (!vm.connections_paused) {
+                            const bool loc_zh = settings.localize_terms && is_zh();
+                            vm.connections = project_connections(*snap, loc_zh);
+                            last_connections_snap = std::move(*snap);
+                        }
                     }
                     schedule_ui_sync();
                 });
@@ -801,9 +859,73 @@ struct SessionController::Impl {
                 }
             }
 
+            std::string heal_group;
             {
                 std::lock_guard lk(mu);
                 proxies_snap = std::move(*fetched);
+                apply_cached_delays_locked(proxies_snap);
+                rebuild_groups_locked();
+                if (!options.isolated && !options.capture_png.has_value() && !vm.speedtest_running) {
+                    for (const auto& g : proxies_snap.groups) {
+                        const bool is_auto = (g.group_type.kind == ProxyGroupTypeKind::Fallback ||
+                                              g.group_type.kind == ProxyGroupTypeKind::UrlTest);
+                        if (g.name == "固定地区" && is_auto && g.fixed.empty() && g.all.size() > 1u) {
+                            const auto it = proxies_snap.nodes.find(g.now);
+                            const bool now_known_live =
+                                (it != proxies_snap.nodes.end() && it->second.delay_ms.has_value() &&
+                                 *it->second.delay_ms > 0u);
+                            if (!now_known_live) {
+                                heal_group = g.name;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            schedule_ui_sync();
+            if (!heal_group.empty()) {
+                auto_heal_fixed_region_async(std::move(heal_group));
+            }
+        });
+    }
+
+    void auto_heal_fixed_region_async(std::string group_name) {
+        if (fixed_region_healing.exchange(true, std::memory_order_acq_rel)) return;
+        pool.post([this, alive_tok = alive, group_name = std::move(group_name)]() {
+            struct HealGuard {
+                std::atomic<bool>& flag;
+                ~HealGuard() { flag.store(false, std::memory_order_release); }
+            } guard{fixed_region_healing};
+            if (!alive_tok->load(std::memory_order_acquire) ||
+                shutting_down.load(std::memory_order_acquire) ||
+                !kernel.is_running()) {
+                return;
+            }
+            std::string url;
+            std::uint32_t timeout = 3000u;
+            {
+                std::lock_guard lk(mu);
+                url = settings.latency_test_url;
+                timeout = std::min<std::uint32_t>(settings.latency_timeout_ms, 3000u);
+            }
+            auto on_done = [this, alive_tok](std::string_view member, std::optional<std::uint32_t> delay_ms) {
+                if (!alive_tok->load(std::memory_order_acquire)) return;
+                const std::string mname(member);
+                std::lock_guard lk(mu);
+                record_node_delay_locked(mname, delay_ms);
+                if (auto it = proxies_snap.nodes.find(mname); it != proxies_snap.nodes.end()) {
+                    it->second.delay_ms = delay_ms ? *delay_ms : 0u;
+                }
+            };
+            auto res = kernel.test_group_delay(group_name, url, timeout, std::move(on_done));
+            if (!res || !alive_tok->load(std::memory_order_acquire)) return;
+            if (auto fresh = kernel.query_proxies()) {
+                std::lock_guard lk(mu);
+                for (const auto& [name, ms] : *res) {
+                    record_node_delay_locked(name, ms);
+                }
+                proxies_snap = std::move(*fresh);
+                apply_cached_delays_locked(proxies_snap);
                 rebuild_groups_locked();
             }
             schedule_ui_sync();
@@ -1020,6 +1142,7 @@ struct SessionController::Impl {
     void refresh_exit_ip_async() {
         {
             std::lock_guard lk(mu);
+            vm.refreshing_exit_ip = true;
             vm.exit_ip_text = std::string(tr("检测中...", "Probing..."));
         }
         schedule_ui_sync();
@@ -1033,6 +1156,7 @@ struct SessionController::Impl {
             auto res = probe_exit_ip(port);
             {
                 std::lock_guard lk(mu);
+                vm.refreshing_exit_ip = false;
                 vm.exit_ip_text = res ? res->compact_label() : std::string(tr("获取失败", "Probe failed"));
             }
             schedule_ui_sync();
@@ -1040,6 +1164,12 @@ struct SessionController::Impl {
     }
 
     void update_geodata_now_async() {
+        {
+            std::lock_guard lk(mu);
+            if (vm.geodata_updating) return;
+            vm.geodata_updating = true;
+        }
+        schedule_ui_sync();
         pool.post([this, alive_tok = alive]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
             std::filesystem::path dir;
@@ -1050,6 +1180,11 @@ struct SessionController::Impl {
                 port = settings.mixed_port;
             }
             auto r = update_geodata_files(dir, port);
+            {
+                std::lock_guard lk(mu);
+                vm.geodata_updating = false;
+            }
+            schedule_ui_sync();
             if (!r) show_toast(r.error(), true);
             else show_toast(std::string(tr("Geo 数据库更新完成", "GeoData updated")), false);
         });
@@ -1367,6 +1502,7 @@ struct SessionController::Impl {
             if (auto snap = kernel.query_proxies()) {
                 std::lock_guard lk(mu);
                 proxies_snap = std::move(*snap);
+                apply_cached_delays_locked(proxies_snap);
                 rebuild_groups_locked();
             }
             schedule_ui_sync();
@@ -1459,10 +1595,12 @@ struct SessionController::Impl {
                     u.region_code = classify_region(chk.detail);
                 }
 
-                std::lock_guard lk(mu);
-                if (vm.diag.groups.size() == 3) {
-                    vm.diag.groups[gidx].checks.push_back(std::move(u));
-                    if (chk.status == CheckStatus::Fail) vm.diag.groups[gidx].is_error = true;
+                {
+                    std::lock_guard lk(mu);
+                    if (vm.diag.groups.size() == 3) {
+                        vm.diag.groups[gidx].checks.push_back(std::move(u));
+                        if (chk.status == CheckStatus::Fail) vm.diag.groups[gidx].is_error = true;
+                    }
                 }
                 schedule_ui_sync();
             };
@@ -1808,6 +1946,17 @@ struct SessionController::Impl {
     }
 
     void update_profile_async(const std::string& id, bool silent_scheduled) {
+        if (!silent_scheduled) {
+            std::lock_guard lk(mu);
+            if (settings.active_profile_id && *settings.active_profile_id == id) {
+                vm.refreshing_profile = true;
+            }
+            if (std::find(vm.refreshing_profile_ids.begin(), vm.refreshing_profile_ids.end(), id) ==
+                vm.refreshing_profile_ids.end()) {
+                vm.refreshing_profile_ids.push_back(id);
+            }
+        }
+        schedule_ui_sync();
         pool.post([this, alive_tok = alive, id, silent_scheduled]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
             AppSettings st_copy;
@@ -1824,11 +1973,19 @@ struct SessionController::Impl {
             ProfileStore store(dir);
             auto res = update_remote_profile(store, id, exe, st_copy);
             if (!res) {
+                if (!silent_scheduled) {
+                    std::lock_guard lk(mu);
+                    if (is_active) vm.refreshing_profile = false;
+                    std::erase(vm.refreshing_profile_ids, id);
+                }
+                schedule_ui_sync();
                 if (!silent_scheduled) show_toast(res.error(), true, 4500);
                 return;
             }
             {
                 std::lock_guard lk(mu);
+                if (is_active) vm.refreshing_profile = false;
+                std::erase(vm.refreshing_profile_ids, id);
                 if (auto list = store.list()) profiles = std::move(*list);
                 if (is_active) refresh_active_yaml_cache_locked();
                 rebuild_vm_static_locked();
@@ -2313,58 +2470,109 @@ struct SessionController::Impl {
 
     void test_group_latency_async(const std::string& group) {
         if (group.empty()) return;
+        const std::uint64_t my_gen = speedtest_gen.fetch_add(1, std::memory_order_acq_rel) + 1u;
+        std::vector<std::string> members;
         {
             std::lock_guard lk(mu);
+            vm.testing_nodes.clear();
+            for (const auto& g : proxies_snap.groups) {
+                if (g.name != group) continue;
+                for (const auto& m : g.all) {
+                    if (m == "REJECT" || m == "REJECT-DROP" || m.starts_with("__cclash_")) continue;
+                    members.push_back(m);
+                    if (std::find(vm.testing_nodes.begin(), vm.testing_nodes.end(), m) == vm.testing_nodes.end()) {
+                        vm.testing_nodes.push_back(m);
+                    }
+                }
+                break;
+            }
             vm.speedtest_running = true;
+            vm.speedtest_group = group;
+            vm.speedtest_total = static_cast<std::uint32_t>(members.size());
+            vm.speedtest_completed = 0u;
         }
         schedule_ui_sync();
-        pool.post([this, alive_tok = alive, group]() {
+        pool.post([this, alive_tok = alive, my_gen, group, members = std::move(members)]() {
             if (!alive_tok->load(std::memory_order_acquire)) return;
+            if (speedtest_gen.load(std::memory_order_acquire) != my_gen) return;
             if (!kernel.is_running()) {
-                std::lock_guard lk(mu);
-                vm.speedtest_running = false;
+                {
+                    std::lock_guard lk(mu);
+                    if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                        for (const auto& m : members) std::erase(vm.testing_nodes, m);
+                        vm.speedtest_running = false;
+                        vm.speedtest_total = 0u;
+                        vm.speedtest_completed = 0u;
+                        vm.speedtest_group.clear();
+                    }
+                }
                 schedule_ui_sync();
                 return;
             }
             std::string url;
-            uint32_t timeout = 5000;
+            uint32_t timeout = 3500;
             {
                 std::lock_guard lk(mu);
                 url = settings.latency_test_url;
-                timeout = settings.latency_timeout_ms;
+                timeout = std::min<std::uint32_t>(settings.latency_timeout_ms, 3500u);
             }
-            auto res = kernel.test_group_delay(group, url, timeout);
+            auto on_node_done = [this, alive_tok, my_gen](std::string_view member, std::optional<uint32_t> delay_ms) {
+                if (!alive_tok->load(std::memory_order_acquire)) return;
+                const std::string mname(member);
+                {
+                    std::lock_guard lk(mu);
+                    record_node_delay_locked(mname, delay_ms);
+                    if (auto it = proxies_snap.nodes.find(mname); it != proxies_snap.nodes.end()) {
+                        it->second.delay_ms = delay_ms ? *delay_ms : 0u;
+                    }
+                    if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                        std::erase(vm.testing_nodes, mname);
+                        if (vm.speedtest_completed < vm.speedtest_total) {
+                            ++vm.speedtest_completed;
+                        }
+                    }
+                    rebuild_groups_locked();
+                }
+                schedule_ui_sync();
+            };
+            auto res = kernel.test_group_delay(group, url, timeout, std::move(on_node_done));
             if (!res) {
                 {
                     std::lock_guard lk(mu);
-                    vm.speedtest_running = false;
+                    if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                        for (const auto& m : members) std::erase(vm.testing_nodes, m);
+                        vm.speedtest_running = false;
+                        vm.speedtest_total = 0u;
+                        vm.speedtest_completed = 0u;
+                        vm.speedtest_group.clear();
+                    }
                 }
                 schedule_ui_sync();
                 show_toast(res.error(), true);
                 return;
             }
+            auto fresh_snap = kernel.query_proxies();
             {
                 std::lock_guard lk(mu);
-                for (const auto& g : proxies_snap.groups) {
-                    if (g.name != group) continue;
-                    for (const auto& member : g.all) {
-                        if (member == "REJECT" || member == "REJECT-DROP") continue;
-                        if (auto node_it = proxies_snap.nodes.find(member); node_it != proxies_snap.nodes.end()) {
-                            if (auto delay_it = res->find(member); delay_it != res->end()) {
-                                node_it->second.delay_ms = delay_it->second;
-                            } else {
-                                node_it->second.delay_ms = 0u;
-                            }
-                        }
+                for (const auto& m : members) {
+                    if (auto delay_it = res->find(m); delay_it != res->end()) {
+                        record_node_delay_locked(m, delay_it->second);
+                    } else {
+                        record_node_delay_locked(m, std::nullopt);
                     }
-                    break;
                 }
                 for (const auto& [name, ms] : *res) {
-                    if (auto it = proxies_snap.nodes.find(name); it != proxies_snap.nodes.end()) {
-                        it->second.delay_ms = ms;
-                    }
+                    record_node_delay_locked(name, ms);
                 }
-                vm.speedtest_running = false;
+                if (fresh_snap) {
+                    proxies_snap = std::move(*fresh_snap);
+                }
+                apply_cached_delays_locked(proxies_snap);
+                if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                    for (const auto& m : members) std::erase(vm.testing_nodes, m);
+                    vm.speedtest_running = false;
+                    vm.speedtest_completed = vm.speedtest_total;
+                }
                 rebuild_groups_locked();
             }
             schedule_ui_sync();
@@ -2418,12 +2626,14 @@ struct SessionController::Impl {
                                                std::optional<SubscriptionUserInfo> ui_info,
                                                ProfileHealthStatus health,
                                                std::optional<std::string> remote_err) {
-            std::lock_guard lk(mu);
-            ProfileStore store(data_dir);
-            if (auto updated = store.update_profile_health(id, ui_info, health, remote_err)) {
-                profiles = std::move(*updated);
+            {
+                std::lock_guard lk(mu);
+                ProfileStore store(data_dir);
+                if (auto updated = store.update_profile_health(id, ui_info, health, remote_err)) {
+                    profiles = std::move(*updated);
+                }
+                rebuild_vm_static_locked();
             }
-            rebuild_vm_static_locked();
             schedule_ui_sync();
         };
         mhooks.on_trigger_auto_failover = [this](std::string target_id, std::string title, std::string msg) {
@@ -2888,6 +3098,24 @@ struct SessionController::Impl {
 
         cbs.on_select_node = [this](std::string group, std::string node) { select_node(group, node); };
 
+        cbs.on_clear_fixed_node = [this](std::string group) {
+            pool.post([this, alive_tok = alive, group = std::move(group)]() {
+                if (!alive_tok->load(std::memory_order_acquire) || !kernel.is_running()) return;
+                if (auto r = kernel.clear_fixed_proxy(group); !r) {
+                    show_toast(r.error(), true);
+                    return;
+                }
+                if (auto snap = kernel.query_proxies()) {
+                    std::lock_guard lk(mu);
+                    proxies_snap = std::move(*snap);
+                    apply_cached_delays_locked(proxies_snap);
+                    rebuild_groups_locked();
+                }
+                schedule_ui_sync();
+                show_toast(std::string(tr("已恢复自动选优", "Auto selection restored")), false);
+            });
+        };
+
         cbs.on_set_region_filter = [this](std::string rc) {
             {
                 std::lock_guard lk(mu);
@@ -2932,22 +3160,25 @@ struct SessionController::Impl {
             pool.post([this, alive_tok = alive, node]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
                 if (!kernel.is_running()) {
-                    std::lock_guard lk(mu);
-                    std::erase(vm.testing_nodes, node);
+                    {
+                        std::lock_guard lk(mu);
+                        std::erase(vm.testing_nodes, node);
+                    }
                     schedule_ui_sync();
                     return;
                 }
                 std::string url;
-                uint32_t timeout = 5000;
+                uint32_t timeout = 3500;
                 {
                     std::lock_guard lk(mu);
                     url = settings.latency_test_url;
-                    timeout = settings.latency_timeout_ms;
+                    timeout = std::min<std::uint32_t>(settings.latency_timeout_ms, 3500u);
                 }
                 auto res = kernel.test_node_delay(node, url, timeout);
                 {
                     std::lock_guard lk(mu);
                     std::erase(vm.testing_nodes, node);
+                    record_node_delay_locked(node, res ? std::optional<std::uint32_t>(*res) : std::nullopt);
                     if (auto it = proxies_snap.nodes.find(node); it != proxies_snap.nodes.end()) {
                         it->second.delay_ms = res ? *res : 0u;
                     }
@@ -2994,9 +3225,14 @@ struct SessionController::Impl {
             }
             if (filtered_nodes.empty()) return;
 
+            const std::uint64_t my_gen = speedtest_gen.fetch_add(1, std::memory_order_acq_rel) + 1u;
             {
                 std::lock_guard lk(mu);
+                vm.testing_nodes.clear();
                 vm.speedtest_running = true;
+                vm.speedtest_group = selected_group;
+                vm.speedtest_total = static_cast<std::uint32_t>(filtered_nodes.size());
+                vm.speedtest_completed = 0u;
                 for (const auto& n : filtered_nodes) {
                     if (std::find(vm.testing_nodes.begin(), vm.testing_nodes.end(), n) == vm.testing_nodes.end()) {
                         vm.testing_nodes.push_back(n);
@@ -3005,24 +3241,26 @@ struct SessionController::Impl {
             }
             schedule_ui_sync();
 
-            pool.post([this, alive_tok = alive, targets = std::move(filtered_nodes)]() {
+            pool.post([this, alive_tok = alive, my_gen, targets = std::move(filtered_nodes)]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
+                if (speedtest_gen.load(std::memory_order_acquire) != my_gen) return;
                 std::string url;
-                uint32_t timeout = 5000;
+                uint32_t timeout = 3500;
                 {
                     std::lock_guard lk(mu);
                     url = settings.latency_test_url;
-                    timeout = settings.latency_timeout_ms;
+                    timeout = std::min<std::uint32_t>(settings.latency_timeout_ms, 3500u);
                 }
 
                 std::atomic<std::size_t> next_idx{0};
-                const std::size_t workers = std::min<std::size_t>(6u, targets.size());
+                const std::size_t workers = std::min<std::size_t>(16u, targets.size());
                 {
                     std::vector<std::jthread> threads;
                     threads.reserve(workers);
                     for (std::size_t w = 0; w < workers; ++w) {
                         threads.emplace_back([&, this]() {
-                            while (alive_tok->load(std::memory_order_acquire)) {
+                            while (alive_tok->load(std::memory_order_acquire) &&
+                                   speedtest_gen.load(std::memory_order_acquire) == my_gen) {
                                 const std::size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
                                 if (i >= targets.size()) break;
                                 const std::string& node_name = targets[i];
@@ -3030,10 +3268,17 @@ struct SessionController::Impl {
                                     kernel.test_node_delay(node_name, url, timeout);
                                 {
                                     std::lock_guard lk(mu);
-                                    std::erase(vm.testing_nodes, node_name);
+                                    record_node_delay_locked(
+                                        node_name, res ? std::optional<std::uint32_t>(*res) : std::nullopt);
                                     if (auto it = proxies_snap.nodes.find(node_name);
                                         it != proxies_snap.nodes.end()) {
                                         it->second.delay_ms = res ? *res : 0u;
+                                    }
+                                    if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                                        std::erase(vm.testing_nodes, node_name);
+                                        if (vm.speedtest_completed < vm.speedtest_total) {
+                                            ++vm.speedtest_completed;
+                                        }
                                     }
                                     rebuild_groups_locked();
                                 }
@@ -3045,68 +3290,164 @@ struct SessionController::Impl {
 
                 {
                     std::lock_guard lk(mu);
-                    for (const auto& n : targets) {
-                        std::erase(vm.testing_nodes, n);
+                    if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                        for (const auto& n : targets) {
+                            std::erase(vm.testing_nodes, n);
+                        }
+                        vm.speedtest_running = false;
+                        vm.speedtest_completed = vm.speedtest_total;
                     }
-                    vm.speedtest_running = false;
                 }
                 schedule_ui_sync();
             });
         };
 
         cbs.on_test_all_groups = [this]() {
+            const std::uint64_t my_gen = speedtest_gen.fetch_add(1, std::memory_order_acq_rel) + 1u;
+            std::vector<std::string> unique_leaf_nodes;
             {
                 std::lock_guard lk(mu);
-                vm.speedtest_running = true;
+                vm.testing_nodes.clear();
+                ankerl::unordered_dense::set<std::string> group_name_set;
+                for (const auto& g : proxies_snap.groups) {
+                    group_name_set.insert(g.name);
+                }
+                ankerl::unordered_dense::set<std::string> seen;
+                for (const auto& g : vm.groups) {
+                    for (const auto& n : g.nodes) {
+                        if (n.name == "DIRECT" || n.name == "REJECT" || n.name == "REJECT-DROP" ||
+                            n.name.starts_with("__cclash_") || group_name_set.contains(n.name)) {
+                            continue;
+                        }
+                        if (seen.insert(n.name).second) {
+                            unique_leaf_nodes.push_back(n.name);
+                            vm.testing_nodes.push_back(n.name);
+                        }
+                    }
+                }
+                vm.speedtest_running = !unique_leaf_nodes.empty();
+                vm.speedtest_group.clear();
+                vm.speedtest_total = static_cast<std::uint32_t>(unique_leaf_nodes.size());
+                vm.speedtest_completed = 0u;
             }
             schedule_ui_sync();
-            pool.post([this, alive_tok = alive]() {
+            if (unique_leaf_nodes.empty()) return;
+
+            pool.post([this, alive_tok = alive, my_gen, targets = std::move(unique_leaf_nodes)]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
+                if (speedtest_gen.load(std::memory_order_acquire) != my_gen) return;
                 if (!kernel.is_running()) {
-                    std::lock_guard lk(mu);
-                    vm.speedtest_running = false;
+                    {
+                        std::lock_guard lk(mu);
+                        if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                            for (const auto& m : targets) std::erase(vm.testing_nodes, m);
+                            vm.speedtest_running = false;
+                            vm.speedtest_total = 0u;
+                            vm.speedtest_completed = 0u;
+                        }
+                    }
                     schedule_ui_sync();
                     return;
                 }
-                std::vector<std::string> group_names;
                 std::string url;
-                uint32_t timeout = 5000;
+                uint32_t timeout = 3500;
                 {
                     std::lock_guard lk(mu);
                     url = settings.latency_test_url;
-                    timeout = settings.latency_timeout_ms;
-                    for (const auto& g : vm.groups) group_names.push_back(g.name);
+                    timeout = std::min<std::uint32_t>(settings.latency_timeout_ms, 3500u);
                 }
-                for (const auto& gname : group_names) {
-                    if (!alive_tok->load(std::memory_order_acquire)) return;
-                    if (auto res = kernel.test_group_delay(gname, url, timeout)) {
+
+                // Probe every unique leaf node strictly ONCE across up to 16 workers.
+                std::atomic<std::size_t> next_idx{0};
+                ankerl::unordered_dense::map<std::string, std::uint32_t> live_delays;
+                std::mutex live_mu;
+                const std::size_t workers = std::min<std::size_t>(16u, targets.size());
+                {
+                    std::vector<std::jthread> threads;
+                    threads.reserve(workers);
+                    for (std::size_t w = 0; w < workers; ++w) {
+                        threads.emplace_back([&, this]() {
+                            while (alive_tok->load(std::memory_order_acquire) &&
+                                   speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                                const std::size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
+                                if (i >= targets.size()) break;
+                                const std::string& node_name = targets[i];
+                                auto res = kernel.test_node_delay(node_name, url, timeout);
+                                if (res) {
+                                    std::lock_guard dlk(live_mu);
+                                    live_delays.insert_or_assign(node_name, *res);
+                                }
+                                {
+                                    std::lock_guard lk(mu);
+                                    record_node_delay_locked(
+                                        node_name, res ? std::optional<std::uint32_t>(*res) : std::nullopt);
+                                    if (auto it = proxies_snap.nodes.find(node_name);
+                                        it != proxies_snap.nodes.end()) {
+                                        it->second.delay_ms = res ? *res : 0u;
+                                    }
+                                    if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                                        std::erase(vm.testing_nodes, node_name);
+                                        if (vm.speedtest_completed < vm.speedtest_total) {
+                                            ++vm.speedtest_completed;
+                                        }
+                                    }
+                                    rebuild_groups_locked();
+                                }
+                                schedule_ui_sync();
+                            }
+                        });
+                    }
+                }
+
+                if (alive_tok->load(std::memory_order_acquire) &&
+                    speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                    // Promote best/first live node for unpinned Fallback / URLTest groups using our measured map.
+                    std::vector<std::pair<std::string, std::string>> promotions;
+                    {
                         std::lock_guard lk(mu);
                         for (const auto& g : proxies_snap.groups) {
-                            if (g.name != gname) continue;
+                            if (!g.fixed.empty()) continue;
+                            if (g.group_type.kind != ProxyGroupTypeKind::Fallback &&
+                                g.group_type.kind != ProxyGroupTypeKind::UrlTest) {
+                                continue;
+                            }
+                            std::string best_node;
+                            std::uint32_t best_ms = std::numeric_limits<std::uint32_t>::max();
                             for (const auto& member : g.all) {
-                                if (member == "REJECT" || member == "REJECT-DROP") continue;
-                                if (auto node_it = proxies_snap.nodes.find(member); node_it != proxies_snap.nodes.end()) {
-                                    if (auto delay_it = res->find(member); delay_it != res->end()) {
-                                        node_it->second.delay_ms = delay_it->second;
-                                    } else {
-                                        node_it->second.delay_ms = 0u;
-                                    }
+                                auto it = live_delays.find(member);
+                                if (it == live_delays.end() || it->second == 0u) continue;
+                                if (g.group_type.kind == ProxyGroupTypeKind::Fallback) {
+                                    best_node = member;
+                                    break;
+                                }
+                                if (it->second < best_ms) {
+                                    best_ms = it->second;
+                                    best_node = member;
                                 }
                             }
-                            break;
-                        }
-                        for (const auto& [name, ms] : *res) {
-                            if (auto it = proxies_snap.nodes.find(name); it != proxies_snap.nodes.end()) {
-                                it->second.delay_ms = ms;
+                            if (!best_node.empty() && best_node != g.now) {
+                                promotions.emplace_back(g.name, std::move(best_node));
                             }
                         }
-                        rebuild_groups_locked();
                     }
-                    schedule_ui_sync();
+                    for (const auto& [gname, node] : promotions) {
+                        (void)kernel.promote_auto_selection(gname, node);
+                    }
                 }
+
+                auto fresh_snap = kernel.query_proxies();
                 {
                     std::lock_guard lk(mu);
-                    vm.speedtest_running = false;
+                    if (fresh_snap) {
+                        proxies_snap = std::move(*fresh_snap);
+                    }
+                    apply_cached_delays_locked(proxies_snap);
+                    if (speedtest_gen.load(std::memory_order_acquire) == my_gen) {
+                        for (const auto& m : targets) std::erase(vm.testing_nodes, m);
+                        vm.speedtest_running = false;
+                        vm.speedtest_completed = vm.speedtest_total;
+                    }
+                    rebuild_groups_locked();
                 }
                 schedule_ui_sync();
             });
@@ -3305,9 +3646,29 @@ struct SessionController::Impl {
         cbs.on_update_profile = [this](std::string id) { update_profile_async(id, false); };
 
         cbs.on_update_all_profiles = [this]() {
-            pool.post([this, alive_tok = alive]() {
+            std::vector<std::string> ids;
+            {
+                std::lock_guard lk(mu);
+                if (vm.refreshing_all_profiles) return;
+                for (const auto& p : profiles) {
+                    if (p.url && !p.url->empty()) {
+                        ids.push_back(p.id);
+                        if (std::find(vm.refreshing_profile_ids.begin(), vm.refreshing_profile_ids.end(), p.id) ==
+                            vm.refreshing_profile_ids.end()) {
+                            vm.refreshing_profile_ids.push_back(p.id);
+                        }
+                    }
+                }
+                if (ids.empty()) return;
+                vm.refreshing_all_profiles = true;
+                if (settings.active_profile_id &&
+                    std::find(ids.begin(), ids.end(), *settings.active_profile_id) != ids.end()) {
+                    vm.refreshing_profile = true;
+                }
+            }
+            schedule_ui_sync();
+            pool.post([this, alive_tok = alive, ids = std::move(ids)]() {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
-                std::vector<std::string> ids;
                 std::optional<std::string> active_id;
                 AppSettings st_copy;
                 std::filesystem::path dir;
@@ -3318,9 +3679,6 @@ struct SessionController::Impl {
                     dir = data_dir;
                     exe = core_exe;
                     active_id = settings.active_profile_id;
-                    for (const auto& p : profiles) {
-                        if (p.url && !p.url->empty()) ids.push_back(p.id);
-                    }
                 }
                 ProfileStore store(dir);
                 size_t ok_n = 0;
@@ -3331,9 +3689,18 @@ struct SessionController::Impl {
                         ++ok_n;
                         if (active_id && *active_id == id) active_updated = true;
                     }
+                    {
+                        std::lock_guard lk(mu);
+                        std::erase(vm.refreshing_profile_ids, id);
+                        if (active_id && *active_id == id) vm.refreshing_profile = false;
+                    }
+                    schedule_ui_sync();
                 }
                 {
                     std::lock_guard lk(mu);
+                    vm.refreshing_all_profiles = false;
+                    vm.refreshing_profile = false;
+                    for (const auto& id : ids) std::erase(vm.refreshing_profile_ids, id);
                     if (auto list = store.list()) profiles = std::move(*list);
                     if (active_updated) refresh_active_yaml_cache_locked();
                     rebuild_vm_static_locked();
