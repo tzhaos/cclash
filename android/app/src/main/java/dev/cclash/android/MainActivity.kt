@@ -188,6 +188,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
             } else {
                 showToast("未授予 VPN 权限，已取消启动")
                 if (NativeBridge.loaded) {
+                    nativeBridge.nativeOnVpnLog("error", "未授予 VPN 权限，已取消启动")
                     nativeBridge.nativeOnVpnStateChanged(false, "", "", "")
                 }
             }
@@ -421,8 +422,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
         when (intent.getStringExtra(CClashVpnService.EXTRA_TAB)) {
             "overview" -> nativeBridge.nativeSelectTab(0)
             "nodes" -> nativeBridge.nativeSelectTab(1)
-            "rules" -> nativeBridge.nativeSelectTab(2)
-            "settings" -> nativeBridge.nativeSelectTab(3)
+            "settings" -> nativeBridge.nativeSelectTab(2)
+            "rules" -> nativeBridge.nativeSelectTab(3)
         }
         if (intent.action == Intent.ACTION_VIEW) {
             val uri = intent.data ?: return
@@ -579,6 +580,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
         tunMtu: Int,
         activeNode: String
     ): String {
+        if (vpnServiceMessenger == null) {
+            runCatching {
+                bindService(
+                    Intent(this, CClashVpnService::class.java),
+                    vpnConnection,
+                    Context.BIND_AUTO_CREATE
+                )
+            }
+        }
         val req = PendingVpnStart(
             runtimeYamlPath, controllerAddr, secret, scopeMode, packagesCsv, ipv6Enabled, tunMtu, activeNode
         )

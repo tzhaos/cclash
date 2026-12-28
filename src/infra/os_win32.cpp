@@ -36,7 +36,7 @@ const cbase::AppIdentity& cclash_app_identity() {
         "cclash",
         "cclash",
         "ArtCraft",
-        "0.2.0",
+        "0.2.1",
         "cclash.exe",
         "cclash-setup.exe",
         "cclash — Native C++23 Proxy Client",

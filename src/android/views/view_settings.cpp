@@ -39,6 +39,20 @@ constexpr std::array<std::uint32_t, 8> kAccentSwatches{
     0x2563EB, 0x6366F1, 0x06B6D4, 0x10B981, 0xF59E0B, 0xF43F5E, 0x7C3AED, 0x475569,
 };
 
+std::string_view accent_name(std::uint32_t hex_val) noexcept {
+    switch (hex_val == 0 ? kDefaultAccentHex : hex_val) {
+        case 0x2563EB: return tr("钴蓝", "Cobalt");
+        case 0x6366F1: return tr("靛蓝", "Indigo");
+        case 0x06B6D4: return tr("青蓝", "Cyan");
+        case 0x10B981: return tr("翠绿", "Emerald");
+        case 0xF59E0B: return tr("琥珀", "Amber");
+        case 0xF43F5E: return tr("玫红", "Rose");
+        case 0x7C3AED: return tr("紫罗兰", "Violet");
+        case 0x475569: return tr("岩灰", "Slate");
+        default:       return tr("自定义", "Custom");
+    }
+}
+
 std::string build_packages_json(const std::vector<TunScopeEntry>& entries) {
     std::string out = "[";
     bool first = true;
@@ -57,76 +71,6 @@ std::string build_packages_json(const std::vector<TunScopeEntry>& entries) {
     return out;
 }
 
-AnyElement wide_btn(
-    std::string_view id, std::uint64_t key, std::string_view label,
-    Hsla bg, Hsla fg, Hsla border, std::function<void()> on_click) {
-    auto btn = div().id(id, key).flex().flex_1().items_center().justify_center()
-                   .h(px(38.0f)).px(px(12.0f)).rounded(px(19.0f)).bg(bg).border_1().border_color(border)
-                   .on_click([cb = std::move(on_click)](const ClickEvent&, Window&, App&) { if (cb) cb(); });
-    btn.child(text(std::string{label}).size(px(12.5f)).weight(FontWeight::SemiBold).color(fg).ellipsis());
-    return into_any_element(std::move(btn));
-}
-
-AnyElement module_tile(
-    std::string_view id, std::uint64_t key, ui::UiIcon icon,
-    std::string_view title, std::string_view subtitle,
-    const ui::UiPalette& p, std::function<void()> on_click) {
-    auto badge = div().flex().items_center().justify_center()
-                     .w(px(32.0f)).h(px(32.0f)).rounded(px(10.0f)).bg(p.accent_soft);
-    badge.child(ui::render_icon(icon, p.accent, 16.0f));
-    auto top = div().flex().flex_row().items_center().justify_between().w_full();
-    top.child(std::move(badge));
-    top.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 14.0f));
-    auto tile = div().id(id, key).flex().flex_col().flex_1().min_w_0().gap(px(6.0f))
-                    .px(px(13.0f)).py(px(11.0f)).rounded(px(14.0f)).bg(p.card).border_1().border_color(p.card_border)
-                    .on_click([cb = std::move(on_click)](const ClickEvent&, Window&, App&) { if (cb) cb(); });
-    tile.child(std::move(top));
-    tile.child(text(std::string{title}).size(px(13.5f)).weight(FontWeight::SemiBold).color(p.text).ellipsis());
-    tile.child(text(std::string{subtitle}).size(px(11.0f)).color(p.text_secondary).ellipsis());
-    return into_any_element(std::move(tile));
-}
-
-AnyElement quick_op_button(
-    std::string_view id, std::uint64_t key, ui::UiIcon icon,
-    std::string_view label, std::string_view badge_text,
-    const ui::UiPalette& p, std::function<void()> on_click) {
-    auto icon_row = div().flex().flex_row().items_center().justify_center().gap(px(3.0f));
-    icon_row.child(ui::render_icon(icon, p.accent, 16.0f));
-    if (!badge_text.empty()) {
-        auto dot = div().px(px(5.0f)).py(px(1.0f)).rounded(px(999.0f)).bg(p.accent_soft);
-        dot.child(text(std::string{badge_text}).size(px(9.5f)).weight(FontWeight::Bold).color(p.accent));
-        icon_row.child(std::move(dot));
-    }
-    auto btn = div().id(id, key).flex().flex_col().flex_1().min_w_0().items_center().justify_center()
-                   .gap(px(5.0f)).py(px(10.0f)).px(px(4.0f)).rounded(px(12.0f)).bg(p.card).border_1().border_color(p.card_border)
-                   .on_click([cb = std::move(on_click)](const ClickEvent&, Window&, App&) { if (cb) cb(); });
-    btn.child(std::move(icon_row));
-    btn.child(text(std::string{label}).size(px(11.0f)).weight(FontWeight::Medium).color(p.text).ellipsis());
-    return into_any_element(std::move(btn));
-}
-
-AnyElement appearance_segment_bar(const ui::WorkbenchState& vm, MobileUiContext& ctx) {
-    const auto& p = ctx.palette;
-    const std::array<std::pair<AppearanceMode, std::string_view>, 3> opts{{
-        {AppearanceMode::Light, tr("浅色")}, {AppearanceMode::Dark, tr("深色")}, {AppearanceMode::System, tr("跟随系统")},
-    }};
-    auto seg = div().flex().flex_row().items_center().w_full().gap(px(4.0f)).p(px(4.0f)).rounded(px(11.0f)).bg(p.subtle);
-    for (std::size_t i = 0; i < opts.size(); ++i) {
-        const bool active = (vm.settings.appearance_mode == opts[i].first);
-        auto item = div().id("set_appear", static_cast<std::uint64_t>(i))
-                        .flex().flex_1().items_center().justify_center().h(px(32.0f)).rounded(px(8.0f))
-                        .bg(active ? p.card : hsla(0.0f, 0.0f, 0.0f, 0.0f))
-                        .on_click([&ctx, m = opts[i].first](const ClickEvent&, Window&, App&) {
-                            if (ctx.set_appearance) ctx.set_appearance(m);
-                        });
-        if (active) item.border_1().border_color(p.card_border);
-        item.child(text(std::string{opts[i].second}).size(px(12.0f))
-                       .weight(active ? FontWeight::SemiBold : FontWeight::Normal).color(active ? p.accent : p.text_secondary));
-        seg.child(std::move(item));
-    }
-    return into_any_element(std::move(seg));
-}
-
 std::string per_app_summary(const ui::WorkbenchState& vm) {
     const std::uint32_t cnt = vm.settings.tun_scope_count > 0
                                   ? vm.settings.tun_scope_count
@@ -134,6 +78,55 @@ std::string per_app_summary(const ui::WorkbenchState& vm) {
     if (vm.settings.tun_scope_mode == TunScopeMode::Whitelist) return std::string{tr("白名单")} + " · " + std::to_string(cnt);
     if (vm.settings.tun_scope_mode == TunScopeMode::Blacklist) return std::string{tr("黑名单")} + " · " + std::to_string(cnt);
     return std::string{tr("全部应用", "All Apps")};
+}
+
+AnyElement grouped_icon_row(
+    std::string_view id,
+    std::uint64_t key,
+    AnyElement icon_el,
+    Hsla icon_bg,
+    std::string_view title,
+    std::string_view subtitle,
+    AnyElement trailing,
+    const ui::UiPalette& p,
+    std::function<void()> on_click,
+    bool top_divider) {
+    auto row = div().id(id, key).flex().flex_row().items_center().justify_between()
+                   .gap(px(12.0f)).w_full().py(px(10.5f));
+    if (top_divider) row.border_t_1().border_color(p.divider);
+    if (on_click) {
+        row.active([](StyleRefinement& s) { s.opacity(0.75f); })
+            .on_click([cb = std::move(on_click)](const ClickEvent&, Window&, App&) { if (cb) cb(); });
+    }
+
+    auto left = div().flex().flex_row().items_center().gap(px(12.0f)).flex_1().min_w_0();
+    auto badge = div().flex().items_center().justify_center()
+                     .w(px(34.0f)).h(px(34.0f)).rounded(px(10.0f)).bg(icon_bg).flex_shrink_0();
+    badge.child(std::move(icon_el));
+    left.child(std::move(badge));
+
+    auto texts = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
+    texts.child(text(std::string{title}).size(px(14.5f)).weight(FontWeight::Medium).color(p.text).ellipsis());
+    if (!subtitle.empty()) {
+        texts.child(text(std::string{subtitle}).size(px(11.5f)).color(p.text_secondary).ellipsis());
+    }
+    left.child(std::move(texts));
+
+    row.child(std::move(left));
+    row.child(std::move(trailing));
+    return into_any_element(std::move(row));
+}
+
+AnyElement text_chevron(std::string_view val, const ui::UiPalette& p, std::optional<Hsla> dot = std::nullopt) {
+    auto right = div().flex().flex_row().items_center().gap(px(7.0f)).flex_shrink_0();
+    if (!val.empty()) {
+        right.child(text(std::string{val}).size(px(13.0f)).color(p.text_secondary).no_wrap());
+    }
+    if (dot) {
+        right.child(div().w(px(11.0f)).h(px(11.0f)).rounded_full().bg(*dot).flex_shrink_0());
+    }
+    right.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f));
+    return into_any_element(std::move(right));
 }
 
 AnyElement build_update_card(const ui::WorkbenchState& vm, const ui::WorkbenchCallbacks& cbs, MobileUiContext& ctx) {
@@ -176,179 +169,201 @@ AnyElement build_update_card(const ui::WorkbenchState& vm, const ui::WorkbenchCa
         }
     }, vm.settings.update_state);
 
-    auto card = w::card_box(p, 14.0f, 4.0f, 14.0f);
+    auto card = w::card_box(p, 14.0f, 4.0f, 16.0f);
     auto btn = w::pill_button("sys_upd_btn", 0, btn_label, is_primary ? p.accent : p.subtle,
                               is_primary ? p.on_accent : p.text, is_primary ? p.accent : p.card_border,
-                              std::move(action), ui::UiIcon::UpdateArrow, 30.0f);
+                              std::move(action), ui::UiIcon::UpdateArrow, 32.0f);
     card.child(w::setting_row("sys_upd_row", 0, tr("软件版本"), status_text, p, std::move(btn), {}, false));
     return into_any_element(std::move(card));
 }
 
 } // namespace
 
+// Artboard 06 — Clean 3-Group Grouped Settings List (ZERO 2x2 tile wall, ZERO 4-button strip!)
 AnyElement render_settings_tab(
-    const ui::WorkbenchState& vm, const ui::WorkbenchCallbacks& cbs, MobileUiContext& ctx) {
+    const ui::WorkbenchState& vm, const ui::WorkbenchCallbacks& /*cbs*/, MobileUiContext& ctx) {
     const auto& p = ctx.palette;
-    auto root = div().flex().flex_col().flex_1().w_full().min_w_0().overflow_hidden();
-    auto ver_pill = w::status_badge(
-        vm.kernel_version.empty()
-            ? (vm.settings.kernel_version.empty() ? std::string("cproxy 1.0.0") : vm.settings.kernel_version)
-            : vm.kernel_version,
-        p.subtle, p.text_secondary, p.card_border);
-    root.child(w::tab_header(tr("设置"), p, ctx.safe_top, std::move(ver_pill), true));
+    auto root = div().flex().flex_col().flex_1().w_full().min_w_0().overflow_hidden().bg(p.canvas);
+
+    const std::string kernel_ver = vm.kernel_version.empty()
+        ? (vm.settings.kernel_version.empty() ? std::string{"cproxy 1.0.0"} : vm.settings.kernel_version)
+        : vm.kernel_version;
+    root.child(w::tab_header(
+        tr("设置"), p, ctx.safe_top,
+        w::status_badge(kernel_ver, p.subtle, p.text_secondary, p.card_border),
+        false));
 
     auto& scroll = ctx.router.scroll_for(MobileRouter::route_key_for_tab(MainTab::Settings));
     auto body = div().id("settings_scroll").flex().flex_col().flex_1().w_full().min_w_0()
                     .overflow_y_scroll().track_scroll(scroll).show_scrollbar(false)
-                    .px(px(14.0f)).py(px(12.0f)).gap(px(10.0f));
+                    .px(px(16.0f)).pt(px(4.0f)).pb(px(18.0f));
 
-    // 2x2 Module Grid
-    const std::string prof_sub = vm.active_profile_name.empty()
-                                     ? (std::to_string(vm.profiles.size()) + " " + std::string{tr("订阅")})
-                                     : vm.active_profile_name;
-    const std::string dns_sub = std::string{
-        vm.dns_page.enhanced_mode == DnsEnhancedMode::FakeIp ? "Fake-IP" : "Redir-Host"} +
-        " · " + std::to_string(vm.dns_page.domestic.size() + vm.dns_page.overseas.size());
-    const std::string sync_sub = vm.sync_page.connected ? std::string{tr("已连接", "Connected")}
-                                 : (vm.sync_page.configured ? std::string{tr("已配置", "Configured")}
-                                                            : std::string{tr("未配置")});
-    auto grid1 = div().flex().flex_row().w_full().gap(px(10.0f));
-    grid1.child(module_tile("set_mod_prof", 0, ui::UiIcon::Profiles, tr("订阅管理", "Profiles"), prof_sub, p,
-                            [&ctx]() { ctx.navigate_subpage(SubPage::Profiles); }));
-    grid1.child(module_tile("set_mod_dns", 1, ui::UiIcon::Dns, tr("智能 DNS", "Smart DNS"), dns_sub, p,
-                            [&ctx]() { ctx.navigate_subpage(SubPage::Dns); }));
-    body.child(std::move(grid1));
+    auto inner = div().flex().flex_col().w_full().gap(px(12.0f))
+                     .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
 
-    auto grid2 = div().flex().flex_row().w_full().gap(px(10.0f));
-    grid2.child(module_tile("set_mod_sync", 2, ui::UiIcon::Sync, tr("WebDAV 同步", "WebDAV Sync"), sync_sub, p,
-                            [&ctx]() { ctx.navigate_subpage(SubPage::Sync); }));
+    // Group 1: 核心管理 (订阅管理 · 分应用代理 · 分流规则)
+    inner.child(w::section_title(tr("核心管理", "Core Management"), p));
+    auto core_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
+
+    std::uint32_t active_nodes = 0;
+    for (const auto& pr : vm.profiles) {
+        if (pr.active || pr.id == vm.active_profile_id) { active_nodes = pr.node_count; break; }
+    }
+    if (active_nodes == 0 && !vm.groups.empty()) active_nodes = static_cast<std::uint32_t>(vm.groups.front().nodes.size());
+    const std::string prof_val = vm.active_profile_name.empty() || vm.active_profile_name == "-"
+        ? (std::to_string(vm.profiles.size()) + " " + std::string{tr("订阅")})
+        : (vm.active_profile_name + (active_nodes > 0 ? (" · " + std::to_string(active_nodes) + " " + std::string{tr("节点")}) : std::string{}));
+    core_card.child(grouped_icon_row(
+        "set_row_prof", 0,
+        into_any_element(ui::render_icon(ui::UiIcon::Profiles, p.accent, 17.0f)), p.accent_soft,
+        tr("订阅管理", "Subscriptions"), {},
+        text_chevron(prof_val, p), p,
+        [&ctx]() { ctx.navigate_subpage(SubPage::Profiles); }, false));
+
     const int scope_mode = static_cast<int>(vm.settings.tun_scope_mode);
     const std::string pkgs_json = build_packages_json(vm.tun_scope_entries);
-    grid2.child(module_tile("set_mod_apps", 3, ui::UiIcon::Apps, tr("分应用代理"), per_app_summary(vm), p,
-                            [&ctx, scope_mode, pkgs_json]() {
-                                if (ctx.host.open_per_app_picker) ctx.host.open_per_app_picker(scope_mode, pkgs_json);
-                            }));
-    body.child(std::move(grid2));
+    core_card.child(grouped_icon_row(
+        "set_row_apps", 1,
+        into_any_element(ui::render_icon(ui::UiIcon::Apps, p.accent, 17.0f)), p.accent_soft,
+        tr("分应用代理", "Per-App Proxy"), {},
+        text_chevron(per_app_summary(vm), p), p,
+        [&ctx, scope_mode, pkgs_json]() {
+            if (ctx.host.open_per_app_picker) ctx.host.open_per_app_picker(scope_mode, pkgs_json);
+        }, true));
 
-    // 4-button Quick Ops Strip
-    auto ops = div().flex().flex_row().w_full().gap(px(8.0f));
-    ops.child(quick_op_button("set_op_stats", 0, ui::UiIcon::Stats, tr("统计"), {}, p, [&ctx]() { ctx.navigate_subpage(SubPage::Stats); }));
-    ops.child(quick_op_button("set_op_conns", 1, ui::UiIcon::Connections, tr("连接"), std::to_string(vm.active_connections_count), p,
-                              [&ctx]() { ctx.navigate_subpage(SubPage::Connections); }));
-    ops.child(quick_op_button("set_op_diag", 2, ui::UiIcon::Diagnostics, tr("诊断日志", "Diag & Logs"), {}, p,
-                              [&ctx]() { ctx.navigate_subpage(SubPage::DiagnosticsLogs); }));
-    ops.child(quick_op_button("set_op_sys", 3, ui::UiIcon::Tile, tr("系统集成", "System"), {}, p,
-                              [&ctx]() { ctx.navigate_subpage(SubPage::SystemIntegration); }));
-    body.child(std::move(ops));
+    const std::string rules_val = std::to_string(vm.rule_packs.size()) + " " +
+        std::string{tr("组内置", "built-in")} + " · " +
+        std::string{vm.builtin_rules_enabled ? tr("已启用", "On") : tr("已停用", "Off")};
+    core_card.child(grouped_icon_row(
+        "set_row_rules", 2,
+        into_any_element(ui::render_icon(ui::UiIcon::Rules, p.success, 17.0f)), p.success_bg,
+        tr("分流规则", "Routing Rules"), {},
+        text_chevron(rules_val, p), p,
+        [&ctx]() { ctx.navigate_subpage(SubPage::Rules); }, true));
+    inner.child(std::move(core_card));
 
-    // Prominent Advanced Network & Core Card
-    const std::string adv_sub = ":" + std::to_string(vm.settings.mixed_port) +
-                                " · IPv6 " + std::string{vm.settings.ipv6_enabled ? tr("开", "On") : tr("关")} +
-                                " · " + std::string{tr("中文", "EN")};
-    auto adv_card = w::card_box(p, 14.0f, 12.0f, 14.0f);
-    auto adv_row = div().id("set_adv_card").flex().flex_row().items_center().justify_between().gap(px(10.0f)).w_full()
-                       .on_click([&ctx](const ClickEvent&, Window&, App&) { ctx.navigate_subpage(SubPage::AdvancedNetwork); });
-    auto adv_ico = div().flex().items_center().justify_center().w(px(36.0f)).h(px(36.0f)).rounded(px(10.0f)).bg(p.accent_soft).flex_shrink_0();
-    adv_ico.child(ui::render_icon(ui::UiIcon::Settings, p.accent, 18.0f));
-    auto adv_txt = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
-    adv_txt.child(text(std::string{tr("高级网络与内核")}).size(px(14.0f)).weight(FontWeight::SemiBold).color(p.text));
-    adv_txt.child(text(adv_sub).size(px(11.5f)).color(p.text_secondary).ellipsis());
-    adv_row.child(std::move(adv_ico));
-    adv_row.child(std::move(adv_txt));
-    adv_row.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 16.0f));
-    adv_card.child(std::move(adv_row));
-    body.child(std::move(adv_card));
+    // Group 2: 外观与语言 (外观 inline animated 3-segment · 语言与强调色)
+    inner.child(w::section_title(tr("外观与语言", "Appearance & Language"), p));
+    auto app_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
 
-    // Appearance & Quick Switches Card
-    auto pref = w::card_box(p, 14.0f, 10.0f, 14.0f);
-    pref.gap(px(8.0f));
-    pref.child(text(std::string{tr("外观模式")}).size(px(12.5f)).weight(FontWeight::SemiBold).color(p.text_secondary));
-    pref.child(appearance_segment_bar(vm, ctx));
-    pref.child(w::setting_row("set_sw_canary", 0, tr("防断网保护"), tr("切换或异常时自动保护连通性", "Protect connectivity on failure"),
-                              p, w::switch_toggle("sw_canary_t", 0, vm.settings.preflight_canary_enabled, p,
-                                                  [&cbs, on = vm.settings.preflight_canary_enabled]() {
-                                                      if (cbs.on_set_preflight_canary) cbs.on_set_preflight_canary(!on);
-                                                  })));
-    pref.child(w::setting_row("set_sw_sniff", 1, tr("域名嗅探"), tr("自动识别 TLS / HTTP 流量域名", "Detect TLS / HTTP domains"),
-                              p, w::switch_toggle("sw_sniff_t", 1, vm.settings.sniffer_enabled, p,
-                                                  [&cbs, on = vm.settings.sniffer_enabled]() {
-                                                      if (cbs.on_set_sniffer_enabled) cbs.on_set_sniffer_enabled(!on);
-                                                  })));
-    const std::string locked = !vm.settings.primary_locked_region.empty()
-                                   ? vm.settings.primary_locked_region : vm.settings.sticky_target_region;
-    auto reg_trail = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
-    reg_trail.child(w::status_badge(locked.empty() ? tr("未启用") : std::string_view{locked},
-                                    locked.empty() ? p.subtle : p.accent_soft, locked.empty() ? p.text_secondary : p.accent,
-                                    locked.empty() ? p.card_border : p.accent_border));
-    reg_trail.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 14.0f));
-    pref.child(w::setting_row("set_region_lock", 2, tr("固定地区"), tr("锁定出口国家与故障切换策略", "Pin exit country and failover"),
-                              p, into_any_element(std::move(reg_trail)), [&ctx, &vm, locked]() {
-                                  RegionLockSheet s{locked, vm.settings.region_lock_switch == RegionLockSwitchMode::AutoFastest ? 1 : 0,
-                                                    vm.settings.region_lock_exhausted == RegionLockExhaustedPolicy::FallbackOther ? 1 : 0,
-                                                    ctx.sort_nodes_by_delay, ctx.hide_timeout_nodes};
-                                  ctx.router.open_sheet(std::move(s));
-                                  if (ctx.request_render) ctx.request_render();
-                              }));
-    body.child(std::move(pref));
+    const std::array<std::string_view, 3> theme_labels{{
+        tr("浅色", "Light"), tr("深色", "Dark"), tr("自动", "Auto"),
+    }};
+    std::size_t theme_idx = 2;
+    if (vm.settings.appearance_mode == AppearanceMode::Light) theme_idx = 0;
+    else if (vm.settings.appearance_mode == AppearanceMode::Dark) theme_idx = 1;
+
+    auto theme_seg_wrap = div().w(px(164.0f)).flex_shrink_0();
+    theme_seg_wrap.child(w::segmented_control(
+        "set_appear_seg", theme_labels, theme_idx, p, ctx,
+        [&ctx](std::size_t idx) {
+            if (!ctx.set_appearance) return;
+            if (idx == 0) ctx.set_appearance(AppearanceMode::Light);
+            else if (idx == 1) ctx.set_appearance(AppearanceMode::Dark);
+            else ctx.set_appearance(AppearanceMode::System);
+        },
+        32.0f, 10.0f, 11.5f));
+
+    app_card.child(grouped_icon_row(
+        "set_row_appear", 0,
+        into_any_element(ui::render_icon(ui::UiIcon::Palette, p.accent, 17.0f)), p.accent_soft,
+        tr("外观", "Theme"), {},
+        into_any_element(std::move(theme_seg_wrap)), p, {}, false));
+
+    const std::uint32_t cur_hex = ctx.accent_hex == 0 ? kDefaultAccentHex : ctx.accent_hex;
+    const std::string lang_accent_val =
+        std::string{i18n::is_zh() ? "简体中文" : "English"} + " · " + std::string{accent_name(cur_hex)};
+    app_card.child(grouped_icon_row(
+        "set_row_lang_accent", 1,
+        into_any_element(ui::render_icon(ui::UiIcon::Globe, p.accent, 17.0f)), p.accent_soft,
+        tr("语言与强调色", "Language & Accent"), {},
+        text_chevron(lang_accent_val, p, hex(cur_hex)), p,
+        [&ctx]() { ctx.navigate_subpage(SubPage::Appearance); }, true));
+    inner.child(std::move(app_card));
+
+    // Group 3: 工具与高级 (流量统计与连接 · 诊断与日志 · 高级设置)
+    inner.child(w::section_title(tr("工具与高级", "Tools & Advanced"), p));
+    auto tools_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
+
+    const std::string stats_sub = std::string{tr("累计")} + " " + vm.total_traffic + " · " +
+        std::to_string(vm.active_connections_count) + " " + std::string{tr("连接")};
+    tools_card.child(grouped_icon_row(
+        "set_row_stats", 0,
+        into_any_element(ui::render_icon(ui::UiIcon::Stats, p.accent, 17.0f)), p.accent_soft,
+        tr("流量统计与连接", "Traffic & Connections"), stats_sub,
+        into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)), p,
+        [&ctx]() { ctx.navigate_subpage(SubPage::Stats); }, false));
+
+    tools_card.child(grouped_icon_row(
+        "set_row_diag", 1,
+        into_any_element(ui::render_icon(ui::UiIcon::Diagnostics, p.success, 17.0f)), p.success_bg,
+        tr("诊断与日志", "Diagnostics & Logs"),
+        tr("连通性检测与内核日志", "Link checks, website probe & logs"),
+        into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)), p,
+        [&ctx]() { ctx.navigate_subpage(SubPage::DiagnosticsLogs); }, true));
+
+    tools_card.child(grouped_icon_row(
+        "set_row_adv", 2,
+        w::render_sliders_icon(p.text_secondary, 17.0f), p.subtle,
+        tr("高级设置", "Advanced Settings"),
+        tr("DNS · 同步 · 固定地区 · 内核", "DNS · Sync · Region Lock · Core"),
+        into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)), p,
+        [&ctx]() { ctx.navigate_subpage(SubPage::AdvancedNetwork); }, true));
+    inner.child(std::move(tools_card));
+
+    // Centered footer caption
+    auto footer = div().flex().items_center().justify_center().w_full().pt(px(6.0f)).pb(px(12.0f));
+    footer.child(text(vm.settings.app_version + " · " + kernel_ver)
+                     .size(px(12.0f)).color(p.muted));
+    inner.child(std::move(footer));
+
+    body.child(std::move(inner));
     root.child(std::move(body));
     return into_any_element(std::move(root));
 }
 
+// Clean Language, Accent, Keep-Alive & Update Subpage (NO decorative fake QS/notification preview cards!)
 AnyElement render_system_integration_subpage(
     const ui::WorkbenchState& vm, const ui::WorkbenchCallbacks& cbs, MobileUiContext& ctx) {
     const auto& p = ctx.palette;
-    auto root = div().flex().flex_col().flex_1().w_full().min_w_0().overflow_hidden();
-    root.child(w::subpage_header(tr("系统集成与外观", "System & Appearance"), p, ctx.safe_top,
-                                 [&ctx]() { ctx.navigate_back(); }, w::status_badge("Android", p.accent_soft, p.accent, p.accent_border)));
+    auto root = div().flex().flex_col().flex_1().w_full().min_w_0().overflow_hidden().bg(p.canvas);
+    root.child(w::subpage_header(
+        tr("语言、外观与更新", "Language, Accent & Update"), p, ctx.safe_top,
+        [&ctx]() { ctx.navigate_back(); }));
 
-    auto& scroll = ctx.router.scroll_for(MobileRouter::route_key_for_subpage(SubPage::SystemIntegration));
+    auto& scroll = ctx.router.scroll_for(MobileRouter::route_key_for_subpage(ctx.router.current_subpage()));
     auto body = div().id("sys_int_scroll").flex().flex_col().flex_1().w_full().min_w_0()
                     .overflow_y_scroll().track_scroll(scroll).show_scrollbar(false)
-                    .px(px(14.0f)).py(px(12.0f)).gap(px(10.0f));
+                    .px(px(16.0f)).pt(px(10.0f)).pb(px(18.0f));
 
-    // Quick Settings Tile Live Preview
-    body.child(w::section_title(tr("快捷设置磁贴"), p));
-    auto qs_card = w::card_box(p, 12.0f, 12.0f, 14.0f);
-    auto qs_row = div().flex().flex_row().w_full().gap(px(10.0f));
-    auto make_qs = [&](Hsla bg, Hsla fg, Hsla bd, std::string_view sub) {
-        auto tile = div().flex().flex_row().flex_1().min_w_0().items_center().gap(px(8.0f))
-                        .px(px(12.0f)).py(px(10.0f)).rounded(px(16.0f)).bg(bg).border_1().border_color(bd);
-        tile.child(ui::render_icon(ui::UiIcon::Power, fg, 16.0f));
-        auto t = div().flex().flex_col().min_w_0();
-        t.child(text("cclash").size(px(12.0f)).weight(FontWeight::Bold).color(fg));
-        t.child(text(std::string{sub}).size(px(10.5f)).color(fg).ellipsis());
-        tile.child(std::move(t));
-        return into_any_element(std::move(tile));
-    };
-    qs_row.child(make_qs(p.accent, p.on_accent, p.accent, vm.exit_node_name.empty() ? tr("运行中") : std::string_view{vm.exit_node_name}));
-    qs_row.child(make_qs(p.subtle, p.text_secondary, p.card_border, tr("待机")));
-    qs_card.child(std::move(qs_row));
-    body.child(std::move(qs_card));
+    auto inner = div().flex().flex_col().w_full().gap(px(12.0f))
+                     .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
 
-    // Persistent Foreground Notification Preview
-    body.child(w::section_title(tr("常驻前台通知"), p));
-    auto notif = w::card_box(p, 13.0f, 12.0f, 14.0f);
-    notif.gap(px(10.0f));
-    auto n_top = div().flex().flex_row().items_center().gap(px(10.0f)).w_full();
-    n_top.child(ui::brand_badge(p.accent, p.on_accent, 34.0f));
-    auto n_txt = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
-    n_txt.child(text("cclash · " + std::string{vm.core_running ? tr("运行中") : tr("待机")}).size(px(13.0f)).weight(FontWeight::Bold).color(p.text));
-    n_txt.child(text(vm.download_speed + " / " + vm.upload_speed + " · " + std::to_string(vm.active_connections_count) + " " + std::string{tr("活动")})
-                    .size(px(11.0f)).color(p.text_secondary).ellipsis());
-    n_top.child(std::move(n_txt));
-    notif.child(std::move(n_top));
-    auto n_acts = div().flex().flex_row().items_center().gap(px(8.0f));
-    n_acts.child(w::pill_button("sys_notif_toggle", 0, vm.core_running ? tr("暂停") : tr("启动内核"), p.accent_soft, p.accent, p.accent_border,
-                                [&cbs]() { if (cbs.on_toggle_vpn_core) cbs.on_toggle_vpn_core(); },
-                                vm.core_running ? ui::UiIcon::Pause : ui::UiIcon::Play, 28.0f));
-    n_acts.child(w::pill_button("sys_notif_nodes", 1, tr("切换节点", "Switch Node"), p.subtle, p.text_secondary, p.card_border,
-                                [&ctx]() { ctx.navigate_tab(MainTab::Nodes); }, ui::UiIcon::Nodes, 28.0f));
-    notif.child(std::move(n_acts));
-    body.child(std::move(notif));
+    // 1. Language
+    inner.child(w::section_title(tr("界面语言", "Language"), p));
+    auto lang_card = w::card_box(p, 14.0f, 10.0f, 16.0f);
+    lang_card.gap(px(6.0f));
+    const std::array<std::string_view, 2> lang_labels{{"简体中文", "English"}};
+    lang_card.child(w::segmented_control(
+        "sys_lang_seg", lang_labels, i18n::is_zh() ? 0u : 1u, p, ctx,
+        [&cbs](std::size_t idx) {
+            if (cbs.on_select_language) cbs.on_select_language(idx == 0 ? Language::ZhCn : Language::EnUs);
+        },
+        36.0f, 10.0f, 12.5f));
+    lang_card.child(w::setting_row(
+        "sys_terms", 0, tr("中文术语显示"),
+        tr("将规则与策略类型翻译为通俗中文", "Translate rule & policy terms to Chinese"),
+        p, w::switch_toggle("sys_terms_sw", 0, vm.settings.localize_terms, p,
+                            [&cbs, on = vm.settings.localize_terms]() {
+                                if (cbs.on_set_localize_terms) cbs.on_set_localize_terms(!on);
+                            }),
+        {}, true));
+    inner.child(std::move(lang_card));
 
-    // 8 Live Interactive Accent Color Dots
-    body.child(w::section_title(tr("主题强调色"), p));
-    auto acc_card = w::card_box(p, 12.0f, 12.0f, 14.0f);
+    // 2. 8 Live Interactive Accent Color Dots
+    inner.child(w::section_title(tr("主题强调色", "Accent Color"), p));
+    auto acc_card = w::card_box(p, 14.0f, 14.0f, 16.0f);
+    acc_card.gap(px(10.0f));
     auto dots = div().flex().flex_row().flex_wrap().items_center().justify_between().gap(px(8.0f)).w_full();
     const std::uint32_t cur_hex = ctx.accent_hex == 0 ? kDefaultAccentHex : ctx.accent_hex;
     for (std::size_t i = 0; i < kAccentSwatches.size(); ++i) {
@@ -356,39 +371,45 @@ AnyElement render_system_integration_subpage(
         const bool sel = (cur_hex == sw);
         const Hsla chk_fg = (sw == 0x06B6D4 || sw == 0x10B981 || sw == 0xF59E0B) ? hex(0x111318) : white();
         auto ring = div().id("sys_accent_dot", static_cast<std::uint64_t>(i))
-                        .flex().items_center().justify_center().w(px(34.0f)).h(px(34.0f)).rounded(px(17.0f))
+                        .flex().items_center().justify_center().w(px(36.0f)).h(px(36.0f)).rounded(px(18.0f))
                         .border_1().border_color(sel ? hex(sw) : hsla(0.0f, 0.0f, 0.0f, 0.0f))
                         .on_click([&ctx, sw](const ClickEvent&, Window&, App&) { if (ctx.set_accent) ctx.set_accent(sw); });
-        auto dot = div().flex().items_center().justify_center().w(px(26.0f)).h(px(26.0f)).rounded(px(13.0f)).bg(hex(sw));
-        if (sel) dot.child(ui::render_icon(ui::UiIcon::Check, chk_fg, 13.0f));
+        auto dot = div().flex().items_center().justify_center().w(px(28.0f)).h(px(28.0f)).rounded(px(14.0f)).bg(hex(sw));
+        if (sel) dot.child(ui::render_icon(ui::UiIcon::Check, chk_fg, 13.5f));
         ring.child(std::move(dot));
         dots.child(std::move(ring));
     }
     acc_card.child(std::move(dots));
-    body.child(std::move(acc_card));
+    auto acc_foot = div().flex().flex_row().items_center().justify_between().w_full().pt(px(2.0f));
+    acc_foot.child(text(std::string{tr("当前配色", "Selected")} + " · " + std::string{accent_name(cur_hex)})
+                       .size(px(12.0f)).color(p.text_secondary));
+    acc_foot.child(w::pill_button("sys_reset_acc", 0, tr("恢复默认", "Reset"), p.subtle, p.text_secondary, p.card_border,
+                                  [&ctx]() { if (ctx.set_accent) ctx.set_accent(kDefaultAccentHex); }, std::nullopt, 28.0f));
+    acc_card.child(std::move(acc_foot));
+    inner.child(std::move(acc_card));
 
-    // App Update Status, Battery Keep-Alive & Reopen OOBE
-    body.child(build_update_card(vm, cbs, ctx));
-    auto sys_card = w::card_box(p, 14.0f, 4.0f, 14.0f);
-    sys_card.child(w::setting_row("sys_battery", 0, tr("后台防杀保活"), tr("忽略电池优化以防止断连", "Ignore battery optimization for VPN"),
-                                  p, w::status_badge(ctx.battery_exempt ? tr("已豁免", "Exempt") : tr("未豁免", "Restricted"),
-                                                     ctx.battery_exempt ? p.success_bg : p.warn_bg, ctx.battery_exempt ? p.success : p.warn,
-                                                     ctx.battery_exempt ? p.success_border : p.warning_border),
-                                  [&ctx]() { if (ctx.host.ui_action) ctx.host.ui_action("battery", 0); }, false));
-    sys_card.child(w::setting_row("sys_onboarding", 1, tr("重新查看引导"), tr("语言、订阅导入与保护偏好", "Language, import & protection setup"),
-                                  p, into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)),
-                                  [&ctx]() { ctx.onboarding_step = 0; ctx.navigate_subpage(SubPage::Welcome); }, true));
-    body.child(std::move(sys_card));
+    // 3. Keep-Alive & Updates
+    inner.child(w::section_title(tr("后台保活与更新", "Keep-Alive & Updates"), p));
+    inner.child(build_update_card(vm, cbs, ctx));
+
+    auto sys_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
+    sys_card.child(w::setting_row(
+        "sys_battery", 0, tr("后台防杀保活", "Battery Keep-Alive"),
+        tr("忽略电池优化以防止断连", "Ignore battery optimization for VPN"),
+        p, w::status_badge(ctx.battery_exempt ? tr("已豁免", "Exempt") : tr("未豁免", "Restricted"),
+                           ctx.battery_exempt ? p.success_bg : p.warn_bg,
+                           ctx.battery_exempt ? p.success : p.warn,
+                           ctx.battery_exempt ? p.success_border : p.warning_border),
+        [&ctx]() { if (ctx.host.ui_action) ctx.host.ui_action("battery", 0); }, false));
+    sys_card.child(w::setting_row(
+        "sys_onboarding", 1, tr("重新查看引导", "Reopen Onboarding"),
+        tr("语言、订阅导入与保护偏好", "Language, import & protection setup"),
+        p, into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)),
+        [&ctx]() { ctx.onboarding_step = 0; ctx.navigate_subpage(SubPage::Welcome); }, true));
+    inner.child(std::move(sys_card));
+
+    body.child(std::move(inner));
     root.child(std::move(body));
-
-    auto foot = div().flex().flex_row().items_center().gap(px(10.0f)).w_full()
-                    .px(px(14.0f)).pt(px(10.0f)).pb(px(std::max(14.0f, ctx.safe_bottom + 8.0f)))
-                    .bg(p.titlebar).border_t_1().border_color(p.divider);
-    foot.child(wide_btn("sys_reset_acc", 0, tr("恢复默认"), p.subtle, p.text, p.card_border,
-                        [&ctx]() { if (ctx.set_accent) ctx.set_accent(kDefaultAccentHex); }));
-    foot.child(wide_btn("sys_save_acc", 1, tr("保存外观设置", "Save Appearance"), p.accent, p.on_accent, p.accent,
-                        [&ctx]() { ctx.navigate_back(); }));
-    root.child(std::move(foot));
     return into_any_element(std::move(root));
 }
 

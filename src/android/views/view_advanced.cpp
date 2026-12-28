@@ -63,9 +63,21 @@ std::string_view log_level_text(LogLevel lvl) noexcept {
     return tr("信息");
 }
 
-AnyElement value_chevron(std::string_view val, const ui::UiPalette& p) {
+std::string_view region_label(std::string_view code) noexcept {
+    if (code == "HK") return tr("香港");
+    if (code == "JP") return tr("日本");
+    if (code == "SG") return tr("新加坡");
+    if (code == "TW") return tr("台湾");
+    if (code == "US") return tr("美国");
+    if (code == "DE") return tr("德国");
+    if (code == "KR") return tr("韩国");
+    if (code == "GB") return tr("英国");
+    return code;
+}
+
+AnyElement value_chevron(std::string_view val, Hsla val_color, const ui::UiPalette& p) {
     auto box = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
-    box.child(text(std::string{val}).size(px(12.5f)).weight(FontWeight::SemiBold).color(p.accent));
+    box.child(text(std::string{val}).size(px(12.5f)).weight(FontWeight::SemiBold).color(val_color));
     box.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 14.0f));
     return into_any_element(std::move(box));
 }
@@ -75,38 +87,106 @@ AnyElement wide_action_btn(
     Hsla bg, Hsla fg, Hsla border, std::function<void()> on_click,
     std::optional<ui::UiIcon> icon = std::nullopt) {
     auto btn = div().id(id, key).flex().flex_1().flex_row().items_center().justify_center().gap(px(6.0f))
-                   .h(px(38.0f)).px(px(12.0f)).rounded(px(19.0f)).bg(bg).border_1().border_color(border)
+                   .h(px(40.0f)).px(px(12.0f)).rounded(px(20.0f)).bg(bg).border_1().border_color(border)
+                   .active([](StyleRefinement& s) { s.opacity(0.84f); })
                    .on_click([cb = std::move(on_click)](const ClickEvent&, Window&, App&) { if (cb) cb(); });
     if (icon) btn.child(ui::render_icon(*icon, fg, 14.0f));
-    btn.child(text(std::string{label}).size(px(12.5f)).weight(FontWeight::SemiBold).color(fg).ellipsis());
+    btn.child(text(std::string{label}).size(px(13.0f)).weight(FontWeight::SemiBold).color(fg).ellipsis());
     return into_any_element(std::move(btn));
 }
 
 } // namespace
 
+// Artboard 07 Phone 3 — Clean Grouped Advanced Settings List
 AnyElement render_advanced_network_subpage(
     const ui::WorkbenchState& vm, const ui::WorkbenchCallbacks& cbs, MobileUiContext& ctx) {
     const auto& p = ctx.palette;
     const auto& s = vm.settings;
-    auto root = div().flex().flex_col().flex_1().w_full().min_w_0().overflow_hidden();
+    auto root = div().flex().flex_col().flex_1().w_full().min_w_0().overflow_hidden().bg(p.canvas);
 
     root.child(w::subpage_header(
-        tr("高级网络与内核", "Network & Core"), p, ctx.safe_top, [&ctx]() { ctx.navigate_back(); },
+        tr("高级设置", "Advanced Settings"), p, ctx.safe_top, [&ctx]() { ctx.navigate_back(); },
         w::status_badge(s.kernel_version.empty() ? std::string("cproxy 1.0.0") : s.kernel_version,
                         p.subtle, p.text_secondary, p.card_border)));
 
     auto& scroll = ctx.router.scroll_for(MobileRouter::route_key_for_subpage(SubPage::AdvancedNetwork));
     auto body = div().id("adv_net_scroll").flex().flex_col().flex_1().w_full().min_w_0()
                     .overflow_y_scroll().track_scroll(scroll).show_scrollbar(false)
-                    .px(px(14.0f)).py(px(12.0f)).gap(px(10.0f));
+                    .px(px(16.0f)).pt(px(8.0f)).pb(px(18.0f));
 
-    // 1. 端口与局域网
-    body.child(w::section_title(tr("端口与局域网", "Ports & LAN"), p));
-    auto port_card = w::card_box(p, 14.0f, 4.0f, 14.0f);
+    auto inner = div().flex().flex_col().w_full().gap(px(12.0f))
+                     .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
+
+    // 1. 解析与同步 (Artboard 07 Phone 3)
+    inner.child(w::section_title(tr("解析与同步", "DNS & Sync"), p));
+    auto dns_sync_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
+
+    const std::string dns_sub = std::string{
+        vm.dns_page.enhanced_mode == DnsEnhancedMode::FakeIp ? "Fake-IP" : "Redir-Host"} +
+        " · " + std::string{tr("DoH 加密解析", "Encrypted DoH")};
+    dns_sync_card.child(w::setting_row(
+        "adv_entry_dns", 0, tr("智能 DNS", "Smart DNS"), dns_sub, p,
+        value_chevron(vm.dns_page.takeover_enabled ? tr("已启用", "On") : tr("关闭", "Off"),
+                      vm.dns_page.takeover_enabled ? p.accent : p.muted, p),
+        [&ctx]() { ctx.navigate_subpage(SubPage::Dns); }, false));
+
+    const std::string_view sync_val = vm.sync_page.connected ? tr("已连接", "Connected")
+                                      : (vm.sync_page.configured ? tr("已配置", "Configured") : tr("未配置", "Off"));
+    dns_sync_card.child(w::setting_row(
+        "adv_entry_sync", 1, tr("WebDAV 同步", "WebDAV Sync"),
+        tr("跨设备配置备份与还原", "Cross-device backup & restore"), p,
+        value_chevron(sync_val, vm.sync_page.connected ? p.success : p.text_secondary, p),
+        [&ctx]() { ctx.navigate_subpage(SubPage::Sync); }, true));
+
+    const std::string locked = !s.primary_locked_region.empty() ? s.primary_locked_region : s.sticky_target_region;
+    dns_sync_card.child(w::setting_row(
+        "adv_entry_rl", 2, tr("固定出口地区", "Fixed Exit Region"),
+        tr("锁定地区并支持异常自动切换", "Pin exit country with automatic failover"), p,
+        value_chevron(locked.empty() ? tr("未启用", "Off") : region_label(locked),
+                      locked.empty() ? p.text_secondary : p.accent, p),
+        [&ctx, &vm, locked]() {
+            RegionLockSheet rl{
+                locked,
+                vm.settings.region_lock_switch == RegionLockSwitchMode::AutoFastest ? 1 : 0,
+                vm.settings.region_lock_exhausted == RegionLockExhaustedPolicy::FallbackOther ? 1 : 0,
+                ctx.sort_nodes_by_delay,
+                ctx.hide_timeout_nodes,
+            };
+            ctx.router.open_sheet(std::move(rl));
+            if (ctx.request_render) ctx.request_render();
+        }, true));
+    inner.child(std::move(dns_sync_card));
+
+    // 2. 连接保护 (Artboard 07 Phone 3)
+    inner.child(w::section_title(tr("连接保护", "Connection Protection"), p));
+    auto prot_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
+    prot_card.child(w::setting_row(
+        "adv_canary", 0, tr("防断网保护", "Anti-Disconnect Guard"),
+        tr("隧道异常时自动维持基础连通", "Protect connectivity on failure"), p,
+        w::switch_toggle("adv_canary_sw", 0, s.preflight_canary_enabled, p, [&cbs, on = s.preflight_canary_enabled]() {
+            if (cbs.on_set_preflight_canary) cbs.on_set_preflight_canary(!on);
+        }), {}, false));
+    prot_card.child(w::setting_row(
+        "adv_sniff", 1, tr("域名嗅探", "Domain Sniffer"),
+        tr("识别 TLS 与 HTTP 目标域名", "Detect TLS & HTTP target domains"), p,
+        w::switch_toggle("adv_sniff_sw", 1, s.sniffer_enabled, p, [&cbs, on = s.sniffer_enabled]() {
+            if (cbs.on_set_sniffer_enabled) cbs.on_set_sniffer_enabled(!on);
+        }), {}, true));
+    prot_card.child(w::setting_row(
+        "adv_boot", 2, tr("开机自动恢复 VPN", "Restore VPN on Boot"),
+        tr("系统重启后自动恢复代理连接", "Auto-restore VPN after reboot"), p,
+        w::switch_toggle("adv_boot_sw", 2, s.auto_start, p, [&cbs, on = s.auto_start]() {
+            if (cbs.on_set_auto_start) cbs.on_set_auto_start(!on);
+        }), {}, true));
+    inner.child(std::move(prot_card));
+
+    // 3. 端口与网络参数
+    inner.child(w::section_title(tr("端口与网络参数", "Ports & Network"), p));
+    auto port_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
     const std::string mixed_str = std::to_string(s.mixed_port);
     port_card.child(w::setting_row(
         "adv_mixed", 0, tr("混合端口"), tr("HTTP + SOCKS5 统一代理端口", "Unified HTTP + SOCKS5 port"),
-        p, value_chevron(mixed_str, p), [&ctx, mixed_str]() {
+        p, value_chevron(mixed_str, p.accent, p), [&ctx, mixed_str]() {
             if (ctx.open_prompt) ctx.open_prompt("adv_mixed_port", tr("混合端口"), "1024-65535", mixed_str);
         }, false));
     port_card.child(w::setting_row(
@@ -142,62 +222,61 @@ AnyElement render_advanced_network_subpage(
     port_card.child(w::setting_row(
         "adv_http", 3, tr("HTTP 端口"), tr("独立 HTTP 监听端口", "Dedicated HTTP listener"),
         p, into_any_element(std::move(http_trail))));
-    body.child(std::move(port_card));
 
-    // 2. 传输与指纹
-    body.child(w::section_title(tr("传输与指纹", "Transport & Fingerprint"), p));
-    auto trans_card = w::card_box(p, 14.0f, 4.0f, 14.0f);
-    trans_card.child(w::setting_row(
-        "adv_ipv6", 0, tr("IPv6 隧道"), tr("启用 IPv6 路由与 DNS 解析", "Enable IPv6 routing & DNS"),
-        p, w::switch_toggle("adv_ipv6_sw", 0, s.ipv6_enabled, p, [&cbs, on = s.ipv6_enabled]() {
+    port_card.child(w::setting_row(
+        "adv_ipv6", 4, tr("IPv6 隧道"), tr("启用 IPv6 路由与 DNS 解析", "Enable IPv6 routing & DNS"),
+        p, w::switch_toggle("adv_ipv6_sw", 4, s.ipv6_enabled, p, [&cbs, on = s.ipv6_enabled]() {
             if (cbs.on_set_ipv6_enabled) cbs.on_set_ipv6_enabled(!on);
-        }), {}, false));
-    trans_card.child(w::setting_row(
-        "adv_tcp", 1, tr("TCP 并发"), tr("并发连接多个解析 IP 取最快", "Connect parsed IPs concurrently"),
-        p, w::switch_toggle("adv_tcp_sw", 1, s.tcp_concurrent, p, [&cbs, on = s.tcp_concurrent]() {
+        })));
+    port_card.child(w::setting_row(
+        "adv_tcp", 5, tr("TCP 并发"), tr("并发连接多个解析 IP 取最快", "Connect parsed IPs concurrently"),
+        p, w::switch_toggle("adv_tcp_sw", 5, s.tcp_concurrent, p, [&cbs, on = s.tcp_concurrent]() {
             if (cbs.on_set_tcp_concurrent) cbs.on_set_tcp_concurrent(!on);
         })));
-    trans_card.child(w::setting_row(
-        "adv_ud", 2, tr("真实延迟测试"), tr("计入握手开销的统一延迟测试", "Include handshake latency in tests"),
-        p, w::switch_toggle("adv_ud_sw", 2, s.unified_delay, p, [&cbs, on = s.unified_delay]() {
+    port_card.child(w::setting_row(
+        "adv_ud", 6, tr("真实延迟测试"), tr("计入握手开销的统一延迟测试", "Include handshake latency in tests"),
+        p, w::switch_toggle("adv_ud_sw", 6, s.unified_delay, p, [&cbs, on = s.unified_delay]() {
             if (cbs.on_set_unified_delay) cbs.on_set_unified_delay(!on);
         })));
     const std::string fp_cur = s.global_client_fingerprint.empty() ? "chrome" : s.global_client_fingerprint;
-    trans_card.child(w::setting_row(
-        "adv_fp", 3, tr("uTLS 指纹"), tr("点击切换客户端 TLS 指纹", "Tap to cycle uTLS fingerprint"),
+    port_card.child(w::setting_row(
+        "adv_fp", 7, tr("uTLS 指纹"), tr("点击切换客户端 TLS 指纹", "Tap to cycle uTLS fingerprint"),
         p, w::pill_button("adv_fp_btn", 0, fp_cur, p.accent_soft, p.accent, p.accent_border, [&cbs, fp_cur]() {
             if (cbs.on_set_client_fingerprint) cbs.on_set_client_fingerprint(next_fingerprint(fp_cur));
         }, std::nullopt, 28.0f)));
-    trans_card.child(w::setting_row(
-        "adv_turl", 4, tr("测速地址"), s.test_url,
+    port_card.child(w::setting_row(
+        "adv_turl", 8, tr("测速地址"), s.test_url,
         p, into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)), [&ctx, url = s.test_url]() {
             if (ctx.open_prompt) ctx.open_prompt("adv_test_url", tr("测速地址"), "https://...", url);
         }));
-    body.child(std::move(trans_card));
+    inner.child(std::move(port_card));
 
-    // 3. TUN 与内核
-    body.child(w::section_title(tr("TUN 与内核", "TUN & Core"), p));
-    auto tun_card = w::card_box(p, 14.0f, 8.0f, 14.0f);
-    auto stack_row = div().flex().flex_row().items_center().justify_between().gap(px(8.0f)).w_full().py(px(6.0f));
-    stack_row.child(text(std::string{tr("网络栈")}).size(px(13.0f)).weight(FontWeight::Medium).color(p.text));
-    auto stack_chips = div().flex().flex_row().items_center().gap(px(5.0f));
-    const std::array<std::pair<TunStack, std::string_view>, 3> stacks{{
-        {TunStack::Mixed, "Mixed"}, {TunStack::System, "System"}, {TunStack::GVisor, "gVisor"},
-    }};
-    for (std::size_t i = 0; i < stacks.size(); ++i) {
-        stack_chips.child(w::chip_pill(
-            "adv_stack", static_cast<std::uint64_t>(i), stacks[i].second,
-            s.tun_stack == stacks[i].first, p, [&cbs, v = stacks[i].first]() {
-                if (cbs.on_set_tun_stack) cbs.on_set_tun_stack(v);
-            }));
-    }
-    stack_row.child(std::move(stack_chips));
+    // 4. 内核与系统
+    inner.child(w::section_title(tr("内核与系统", "Core & System"), p));
+    auto tun_card = w::card_box(p, 14.0f, 6.0f, 16.0f);
+    auto stack_row = div().flex().flex_row().items_center().justify_between().gap(px(8.0f)).w_full().py(px(8.0f));
+    stack_row.child(text(std::string{tr("网络栈")}).size(px(13.5f)).weight(FontWeight::Medium).color(p.text));
+    const std::array<std::string_view, 3> stack_labels{{"Mixed", "System", "gVisor"}};
+    std::size_t stack_idx = 0;
+    if (s.tun_stack == TunStack::System) stack_idx = 1;
+    else if (s.tun_stack == TunStack::GVisor) stack_idx = 2;
+    auto stack_wrap = div().w(px(196.0f)).flex_shrink_0();
+    stack_wrap.child(w::segmented_control(
+        "adv_stack_seg", stack_labels, stack_idx, p, ctx,
+        [&cbs](std::size_t idx) {
+            if (!cbs.on_set_tun_stack) return;
+            if (idx == 0) cbs.on_set_tun_stack(TunStack::Mixed);
+            else if (idx == 1) cbs.on_set_tun_stack(TunStack::System);
+            else cbs.on_set_tun_stack(TunStack::GVisor);
+        },
+        32.0f, 10.0f, 11.5f));
+    stack_row.child(std::move(stack_wrap));
     tun_card.child(std::move(stack_row));
 
     const std::string mtu_str = std::to_string(s.tun_mtu);
     tun_card.child(w::setting_row(
         "adv_mtu", 0, tr("TUN MTU", "TUN MTU"), tr("虚拟网卡最大传输单元", "Virtual interface MTU (1280-9000)"),
-        p, value_chevron(mtu_str, p), [&ctx, mtu_str]() {
+        p, value_chevron(mtu_str, p.accent, p), [&ctx, mtu_str]() {
             if (ctx.open_prompt) ctx.open_prompt("adv_tun_mtu", tr("网卡 MTU"), "1280-9000", mtu_str);
         }));
     tun_card.child(w::setting_row(
@@ -207,50 +286,31 @@ AnyElement render_advanced_network_subpage(
                               if (cbs.on_set_core_log_level) cbs.on_set_core_log_level(next_log_level(cur));
                           }, std::nullopt, 28.0f)));
     tun_card.child(w::setting_row(
-        "adv_yaml", 2, tr("全局 YAML 覆写"),
+        "adv_geo", 2, tr("分流数据库"), s.geo_version,
+        p, w::pill_button("adv_geo_btn", 0, tr("更新"), p.accent_soft, p.accent, p.accent_border, [&cbs]() {
+            if (cbs.on_update_geodata) cbs.on_update_geodata();
+        }, ui::UiIcon::Refresh, 28.0f)));
+    tun_card.child(w::setting_row(
+        "adv_yaml", 3, tr("全局 YAML 覆写"),
         s.global_yaml_override.empty() ? tr("点击编辑附加 YAML 片段", "Tap to edit extra YAML snippet")
                                        : tr("已配置自定义覆写", "Custom YAML override active"),
         p, into_any_element(ui::render_icon(ui::UiIcon::EditPen, p.accent, 15.0f)), [&ctx, cur = s.global_yaml_override]() {
             if (ctx.open_prompt) ctx.open_prompt("adv_yaml_override", tr("全局 YAML 覆写"), "key: value", cur);
         }));
-    body.child(std::move(tun_card));
+    tun_card.child(w::setting_row(
+        "adv_keepalive", 4, tr("后台保活与更新", "Keep-Alive & Updates"),
+        tr("电池优化白名单 · 自动检查版本", "Battery optimization & app updates"),
+        p, into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)),
+        [&ctx]() { ctx.navigate_subpage(SubPage::SystemIntegration); }));
+    inner.child(std::move(tun_card));
 
-    // 4. 数据库与语言
-    body.child(w::section_title(tr("数据库与语言", "Database & Language"), p));
-    auto lang_card = w::card_box(p, 14.0f, 4.0f, 14.0f);
-    lang_card.child(w::setting_row(
-        "adv_geo", 0, tr("分流数据库"), s.geo_version,
-        p, w::pill_button("adv_geo_btn", 0, tr("更新"), p.accent_soft, p.accent, p.accent_border, [&cbs]() {
-            if (cbs.on_update_geodata) cbs.on_update_geodata();
-        }, ui::UiIcon::Refresh, 28.0f), {}, false));
-
-    auto lang_pills = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
-    const bool zh_active = i18n::is_zh();
-    lang_pills.child(w::chip_pill("adv_lang_zh", 0, tr("简体中文", "Chinese"), zh_active, p, [&cbs]() {
-        if (cbs.on_select_language) cbs.on_select_language(Language::ZhCn);
-    }));
-    lang_pills.child(w::chip_pill("adv_lang_en", 1, "English", !zh_active, p, [&cbs]() {
-        if (cbs.on_select_language) cbs.on_select_language(Language::EnUs);
-    }));
-    lang_card.child(w::setting_row("adv_lang", 1, tr("界面语言"), {}, p, into_any_element(std::move(lang_pills))));
-
-    lang_card.child(w::setting_row(
-        "adv_terms", 2, tr("中文术语显示"), tr("将规则与策略类型翻译为通俗中文", "Translate rule & policy terms to Chinese"),
-        p, w::switch_toggle("adv_terms_sw", 0, s.localize_terms, p, [&cbs, on = s.localize_terms]() {
-            if (cbs.on_set_localize_terms) cbs.on_set_localize_terms(!on);
-        })));
-    lang_card.child(w::setting_row(
-        "adv_boot", 3, tr("开机自动恢复 VPN"), tr("系统重启后自动恢复代理连接", "Auto-restore VPN after reboot"),
-        p, w::switch_toggle("adv_boot_sw", 1, s.auto_start, p, [&cbs, on = s.auto_start]() {
-            if (cbs.on_set_auto_start) cbs.on_set_auto_start(!on);
-        })));
-    body.child(std::move(lang_card));
+    body.child(std::move(inner));
     root.child(std::move(body));
 
     // Bottom Actions Bar
     auto foot = div().flex().flex_row().items_center().gap(px(10.0f)).w_full()
-                    .px(px(14.0f)).pt(px(10.0f)).pb(px(std::max(14.0f, ctx.safe_bottom + 8.0f)))
-                    .bg(p.titlebar).border_t_1().border_color(p.divider);
+                    .px(px(16.0f)).pt(px(10.0f)).pb(px(std::max(14.0f, ctx.safe_bottom + 8.0f)))
+                    .bg(p.canvas).border_t_1().border_color(p.divider).flex_shrink_0();
     foot.child(wide_action_btn("adv_reset", 0, tr("恢复默认"), p.subtle, p.text, p.card_border, [&cbs]() {
         if (cbs.on_set_mixed_port) cbs.on_set_mixed_port(7897);
         if (cbs.on_set_allow_lan) cbs.on_set_allow_lan(false);

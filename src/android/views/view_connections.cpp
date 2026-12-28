@@ -76,9 +76,22 @@ AnyElement render_connections_subpage(
     const std::string active_badge =
         std::to_string(vm.active_connections_count) + " " + std::string{tr("活动")};
     page.child(subpage_header(
-        tr("实时连接", "Live Connections"), p, ctx.safe_top,
+        tr("流量统计与连接", "Traffic & Connections"), p, ctx.safe_top,
         [&ctx]() { ctx.navigate_back(); },
         status_badge(active_badge, p.accent_soft, p.accent, p.accent_border)));
+
+    const std::array<std::string_view, 2> mode_tabs{{
+        tr("流量统计", "Traffic Stats"), tr("实时连接", "Live Connections"),
+    }};
+    auto mode_wrap = div().flex().flex_row().w_full().px(px(16.0f)).py(px(8.0f))
+                         .bg(p.canvas).border_b_1().border_color(p.divider).flex_shrink_0();
+    mode_wrap.child(segmented_control(
+        "traffic_mode_seg", mode_tabs, 1u, p, ctx,
+        [&ctx](std::size_t idx) {
+            if (idx == 0u) ctx.replace_subpage(SubPage::Stats);
+        },
+        36.0f, 11.0f, 12.5f));
+    page.child(std::move(mode_wrap));
 
     // Compute real TCP / UDP breakdown and filtered view
     std::uint32_t tcp_cnt = 0, udp_cnt = 0;
@@ -107,9 +120,11 @@ AnyElement render_connections_subpage(
         filtered.push_back(&c);
     }
 
-    auto scroll = div().id("conns_scroll").flex().flex_col().flex_1().w_full().min_h(px(0.0f))
-                      .overflow_y_scroll().track_scroll(ctx.router.active_scroll()).show_scrollbar(false)
-                      .px(px(14.0f)).pt(px(12.0f)).pb(px(16.0f)).gap(px(10.0f));
+    auto scroll_box = div().id("conns_scroll").flex().flex_col().flex_1().w_full().min_h(px(0.0f))
+                          .overflow_y_scroll().track_scroll(ctx.router.active_scroll()).show_scrollbar(false)
+                          .px(px(14.0f)).pt(px(12.0f)).pb(px(16.0f));
+    auto scroll = div().flex().flex_col().w_full().gap(px(10.0f))
+                      .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
 
     // Summary card: active count, TCP/UDP breakdown, rates, pause/resume & close all
     auto sum = card_box(p, 13.0f, 11.0f, 14.0f);
@@ -204,7 +219,8 @@ AnyElement render_connections_subpage(
             scroll.child(std::move(card));
         }
     }
-    page.child(std::move(scroll));
+    scroll_box.child(std::move(scroll));
+    page.child(std::move(scroll_box));
 
     // Bottom dock: quick actions for selected connection + search + refresh
     auto dock = div().flex().flex_col().gap(px(6.0f)).w_full()

@@ -1,5 +1,5 @@
 set_project("cclash")
-set_version("0.2.0")
+set_version("0.2.1")
 set_xmakever("3.0.0")
 
 add_rules("mode.debug", "mode.release", "mode.releasedbg")
@@ -114,7 +114,8 @@ target("cclash_core_portable_tests")
     set_kind("binary")
     cstd_setup_cxx23_modules()
     add_deps("cclash_core")
-    add_files("tests/core_portable_tests.cpp")
+    add_includedirs("src/app")
+    add_files("tests/core_portable_tests.cpp", "src/app/state_projector.cpp")
     if is_plat("windows") then
         add_defines("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN")
         add_cxxflags("/W4", "/permissive-", "/Zc:__cplusplus", {tools = {"cl"}})

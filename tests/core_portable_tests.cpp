@@ -1,3 +1,5 @@
+#include "state_projector.hpp"
+
 import cclash.core;
 import std;
 
@@ -439,6 +441,191 @@ void test_kernel_engine_contract() {
     check_impl(!kernel.is_running(), "stop is idempotent when stopped", __LINE__);
 }
 
+void test_airport_yaml_sanitization_and_group_synthesis() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+
+    constexpr std::string_view kDirtyAirportYaml = R"yaml(
+proxies:
+  - name: "剩余流量：88 GB"
+    type: ss
+    server: 1.2.3.4
+    port: 0
+    cipher: aes-256-gcm
+    password: x
+  - name: "EmptyServer"
+    type: ss
+    server: ""
+    port: 443
+    cipher: aes-256-gcm
+    password: x
+  - name: "HY2-Hop"
+    type: hysteria2
+    server: hy2.example.com
+    ports: "20000-30000"
+    password: secret
+  - name: "HK-01"
+    type: ss
+    server: 1.1.1.1
+    port: 443
+    cipher: aes-256-gcm
+    password: secret
+  - name: "HK-01"
+    type: ss
+    server: 1.1.1.2
+    port: 443
+    cipher: aes-256-gcm
+    password: secret
+  - name: "Proxy"
+    type: ss
+    server: 1.1.1.3
+    port: 443
+    cipher: aes-256-gcm
+    password: secret
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "剩余流量：88 GB"
+      - "EmptyServer"
+      - "HK-01"
+      - "HY2-Hop"
+      - "GhostNode"
+  - name: "EmptyAfterPrune"
+    type: fallback
+    proxies:
+      - "剩余流量：88 GB"
+      - "GhostNode"
+rules:
+  - "  DOMAIN-SUFFIX,dangling.example.com,DeletedGroup  "
+  - "DOMAIN-SUFFIX,stray.example.com,Proxy,no-resolve"
+  - "IP-CIDR,1.2.3.0/24,GhostNode,no-resolve"
+  - "MATCH,MissingFinalGroup"
+)yaml";
+
+    AppSettings settings;
+    settings.builtin_rules_enabled = false;
+    settings.custom_rules_enabled = false;
+    settings.subscription_rules_enabled = true;
+    settings.region_lock_scope = RegionLockScope::Off;
+
+    const std::string out = synthesize_runtime_yaml(
+        kDirtyAirportYaml, settings, "127.0.0.1:19095", "sec", {}, false, TargetPlatform::Android);
+
+    check_impl(validate_clash_yaml(out).has_value(), "sanitized YAML valid", __LINE__);
+    check_impl(out.find("剩余流量：88 GB") == std::string::npos, "port 0 junk stripped", __LINE__);
+    check_impl(out.find("EmptyServer") == std::string::npos, "empty server stripped", __LINE__);
+    check_impl(out.find("GhostNode") == std::string::npos, "dangling member pruned", __LINE__);
+    check_impl(out.find("HY2-Hop") != std::string::npos, "hy2 port-hopping preserved", __LINE__);
+    check_impl(out.find("HK-01 #2") != std::string::npos, "duplicate proxy deduplicated", __LINE__);
+    check_impl(out.find("Proxy #2") != std::string::npos, "proxy/group collision resolved", __LINE__);
+    check_impl(out.find("DOMAIN-SUFFIX,dangling.example.com,Proxy") != std::string::npos,
+               "dangling rule target remapped", __LINE__);
+    check_impl(out.find("DOMAIN-SUFFIX,stray.example.com,Proxy,no-resolve") == std::string::npos,
+               "stray no-resolve stripped from non-IP rule", __LINE__);
+    check_impl(out.find("DOMAIN-SUFFIX,stray.example.com,Proxy") != std::string::npos,
+               "non-IP rule preserved after stripping no-resolve", __LINE__);
+    check_impl(out.find("IP-CIDR,1.2.3.0/24,Proxy,no-resolve") != std::string::npos,
+               "IP rule keeps no-resolve and remaps dangling target", __LINE__);
+    check_impl(out.find("MATCH,Proxy") != std::string::npos, "MATCH dangling target remapped", __LINE__);
+
+    // EmptyAfterPrune had only deleted/ghost members -> must fall back to DIRECT
+    const auto pos_empty_grp = out.find("EmptyAfterPrune");
+    check_impl(pos_empty_grp != std::string::npos, "EmptyAfterPrune group exists", __LINE__);
+    const auto pos_direct_after = out.find("DIRECT", pos_empty_grp);
+    check_impl(pos_direct_after != std::string::npos, "EmptyAfterPrune falls back to DIRECT", __LINE__);
+
+    // Subscription omitting proxy-groups -> auto-synthesize 节点选择 and 自动最快
+    constexpr std::string_view kNoGroupsYaml = R"yaml(
+proxies:
+  - name: "SG-01"
+    type: ss
+    server: 9.9.9.9
+    port: 443
+    cipher: aes-256-gcm
+    password: secret
+rules:
+  - MATCH,UnknownGroup
+)yaml";
+
+    const std::string out_no_groups = synthesize_runtime_yaml(
+        kNoGroupsYaml, settings, "127.0.0.1:19096", "sec", {}, false, TargetPlatform::Android);
+    check_impl(validate_clash_yaml(out_no_groups).has_value(), "synthesized groups YAML valid", __LINE__);
+    const auto groups = extract_yaml_proxy_groups(out_no_groups);
+    check_impl(std::find(groups.begin(), groups.end(), "节点选择") != groups.end(),
+               "default 节点选择 synthesized", __LINE__);
+    check_impl(std::find(groups.begin(), groups.end(), "自动最快") != groups.end(),
+               "default 自动最快 synthesized", __LINE__);
+    check_impl(out_no_groups.find("MATCH,节点选择") != std::string::npos,
+               "MATCH remapped to synthesized 节点选择", __LINE__);
+}
+
+void test_project_static_state_active_profile_fallback_and_fault_error() {
+    using namespace cclash::app;
+    using namespace cclash::domain;
+    using namespace cclash::ui;
+
+    AppSettings settings;
+    settings.active_profile_id = std::string("stale-missing-id");
+
+    std::vector<ProfileEntry> profiles;
+    ProfileEntry p1;
+    p1.id = "prof-1";
+    p1.name = "Airport Alpha";
+    p1.url = "https://example.com/sub";
+    p1.node_count = 12;
+    profiles.push_back(p1);
+
+    ProfileEntry p2;
+    p2.id = "prof-2";
+    p2.name = "Backup Beta";
+    p2.node_count = 6;
+    profiles.push_back(p2);
+
+    WorkbenchState vm;
+    KernelLifecycle kstate = kernel_state::Fault{"cproxy failed: bad config"};
+    UpdateLifecycle ustate = update_state::Idle{};
+
+    project_static_state(
+        vm,
+        StaticProjectionInput{
+            settings,
+            profiles,
+            {},
+            kstate,
+            ustate,
+            "Fluent Light",
+            false,
+            0,
+            {},
+            nullptr,
+            {},
+            nullptr,
+        });
+
+    check_impl(vm.has_profiles, "has_profiles true", __LINE__);
+    check_impl(vm.active_profile_id == "prof-1", "fallback active_profile_id == prof-1", __LINE__);
+    check_impl(vm.active_profile_name == "Airport Alpha", "fallback active_profile_name != '-'", __LINE__);
+    check_impl(!vm.profiles.empty() && vm.profiles.front().active, "front profile marked active", __LINE__);
+    check_impl(vm.last_kernel_error == "cproxy failed: bad config", "Fault preserves last_kernel_error", __LINE__);
+
+    // Stopped preserves last_kernel_error
+    kstate = kernel_state::Stopped{};
+    project_static_state(
+        vm,
+        StaticProjectionInput{
+            settings, profiles, {}, kstate, ustate, "Fluent Light", false, 0, {}, nullptr, {}, nullptr});
+    check_impl(vm.last_kernel_error == "cproxy failed: bad config", "Stopped preserves last_kernel_error", __LINE__);
+
+    // Running clears last_kernel_error
+    kstate = kernel_state::Running{KernelRunningInfo{"cproxy 1.0.0", "127.0.0.1:9090", "sec", 1, {}}};
+    project_static_state(
+        vm,
+        StaticProjectionInput{
+            settings, profiles, {}, kstate, ustate, "Fluent Light", false, 0, {}, nullptr, {}, nullptr});
+    check_impl(vm.last_kernel_error.empty(), "Running clears last_kernel_error", __LINE__);
+}
+
 } // namespace
 
 int main() {
@@ -448,6 +635,9 @@ int main() {
     run_test("fixed_region_managed_proxy_group", test_fixed_region_managed_proxy_group);
     run_test("webdav_snapshot_zip_roundtrip_and_zero_secret_leak", test_webdav_snapshot_zip_roundtrip_and_zero_secret_leak);
     run_test("kernel_engine_contract", test_kernel_engine_contract);
+    run_test("airport_yaml_sanitization_and_group_synthesis", test_airport_yaml_sanitization_and_group_synthesis);
+    run_test("project_static_state_active_profile_fallback_and_fault_error",
+             test_project_static_state_active_profile_fallback_and_fault_error);
 
     std::println("cclash_core Portable Summary: {}/{} passed, {} failed",
                  g_passed, g_passed + g_failed, g_failed);

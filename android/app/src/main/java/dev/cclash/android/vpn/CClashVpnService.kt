@@ -168,13 +168,16 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
     @Volatile
     private var currentVersion: String = "cproxy 1.0.0"
 
+    @Volatile
+    private var lastError: String = ""
+
     private val incomingMessenger = Messenger(object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             when (msg.what) {
                 MSG_REGISTER_CLIENT -> {
                     msg.replyTo?.let {
                         clients.add(it)
-                        sendStateToClient(it)
+                        sendStateToClient(it, replayError = true)
                     }
                 }
                 MSG_UNREGISTER_CLIENT -> {
@@ -334,6 +337,7 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         tunMtu: Int = 9000,
         activeNode: String = ""
     ) {
+        lastError = ""
         stopTunnelInternal(broadcast = false)
 
         val notif = buildNotification("正在启动隧道...")
@@ -347,7 +351,9 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         val yamlContent = try {
             File(yamlPath).readText(Charsets.UTF_8)
         } catch (t: Throwable) {
-            broadcastLog("error", "无法读取运行配置: ${t.message}")
+            lastError = "无法读取运行配置: ${t.message}"
+            broadcastLog("error", lastError)
+            stopTunnelInternal(broadcast = true)
             stopSelf()
             return
         }
@@ -393,7 +399,8 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
 
         val pfd = builder.establish()
         if (pfd == null) {
-            broadcastLog("error", "VpnService.Builder.establish() 返回空句柄，请确认已授予 VPN 权限")
+            lastError = "VpnService.Builder.establish() 返回空句柄，请确认已授予 VPN 权限"
+            broadcastLog("error", lastError)
             stopTunnelInternal(broadcast = true)
             stopSelf()
             return
@@ -413,7 +420,8 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
                 this
             )
             if (err.isNotEmpty()) {
-                broadcastLog("error", "cproxy 内核启动失败: $err")
+                lastError = "cproxy 内核启动失败: $err"
+                broadcastLog("error", lastError)
                 stopTunnelInternal(broadcast = true)
                 stopSelf()
                 return
@@ -423,7 +431,8 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
                 "TUN ready 198.18.0.1/30 (MTU $effectiveMtu${if (ipv6Enabled) ", IPv6" else ""}) · $currentVersion"
             )
         } else {
-            broadcastLog("error", "未检测到 libcproxy_vpn.so 内核动态库")
+            lastError = "未检测到 libcproxy_vpn.so 内核动态库"
+            broadcastLog("error", lastError)
             stopTunnelInternal(broadcast = true)
             stopSelf()
             return
@@ -504,6 +513,7 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
             broadcastLog("warning", "热重载失败: $err")
         } else {
             broadcastLog("info", "运行配置已热重载")
+            broadcastState()
         }
     }
 
@@ -592,7 +602,20 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         broadcastLog(level, message)
     }
 
-    private fun sendStateToClient(client: Messenger) {
+    private fun sendStateToClient(client: Messenger, replayError: Boolean = false) {
+        if (replayError && !isActive.get()) {
+            val pendingErr = lastError
+            if (pendingErr.isNotEmpty()) {
+                lastError = ""
+                val errMsg = Message.obtain(null, MSG_LOG_LINE).apply {
+                    data = Bundle().apply {
+                        putString(KEY_LOG_LEVEL, "error")
+                        putString(KEY_LOG_MSG, pendingErr)
+                    }
+                }
+                runCatching { client.send(errMsg) }
+            }
+        }
         val msg = Message.obtain(null, MSG_STATE_CHANGED).apply {
             data = Bundle().apply {
                 putBoolean(KEY_RUNNING, isActive.get())

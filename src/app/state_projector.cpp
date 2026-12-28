@@ -605,6 +605,22 @@ void project_static_state(WorkbenchState& vm, const StaticProjectionInput& in) {
         vm.profiles.push_back(std::move(item));
     }
 
+    if (vm.active_profile_id.empty() && !vm.profiles.empty()) {
+        auto& front = vm.profiles.front();
+        front.active = true;
+        vm.active_profile_id = front.id;
+        vm.active_profile_url = front.url;
+        vm.active_profile_name = front.name;
+        vm.active_profile_health = front.health;
+        vm.active_profile_quota_fraction = std::max(0.0f, front.quota_fraction);
+        vm.active_profile_quota_text = front.quota_text.empty() ? "--" : front.quota_text;
+        if (!in.profiles.empty() && in.profiles.front().userinfo &&
+            in.profiles.front().userinfo->expire_unix && *in.profiles.front().userinfo->expire_unix > 0) {
+            vm.active_profile_expiry_text =
+                format_expiry_date_text(*in.profiles.front().userinfo->expire_unix, now_unix, zh);
+        }
+    }
+
     vm.has_healthy_backup =
         select_healthy_backup_profile_id(in.profiles, vm.active_profile_id).has_value();
 
@@ -722,6 +738,12 @@ void project_static_state(WorkbenchState& vm, const StaticProjectionInput& in) {
     if (const auto* info = running_info_of(in.kernel_state); info && !info->version.empty()) {
         vm.kernel_version = info->version;
         vm.settings.kernel_version = format_kernel_version(info->version);
+        vm.last_kernel_error.clear();
+    } else if (const auto* fault = std::get_if<kernel_state::Fault>(&in.kernel_state)) {
+        vm.kernel_version = std::string(tr("内核启动失败", "Core start failed"));
+        if (!fault->message.empty()) {
+            vm.last_kernel_error = fault->message;
+        }
     } else {
         vm.kernel_version = std::string(tr("内核未启动", "Kernel Stopped"));
     }

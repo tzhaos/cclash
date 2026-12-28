@@ -54,6 +54,7 @@ inline void apply_mobile_prompt_result(
     } else if (prompt_id == "log_search") {
         if (cbs.on_logs_search_changed) cbs.on_logs_search_changed(trimmed);
     } else if (prompt_id == "node_search") {
+        if (auto* s = std::get_if<NodesFilterSheet>(&router.active_sheet)) s->search = trimmed;
         if (cbs.on_nodes_search_changed) cbs.on_nodes_search_changed(trimmed);
     } else if (prompt_id == "rule_search") {
         rules_sub_page_idx = 0;

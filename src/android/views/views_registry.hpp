@@ -13,7 +13,7 @@ namespace cclash::android::views {
     const ui::WorkbenchCallbacks& cbs,
     MobileUiContext& ctx);
 
-// Step R2-2a views (Overview, Nodes, Rules, Traffic Stats)
+// Main 3-tab views (Home, Nodes, Settings)
 [[nodiscard]] cgui::AnyElement render_overview_tab(
     const ui::WorkbenchState& vm,
     const ui::WorkbenchCallbacks& cbs,
@@ -24,7 +24,13 @@ namespace cclash::android::views {
     const ui::WorkbenchCallbacks& cbs,
     MobileUiContext& ctx);
 
-[[nodiscard]] cgui::AnyElement render_rules_tab(
+[[nodiscard]] cgui::AnyElement render_settings_tab(
+    const ui::WorkbenchState& vm,
+    const ui::WorkbenchCallbacks& cbs,
+    MobileUiContext& ctx);
+
+// Secondary Subpages
+[[nodiscard]] cgui::AnyElement render_rules_subpage(
     const ui::WorkbenchState& vm,
     const ui::WorkbenchCallbacks& cbs,
     MobileUiContext& ctx);
@@ -34,7 +40,6 @@ namespace cclash::android::views {
     const ui::WorkbenchCallbacks& cbs,
     MobileUiContext& ctx);
 
-// Step R2-2b views (Profiles, DNS, Sync, Diagnostics/Logs, Connections, Settings, System, Advanced, OOBE, Sheets)
 [[nodiscard]] cgui::AnyElement render_profiles_subpage(
     const ui::WorkbenchState& vm,
     const ui::WorkbenchCallbacks& cbs,
@@ -56,11 +61,6 @@ namespace cclash::android::views {
     MobileUiContext& ctx);
 
 [[nodiscard]] cgui::AnyElement render_connections_subpage(
-    const ui::WorkbenchState& vm,
-    const ui::WorkbenchCallbacks& cbs,
-    MobileUiContext& ctx);
-
-[[nodiscard]] cgui::AnyElement render_settings_tab(
     const ui::WorkbenchState& vm,
     const ui::WorkbenchCallbacks& cbs,
     MobileUiContext& ctx);

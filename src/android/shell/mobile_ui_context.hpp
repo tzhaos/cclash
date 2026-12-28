@@ -19,12 +19,19 @@ struct MobileUiContext {
     MobileRouter& router;
     AppIconCache& icons;
     AndroidHostActions& host;
+    cgui::Window* window = nullptr;
 
     float viewport_w = 360.0f;
     float viewport_h = 760.0f;
     float safe_top = 0.0f;
     float safe_bottom = 0.0f;
     float density = 1.0f;
+    float overscroll_y_dp = 0.0f;
+
+    std::string connected_duration_text;
+    std::string last_toast_message;
+    bool last_toast_visible = false;
+    std::uint64_t toast_transition_key = 0;
 
     std::uint32_t accent_hex = 0;
     int update_download_percent = -1;
@@ -53,21 +60,28 @@ struct MobileUiContext {
     // Navigation helpers that keep Kotlin page-visibility monitors synchronized.
     void sync_page_monitors(SubPage prev, SubPage next) {
         if (!host.ui_action) return;
-        if (prev == SubPage::Connections && next != SubPage::Connections) {
-            host.ui_action("connections", 0);
-        } else if (prev != SubPage::Connections && next == SubPage::Connections) {
-            host.ui_action("connections", 1);
+        const bool was_conn = (prev == SubPage::Connections);
+        const bool is_conn = (next == SubPage::Connections);
+        if (was_conn != is_conn) {
+            host.ui_action("connections", is_conn ? 1 : 0);
         }
-        if (prev == SubPage::SystemIntegration && next != SubPage::SystemIntegration) {
-            host.ui_action("updates", 0);
-        } else if (prev != SubPage::SystemIntegration && next == SubPage::SystemIntegration) {
-            host.ui_action("updates", 1);
+        const bool was_upd = (prev == SubPage::SystemIntegration || prev == SubPage::Appearance);
+        const bool is_upd = (next == SubPage::SystemIntegration || next == SubPage::Appearance);
+        if (was_upd != is_upd) {
+            host.ui_action("updates", is_upd ? 1 : 0);
         }
     }
 
     void navigate_subpage(SubPage page) {
         const SubPage prev = router.current_subpage();
         router.push_subpage(page);
+        sync_page_monitors(prev, router.current_subpage());
+        if (request_render) request_render();
+    }
+
+    void replace_subpage(SubPage page) {
+        const SubPage prev = router.current_subpage();
+        router.replace_subpage(page);
         sync_page_monitors(prev, router.current_subpage());
         if (request_render) request_render();
     }

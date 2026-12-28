@@ -911,7 +911,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
             req.proxy_kind = infra::HttpProxyKind::BypassProxy;
             req.max_redirects = 0;
             req.timeout_ms = 2500;
-            req.headers.emplace_back("User-Agent", "cclash/0.2.0");
+            req.headers.emplace_back("User-Agent", "cclash/0.2.1");
             const auto t0 = std::chrono::steady_clock::now();
             if (auto resp = infra::http_request(req)) {
                 const auto ms = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -956,7 +956,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                 req.proxy_kind = infra::HttpProxyKind::BypassProxy;
                 req.max_redirects = 1;
                 req.timeout_ms = 3000;
-                req.headers.emplace_back("User-Agent", "cclash/0.2.0");
+                req.headers.emplace_back("User-Agent", "cclash/0.2.1");
                 const auto t0 = std::chrono::steady_clock::now();
                 auto resp = infra::http_request(req);
                 if (resp) {

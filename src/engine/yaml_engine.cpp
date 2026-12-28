@@ -173,20 +173,115 @@ uint16_t node_port_u16(const YAML::Node& n) noexcept {
     return (ec == std::errc() && ptr == sv.data() + sv.size()) ? p : 0;
 }
 
+bool is_unrunnable_proxy_node(const YAML::Node& proxy) {
+    if (!proxy || !proxy.IsMap()) return true;
+    const std::string name = node_scalar_str(find_map_ci(proxy, "name"));
+    if (name.empty()) return true;
+    const std::string ptype = domain::to_lower_ascii(node_scalar_str(find_map_ci(proxy, "type")));
+    if (ptype == "direct" || ptype == "reject") return false;
+    const std::string server = node_scalar_str(find_map_ci(proxy, "server"));
+    const uint16_t port = node_port_u16(find_map_ci(proxy, "port"));
+    const bool has_hy2_ports = (ptype == "hysteria2" || ptype == "hy2") &&
+                               !node_scalar_str(find_map_ci(proxy, "ports")).empty();
+    if (server.empty()) return true;
+    if (port == 0 && !has_hy2_ports) return true;
+    return false;
+}
+
 bool is_junk_proxy_node(const YAML::Node& proxy) {
     if (!proxy || !proxy.IsMap()) return true;
     const std::string name = node_scalar_str(find_map_ci(proxy, "name"));
-    const std::string server = node_scalar_str(find_map_ci(proxy, "server"));
-    const uint16_t port = node_port_u16(find_map_ci(proxy, "port"));
     if (name.empty()) return true;
     if (domain::is_junk_info_node_name(name)) return true;
-    if (server.empty() || port <= 1) return true;
+    const std::string ptype = domain::to_lower_ascii(node_scalar_str(find_map_ci(proxy, "type")));
+    if (ptype == "direct" || ptype == "reject") return false;
+    const std::string server = node_scalar_str(find_map_ci(proxy, "server"));
+    const uint16_t port = node_port_u16(find_map_ci(proxy, "port"));
+    const bool has_hy2_ports = (ptype == "hysteria2" || ptype == "hy2") &&
+                               !node_scalar_str(find_map_ci(proxy, "ports")).empty();
+    if (server.empty() || (port <= 1 && !has_hy2_ports)) return true;
     if (domain::is_loopback_host(server) ||
         domain::iequals(server, "baidu.com") ||
         domain::iequals(server, "www.baidu.com")) {
         return true;
     }
     return false;
+}
+
+bool is_reserved_builtin_name(std::string_view name) noexcept {
+    return name == "DIRECT" || name == "REJECT" || name == "REJECT-DROP" || name == "PASS";
+}
+
+bool is_truthy_yaml_scalar(const YAML::Node& n) {
+    if (!n || !n.IsScalar()) return false;
+    const std::string s = domain::to_lower_ascii(domain::trim_sv(n.Scalar()));
+    return s == "true" || s == "1" || s == "yes";
+}
+
+std::optional<std::string> sanitize_subscription_rule_line(
+    std::string_view raw,
+    const ankerl::unordered_dense::set<std::string>& valid_targets,
+    std::string_view fallback_target) {
+    const std::string_view trimmed = domain::trim_sv(raw);
+    if (trimmed.empty()) return std::nullopt;
+
+    std::vector<std::string> parts;
+    int depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i < trimmed.size(); ++i) {
+        const char c = trimmed[i];
+        if (c == '(') ++depth;
+        else if (c == ')' && depth > 0) --depth;
+        else if (c == ',' && depth == 0) {
+            parts.push_back(domain::trim_copy(trimmed.substr(start, i - start)));
+            start = i + 1;
+        }
+    }
+    parts.push_back(domain::trim_copy(trimmed.substr(start)));
+    if (parts.size() < 2) {
+        return std::string(trimmed);
+    }
+
+    const std::string rtype_lower = domain::to_lower_ascii(parts[0]);
+    const bool allows_no_resolve =
+        (rtype_lower == "ip-cidr" || rtype_lower == "ip-cidr6" || rtype_lower == "geoip" ||
+         rtype_lower == "src-ip-cidr" || rtype_lower == "ip-asn" || rtype_lower == "src-ip-asn" ||
+         rtype_lower == "src-geoip" || rtype_lower == "rule-set");
+
+    if (!allows_no_resolve && parts.size() >= 3 && domain::iequals(parts.back(), "no-resolve")) {
+        parts.pop_back();
+    }
+
+    size_t target_idx = std::string::npos;
+    if (rtype_lower == "match") {
+        if (parts.size() >= 2) target_idx = 1;
+    } else if (parts.size() == 3) {
+        target_idx = 2;
+    } else if (parts.size() == 4 && domain::iequals(parts[3], "no-resolve")) {
+        target_idx = 2;
+    }
+
+    if (target_idx != std::string::npos && target_idx < parts.size()) {
+        std::string& tgt = parts[target_idx];
+        if (domain::iequals(tgt, "DIRECT")) tgt = "DIRECT";
+        else if (domain::iequals(tgt, "REJECT")) tgt = "REJECT";
+        else if (domain::iequals(tgt, "REJECT-DROP")) tgt = "REJECT-DROP";
+        else if (domain::iequals(tgt, "PASS")) tgt = "PASS";
+        else if (domain::iequals(tgt, "COMPATIBLE")) tgt = "COMPATIBLE";
+        else if (domain::iequals(tgt, "GLOBAL")) tgt = "GLOBAL";
+
+        if (!valid_targets.contains(tgt)) {
+            tgt = fallback_target.empty() ? std::string("DIRECT") : std::string(fallback_target);
+        }
+    }
+
+    std::string rebuilt;
+    rebuilt.reserve(trimmed.size() + 16);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) rebuilt.push_back(',');
+        rebuilt.append(parts[i]);
+    }
+    return rebuilt;
 }
 
 bool is_pure_ip_nameserver(std::string_view raw) {
@@ -1335,39 +1430,71 @@ std::string synthesize_runtime_yaml(
     // 4. Defensive DNS Bootstrap Deadlock Breaker + LAN/Mesh fake-ip-filter injection
     sanitize_dns_block(root, settings.tun_enabled, lan_or_mesh_enabled);
 
-    // 5. Inspect primary proxies & quarantine junk info-nodes
-    YAML::Node proxies = find_map_ci(root, "proxies");
-    if (!proxies || !proxies.IsSequence()) {
-        proxies = YAML::Node(YAML::NodeType::Sequence);
-        remove_map_ci(root, "proxies");
-        root["proxies"] = proxies;
+    // 5. Inspect primary proxies & proxy-groups: strip unrunnable nodes, deduplicate names,
+    //    avoid proxy/group collisions, and quarantine junk info-nodes
+    YAML::Node raw_groups = find_map_ci(root, "proxy-groups");
+    YAML::Node clean_groups(YAML::NodeType::Sequence);
+    ankerl::unordered_dense::set<std::string> used_global_names{
+        "DIRECT", "REJECT", "REJECT-DROP", "PASS"
+    };
+    ankerl::unordered_dense::set<std::string> existing_group_names;
+    if (raw_groups && raw_groups.IsSequence()) {
+        for (const auto& g : raw_groups) {
+            if (!g.IsMap()) continue;
+            const std::string gname = node_scalar_str(find_map_ci(g, "name"));
+            if (gname.empty() || is_reserved_builtin_name(gname)) continue;
+            if (!existing_group_names.insert(gname).second) continue;
+            used_global_names.insert(gname);
+            clean_groups.push_back(YAML::Clone(g));
+        }
     }
 
+    YAML::Node raw_proxies = find_map_ci(root, "proxies");
+    YAML::Node clean_proxies(YAML::NodeType::Sequence);
+    ankerl::unordered_dense::set<std::string> pruned_names;
     ankerl::unordered_dense::set<std::string> junk_names;
     ankerl::unordered_dense::set<std::string> existing_proxy_names;
     std::vector<std::string> primary_real_nodes;
     std::vector<std::string> backup_real_nodes;
 
-    for (const auto& p : proxies) {
-        if (!p.IsMap()) continue;
-        const std::string name = node_scalar_str(find_map_ci(p, "name"));
-        if (name.empty()) continue;
-        existing_proxy_names.insert(name);
-        if (is_junk_proxy_node(p)) {
-            junk_names.insert(name);
-        } else {
-            primary_real_nodes.push_back(name);
+    if (raw_proxies && raw_proxies.IsSequence()) {
+        for (const auto& p : raw_proxies) {
+            if (!p.IsMap()) continue;
+            const std::string name = node_scalar_str(find_map_ci(p, "name"));
+            if (name.empty()) continue;
+            if (is_unrunnable_proxy_node(p)) {
+                pruned_names.insert(name);
+                junk_names.insert(name);
+                continue;
+            }
+            std::string unique_name = name;
+            int dup_idx = 2;
+            while (!used_global_names.insert(unique_name).second) {
+                unique_name = std::format("{} #{}", name, dup_idx++);
+            }
+            existing_proxy_names.insert(unique_name);
+            YAML::Node cloned = YAML::Clone(p);
+            if (unique_name != name) {
+                remove_map_ci(cloned, "name");
+                cloned["name"] = unique_name;
+            }
+            clean_proxies.push_back(cloned);
+            if (is_junk_proxy_node(cloned)) {
+                junk_names.insert(unique_name);
+            } else {
+                primary_real_nodes.push_back(unique_name);
+            }
         }
     }
+    remove_map_ci(root, "proxies");
+    root["proxies"] = clean_proxies;
+    YAML::Node proxies = root["proxies"];
+
+    remove_map_ci(root, "proxy-groups");
+    root["proxy-groups"] = clean_groups;
+    YAML::Node proxy_groups = root["proxy-groups"];
 
     // Remove quarantined junk info-nodes from auto-selection groups (url-test / fallback / load-balance)
-    YAML::Node proxy_groups = find_map_ci(root, "proxy-groups");
-    if (!proxy_groups || !proxy_groups.IsSequence()) {
-        proxy_groups = YAML::Node(YAML::NodeType::Sequence);
-        remove_map_ci(root, "proxy-groups");
-        root["proxy-groups"] = proxy_groups;
-    }
-
     if (!junk_names.empty()) {
         for (size_t i = 0; i < proxy_groups.size(); ++i) {
             YAML::Node grp = proxy_groups[i];
@@ -1380,7 +1507,7 @@ std::string synthesize_runtime_yaml(
             for (const auto& m : members) {
                 if (!m.IsScalar()) continue;
                 const std::string mn = domain::trim_copy(m.Scalar());
-                if (!junk_names.contains(mn)) {
+                if (!junk_names.contains(mn) && !pruned_names.contains(mn)) {
                     filtered.push_back(mn);
                 }
             }
@@ -1426,15 +1553,16 @@ std::string synthesize_runtime_yaml(
                 if (!src_proxies || !src_proxies.IsSequence()) continue;
                 const std::string pfx = short_sub_prefix(src.name);
                 for (const auto& sp : src_proxies) {
-                    if (!sp.IsMap() || is_junk_proxy_node(sp)) continue;
+                    if (!sp.IsMap() || is_unrunnable_proxy_node(sp) || is_junk_proxy_node(sp)) continue;
                     YAML::Node cloned = YAML::Clone(sp);
                     const std::string orig_name = node_scalar_str(find_map_ci(cloned, "name"));
                     std::string base_merged = std::format("[{}] {}", pfx, orig_name);
                     std::string unique_name = base_merged;
                     int dup_idx = 2;
-                    while (!existing_proxy_names.insert(unique_name).second) {
+                    while (!used_global_names.insert(unique_name).second) {
                         unique_name = std::format("{} #{}", base_merged, dup_idx++);
                     }
+                    existing_proxy_names.insert(unique_name);
                     remove_map_ci(cloned, "name");
                     cloned["name"] = unique_name;
                     proxies.push_back(cloned);
@@ -1457,6 +1585,43 @@ std::string synthesize_runtime_yaml(
     const auto valid_delay_url = domain::validate_latency_test_url(settings.latency_test_url);
     const std::string delay_url = valid_delay_url ? *valid_delay_url : "https://www.gstatic.com/generate_204";
     const uint32_t tolerance_ms = std::clamp<uint32_t>(settings.smart_switch_tolerance_ms, 50, 500);
+
+    // 6.5. Synthesize default `节点选择` & `自动最快` when subscription omits `proxy-groups`
+    if (proxy_groups.size() == 0 && !all_real_nodes.empty()) {
+        std::string auto_name = "自动最快";
+        int auto_idx = 2;
+        while (!used_global_names.insert(auto_name).second) {
+            auto_name = std::format("自动最快 #{}", auto_idx++);
+        }
+        std::string sel_name = "节点选择";
+        int sel_idx = 2;
+        while (!used_global_names.insert(sel_name).second) {
+            sel_name = std::format("节点选择 #{}", sel_idx++);
+        }
+
+        YAML::Node sel_grp(YAML::NodeType::Map);
+        sel_grp["name"] = sel_name;
+        sel_grp["type"] = "select";
+        YAML::Node sel_seq(YAML::NodeType::Sequence);
+        sel_seq.push_back(auto_name);
+        for (const auto& n : all_real_nodes) sel_seq.push_back(n);
+        sel_seq.push_back("DIRECT");
+        sel_grp["proxies"] = sel_seq;
+
+        YAML::Node auto_grp(YAML::NodeType::Map);
+        auto_grp["name"] = auto_name;
+        auto_grp["type"] = "url-test";
+        YAML::Node auto_seq(YAML::NodeType::Sequence);
+        for (const auto& n : all_real_nodes) auto_seq.push_back(n);
+        auto_grp["proxies"] = auto_seq;
+        auto_grp["url"] = delay_url;
+        auto_grp["interval"] = 300;
+        auto_grp["tolerance"] = static_cast<int>(tolerance_ms);
+        auto_grp["lazy"] = true;
+
+        proxy_groups.push_back(sel_grp);
+        proxy_groups.push_back(auto_grp);
+    }
 
     auto has_group = [&](std::string_view name) {
         for (const auto& g : proxy_groups) {
@@ -1678,9 +1843,60 @@ std::string synthesize_runtime_yaml(
         }
     }
 
+    // 8.5. Prune dangling proxy-group members against valid target set
+    ankerl::unordered_dense::set<std::string> valid_targets{
+        "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE", "GLOBAL"
+    };
+    for (const auto& p : proxies) {
+        if (!p.IsMap()) continue;
+        const std::string n = node_scalar_str(find_map_ci(p, "name"));
+        if (!n.empty()) valid_targets.insert(n);
+    }
+    for (const auto& g : proxy_groups) {
+        if (!g.IsMap()) continue;
+        const std::string n = node_scalar_str(find_map_ci(g, "name"));
+        if (!n.empty()) valid_targets.insert(n);
+    }
+
+    for (size_t i = 0; i < proxy_groups.size(); ++i) {
+        YAML::Node grp = proxy_groups[i];
+        if (!grp.IsMap()) continue;
+        const std::string gname = node_scalar_str(find_map_ci(grp, "name"));
+        const YAML::Node use_node = find_map_ci(grp, "use");
+        const bool has_use = (use_node && ((use_node.IsSequence() && use_node.size() > 0) ||
+                                           (use_node.IsScalar() && !domain::trim_sv(use_node.Scalar()).empty())));
+        const bool has_include_all = is_truthy_yaml_scalar(find_map_ci(grp, "include-all")) ||
+                                     is_truthy_yaml_scalar(find_map_ci(grp, "include-all-proxies")) ||
+                                     is_truthy_yaml_scalar(find_map_ci(grp, "include-all-providers"));
+        if (has_use || has_include_all) continue;
+
+        const YAML::Node members = find_map_ci(grp, "proxies");
+        YAML::Node filtered(YAML::NodeType::Sequence);
+        ankerl::unordered_dense::set<std::string> seen_members;
+        if (members && members.IsSequence()) {
+            for (const auto& m : members) {
+                if (!m.IsScalar()) continue;
+                std::string mn = domain::trim_copy(m.Scalar());
+                if (mn.empty() || mn == gname) continue;
+                if (valid_targets.contains(mn) && seen_members.insert(mn).second) {
+                    filtered.push_back(mn);
+                }
+            }
+        }
+        if (filtered.size() == 0) {
+            filtered.push_back("DIRECT");
+        }
+        remove_map_ci(grp, "proxies");
+        grp["proxies"] = filtered;
+    }
+
     // 9. Resolve available proxy groups AFTER override & fusion/sticky group synthesis
     const std::vector<std::string> available_groups = extract_proxy_groups_from_root(root);
     const std::string fallback_primary_group = primary_selectable_group(available_groups);
+    const std::string rule_fallback_target =
+        (!fallback_primary_group.empty() && valid_targets.contains(fallback_primary_group))
+            ? fallback_primary_group
+            : std::string("DIRECT");
 
     // 10. 3-Stage Rule Pipeline:
     //     (0) TUN Scope Gate -> (Stage 1) Custom Rules -> (Stage 2) 28 Built-in Atomic Rule Packs
@@ -1792,7 +2008,11 @@ std::string synthesize_runtime_yaml(
         const YAML::Node existing_rules = find_map_ci(root, "rules");
         if (existing_rules && existing_rules.IsSequence()) {
             for (const auto& elem : existing_rules) {
-                combined_rules.push_back(elem);
+                if (!elem.IsScalar()) continue;
+                if (auto sanitized = sanitize_subscription_rule_line(
+                        elem.Scalar(), valid_targets, rule_fallback_target)) {
+                    combined_rules.push_back(*sanitized);
+                }
             }
         }
     } else {

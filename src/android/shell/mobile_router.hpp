@@ -15,15 +15,17 @@
 namespace cclash::android {
 
 enum class MainTab : std::uint8_t {
-    Overview = 0,
+    Home = 0,
+    Overview = Home,
     Nodes = 1,
-    Rules = 2,
-    Settings = 3,
+    Settings = 2,
 };
 
 enum class SubPage : std::uint8_t {
     None = 0,
     Profiles,
+    Rules,
+    Appearance,
     Dns,
     Sync,
     Connections,
@@ -39,6 +41,14 @@ struct NoSheet {};
 struct ImportProfileSheet {
     std::string url;
     std::string name;
+};
+
+struct NodesFilterSheet {
+    std::string search;
+    std::string region;
+    domain::SortMode sort_mode = domain::SortMode::Latency;
+    bool hide_timeout = false;
+    std::string locked_region;
 };
 
 struct RegionLockSheet {
@@ -75,6 +85,7 @@ struct CustomRuleEditSheet {
 using ActiveSheet = std::variant<
     NoSheet,
     ImportProfileSheet,
+    NodesFilterSheet,
     RegionLockSheet,
     ProfileActionsSheet,
     RulePolicySheet,
@@ -85,10 +96,19 @@ class MobileRouter {
 public:
     static constexpr std::uint16_t kSheetRouteKey = 200;
 
-    MainTab active_tab = MainTab::Overview;
+    MainTab active_tab = MainTab::Home;
     std::vector<SubPage> subpage_stack;
     ActiveSheet active_sheet = NoSheet{};
     ankerl::unordered_dense::map<std::uint16_t, cgui::ScrollHandle> scroll_offsets;
+
+    // Motion choreography state (Tracks #1, #2, #3)
+    int prev_tab_index = 0;
+    int tab_slide_dir = 1; // -1 or +1
+    std::uint64_t tab_transition_key = 1;
+    std::uint64_t subpage_transition_key = 1;
+    bool subpage_entering = true;
+    std::uint64_t sheet_transition_key = 1;
+    float sheet_drag_offset_y = 0.0f;
 
     [[nodiscard]] SubPage current_subpage() const noexcept {
         return subpage_stack.empty() ? SubPage::None : subpage_stack.back();
@@ -132,50 +152,73 @@ public:
 
     void select_tab(MainTab tab) {
         active_sheet = NoSheet{};
+        sheet_drag_offset_y = 0.0f;
         subpage_stack.clear();
+        if (tab != active_tab) {
+            const int cur = static_cast<int>(active_tab);
+            const int nxt = static_cast<int>(tab);
+            prev_tab_index = cur;
+            tab_slide_dir = (nxt >= cur) ? 1 : -1;
+            ++tab_transition_key;
+        }
         active_tab = tab;
     }
 
     void push_subpage(SubPage page) {
         if (page == SubPage::None) return;
         active_sheet = NoSheet{};
+        sheet_drag_offset_y = 0.0f;
         if (current_subpage() == page) return;
         subpage_stack.push_back(page);
+        subpage_entering = true;
+        ++subpage_transition_key;
         reset_scroll(route_key_for_subpage(page));
     }
 
     void replace_subpage(SubPage page) {
         active_sheet = NoSheet{};
+        sheet_drag_offset_y = 0.0f;
         if (!subpage_stack.empty()) {
             subpage_stack.pop_back();
         }
         if (page != SubPage::None) {
             subpage_stack.push_back(page);
+            subpage_entering = true;
+            ++subpage_transition_key;
             reset_scroll(route_key_for_subpage(page));
         }
     }
 
     void open_sheet(ActiveSheet sheet) {
         active_sheet = std::move(sheet);
+        sheet_drag_offset_y = 0.0f;
+        ++sheet_transition_key;
         reset_scroll(kSheetRouteKey);
     }
 
     void close_sheet() {
         active_sheet = NoSheet{};
+        sheet_drag_offset_y = 0.0f;
     }
 
     // Returns true if navigation handled the back press, false if caller should exit/background.
     bool pop_back() {
         if (has_sheet()) {
             active_sheet = NoSheet{};
+            sheet_drag_offset_y = 0.0f;
             return true;
         }
         if (!subpage_stack.empty()) {
             subpage_stack.pop_back();
+            subpage_entering = false;
+            ++subpage_transition_key;
             return true;
         }
-        if (active_tab != MainTab::Overview) {
-            active_tab = MainTab::Overview;
+        if (active_tab != MainTab::Home) {
+            prev_tab_index = static_cast<int>(active_tab);
+            tab_slide_dir = -1;
+            ++tab_transition_key;
+            active_tab = MainTab::Home;
             return true;
         }
         return false;

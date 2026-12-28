@@ -247,7 +247,20 @@ AnyElement render_stats_subpage(
     clr_hdr.child(ui::render_icon(ui::UiIcon::Trash, p.text_secondary, 14.0f));
     hdr_trail.child(std::move(clr_hdr));
     auto header = ui_widgets::subpage_header(
-        tr("流量统计", "Traffic Stats"), p, ctx.safe_top, nav_back, into_any_element(std::move(hdr_trail)));
+        tr("流量统计与连接", "Traffic & Connections"), p, ctx.safe_top, nav_back, into_any_element(std::move(hdr_trail)));
+
+    // Top 1-tap switcher between Traffic Stats and Live Connections
+    const std::array<std::string_view, 2> mode_tabs{{
+        tr("流量统计", "Traffic Stats"), tr("实时连接", "Live Connections"),
+    }};
+    auto mode_wrap = div().flex().flex_row().w_full().px(px(16.0f)).pt(px(8.0f)).pb(px(4.0f))
+                         .bg(p.canvas).flex_shrink_0();
+    mode_wrap.child(ui_widgets::segmented_control(
+        "traffic_mode_seg", mode_tabs, 0u, p, ctx,
+        [&ctx](std::size_t idx) {
+            if (idx == 1u) ctx.replace_subpage(SubPage::Connections);
+        },
+        36.0f, 11.0f, 12.5f));
 
     const std::array<std::pair<domain::StatsTimeRange, std::string_view>, 4> windows{{
         {domain::StatsTimeRange::Session, tr("本次运行")},
@@ -255,14 +268,16 @@ AnyElement render_stats_subpage(
         {domain::StatsTimeRange::Last7Days, tr("近 7 天")},
         {domain::StatsTimeRange::Last30Days, tr("近 30 天")},
     }};
-    auto win_wrap = div().flex().flex_row().w_full().px(px(14.0f)).py(px(8.0f))
+    auto win_wrap = div().flex().flex_row().w_full().px(px(16.0f)).py(px(6.0f))
                         .bg(p.canvas).border_b_1().border_color(p.divider).flex_shrink_0();
     win_wrap.child(make_seg_bar("stats_win", windows, st.time_range, p, cbs.on_stats_set_time_range));
 
-    auto body = div().id("stats_scroll").flex().flex_col().flex_1().w_full().min_w_0()
-                    .overflow_y_scroll()
-                    .track_scroll(ctx.router.scroll_for(MobileRouter::route_key_for_subpage(SubPage::Stats)))
-                    .show_scrollbar(false).px(px(14.0f)).py(px(12.0f)).gap(px(12.0f));
+    auto scroll_box = div().id("stats_scroll").flex().flex_col().flex_1().w_full().min_w_0()
+                          .overflow_y_scroll()
+                          .track_scroll(ctx.router.scroll_for(MobileRouter::route_key_for_subpage(SubPage::Stats)))
+                          .show_scrollbar(false).px(px(14.0f)).py(px(12.0f));
+    auto body = div().flex().flex_col().w_full().gap(px(12.0f))
+                    .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
 
     // KPI Summary Card
     const bool has_split = (st.proxy_bytes_text != "0 B" || st.direct_bytes_text != "0 B");
@@ -370,10 +385,13 @@ AnyElement render_stats_subpage(
         "stats_clear_btn", 0, tr("清空"), p.danger_bg, p.danger, p.danger_border,
         [cb = cbs.on_stats_clear]() { if (cb) cb(); }, std::nullopt, 34.0f));
 
-    auto page = div().flex().flex_col().size_full().overflow_hidden();
+    scroll_box.child(std::move(body));
+
+    auto page = div().flex().flex_col().size_full().overflow_hidden().bg(p.canvas);
     page.child(std::move(header));
+    page.child(std::move(mode_wrap));
     page.child(std::move(win_wrap));
-    page.child(std::move(body));
+    page.child(std::move(scroll_box));
     page.child(std::move(bot));
     return into_any_element(std::move(page));
 }

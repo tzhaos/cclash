@@ -62,6 +62,9 @@ public:
     static constexpr float kFlingThresholdPxPerSec = 120.0f;
     static constexpr float kStopThresholdPxPerSec = 25.0f;
     static constexpr float kFriction = 4.5f;
+    static constexpr float kOverscrollDamping = 0.35f;
+    static constexpr float kOverscrollMaxDp = 42.0f;
+    static constexpr float kOverscrollSpringDurSec = 0.22f;
 
     using Clock = std::chrono::steady_clock;
 
@@ -76,12 +79,18 @@ public:
         touch_down_ = false;
         dragging_scroll_ = false;
         active_pointer_ = -1;
+        overscroll_y_dp_ = 0.0f;
+        overscroll_vel_ = 0.0f;
     }
 
     [[nodiscard]] bool is_animating() const noexcept {
-        return velocity_px_ != 0.0f && fling_target_ != nullptr;
+        const bool flinging = (velocity_px_ != 0.0f && fling_target_ != nullptr);
+        const bool springing = !touch_down_ &&
+                               (std::abs(overscroll_y_dp_) > 0.25f || std::abs(overscroll_vel_) > 1.0f);
+        return flinging || springing;
     }
 
+    [[nodiscard]] float overscroll_y_dp() const noexcept { return overscroll_y_dp_; }
     [[nodiscard]] bool is_touch_active() const noexcept { return touch_down_; }
     [[nodiscard]] bool is_dragging() const noexcept { return dragging_scroll_; }
     [[nodiscard]] std::int32_t active_pointer() const noexcept { return active_pointer_; }
@@ -114,6 +123,7 @@ public:
 
         if (act == TouchAction::Down) {
             cancel();
+            overscroll_vel_ = 0.0f;
             active_pointer_ = pointer_id;
             tracker_.reset();
             tracker_.record(y_px, event_ms);
@@ -136,8 +146,33 @@ public:
                 win.platform_window().dispatch_touch(cancel_ev);
             }
             if (dragging_scroll_) {
-                const float dy = pos.y.value - touch_last_.y.value;
-                active_scroll.scroll_by(Point<Pixels>{px(0.0f), px(dy)});
+                float dy = pos.y.value - touch_last_.y.value;
+                // First unwind any existing overscroll if dragging back toward rest
+                if (overscroll_y_dp_ > 0.0f && dy < 0.0f) {
+                    const float unwind = std::min(overscroll_y_dp_, -dy * kOverscrollDamping);
+                    overscroll_y_dp_ -= unwind;
+                    dy += unwind / kOverscrollDamping;
+                } else if (overscroll_y_dp_ < 0.0f && dy > 0.0f) {
+                    const float unwind = std::min(-overscroll_y_dp_, dy * kOverscrollDamping);
+                    overscroll_y_dp_ += unwind;
+                    dy -= unwind / kOverscrollDamping;
+                }
+
+                if (std::abs(dy) > 1e-4f) {
+                    const float before = active_scroll.offset().y.value;
+                    active_scroll.scroll_by(Point<Pixels>{px(0.0f), px(dy)});
+                    const float after = active_scroll.offset().y.value;
+                    // scroll_by(dy) sets offset = before - dy, so consumed finger delta = before - after
+                    const float consumed_dy = before - after;
+                    const float unconsumed_dy = dy - consumed_dy;
+                    if (std::abs(unconsumed_dy) > 0.01f) {
+                        const float resist = 1.0f - std::min(0.65f, std::abs(overscroll_y_dp_) / kOverscrollMaxDp) * 0.5f;
+                        overscroll_y_dp_ = std::clamp(
+                            overscroll_y_dp_ + unconsumed_dy * kOverscrollDamping * resist,
+                            -kOverscrollMaxDp,
+                            kOverscrollMaxDp);
+                    }
+                }
                 win.refresh();
             } else {
                 TouchEvent ev{pointer_id, TouchAction::Move, pos, {}};
@@ -151,7 +186,11 @@ public:
             if (was_scrolling && act == TouchAction::Up) {
                 tracker_.record(y_px, event_ms);
                 const float velocity = tracker_.release_velocity_px_per_sec();
-                if (std::abs(velocity) > kFlingThresholdPxPerSec && surface_ready) {
+                if (std::abs(overscroll_y_dp_) > 0.25f && surface_ready) {
+                    last_tick_ = Clock::now();
+                    overscroll_vel_ = 0.0f;
+                    if (request_frame) request_frame();
+                } else if (std::abs(velocity) > kFlingThresholdPxPerSec && surface_ready) {
                     fling_target_ = &active_scroll;
                     last_tick_ = Clock::now();
                     velocity_px_ = velocity;
@@ -160,35 +199,70 @@ public:
             } else if (!was_scrolling) {
                 TouchEvent ev{pointer_id, act, pos, {}};
                 win.platform_window().dispatch_touch(ev);
+                if (std::abs(overscroll_y_dp_) > 0.25f && surface_ready) {
+                    last_tick_ = Clock::now();
+                    if (request_frame) request_frame();
+                }
+            } else if (std::abs(overscroll_y_dp_) > 0.25f && surface_ready) {
+                last_tick_ = Clock::now();
+                if (request_frame) request_frame();
             }
         }
     }
 
-    // Returns true if the scroll offset actually moved (caller should refresh window).
+    // Returns true if scroll offset or overscroll spring moved (caller should refresh window).
     bool tick_vsync(cgui::ScrollHandle& active_scroll, float dpr) noexcept {
         if (!is_animating()) return false;
-        if (fling_target_ != &active_scroll) {
-            cancel();
-            return false;
-        }
         const auto now = Clock::now();
-        const float dt = std::chrono::duration<float>(now - last_tick_).count();
+        const float dt = std::clamp(
+            std::chrono::duration<float>(now - last_tick_).count(), 0.001f, 0.050f);
         last_tick_ = now;
 
-        const float decay = std::exp(-kFriction * dt);
-        const float safe_dpr = std::max(0.75f, dpr);
-        const float dy_dp = velocity_px_ * (1.0f - decay) / (kFriction * safe_dpr);
+        bool changed = false;
 
-        const float before = active_scroll.offset().y.value;
-        active_scroll.scroll_by({cgui::px(0.0f), cgui::px(dy_dp)});
-        const float moved = active_scroll.offset().y.value - before;
-        velocity_px_ *= decay;
+        if (velocity_px_ != 0.0f && fling_target_ != nullptr) {
+            if (fling_target_ != &active_scroll) {
+                cancel();
+            } else {
+                const float decay = std::exp(-kFriction * dt);
+                const float safe_dpr = std::max(0.75f, dpr);
+                const float dy_dp = velocity_px_ * (1.0f - decay) / (kFriction * safe_dpr);
 
-        const bool hit_edge = (dt > 0.0f) && (moved == 0.0f || std::abs(moved) + 0.01f < std::abs(dy_dp));
-        if (std::abs(velocity_px_) < kStopThresholdPxPerSec || hit_edge) {
-            cancel();
+                const float before = active_scroll.offset().y.value;
+                active_scroll.scroll_by({cgui::px(0.0f), cgui::px(dy_dp)});
+                const float moved = active_scroll.offset().y.value - before;
+                velocity_px_ *= decay;
+
+                const bool hit_edge = (dt > 0.0f) && (moved == 0.0f || std::abs(moved) + 0.01f < std::abs(dy_dp));
+                if (hit_edge && std::abs(velocity_px_) > 300.0f) {
+                    // Subtle rubber-band bounce impulse on edge hit
+                    const float impulse = std::clamp(velocity_px_ / safe_dpr * 0.06f, -180.0f, 180.0f);
+                    overscroll_vel_ += impulse;
+                    changed = true;
+                }
+                if (std::abs(velocity_px_) < kStopThresholdPxPerSec || hit_edge) {
+                    cancel();
+                }
+                if (moved != 0.0f) changed = true;
+            }
         }
-        return moved != 0.0f;
+
+        if (!touch_down_ && (std::abs(overscroll_y_dp_) > 0.25f || std::abs(overscroll_vel_) > 1.0f)) {
+            const float omega = 4.6f / kOverscrollSpringDurSec;
+            const float x0 = overscroll_y_dp_;
+            const float v0 = overscroll_vel_;
+            const float exp_term = std::exp(-omega * dt);
+            const float c = v0 + omega * x0;
+            overscroll_y_dp_ = std::clamp(exp_term * (x0 + c * dt), -kOverscrollMaxDp, kOverscrollMaxDp);
+            overscroll_vel_ = exp_term * (v0 - c * omega * dt);
+            if (std::abs(overscroll_y_dp_) <= 0.25f && std::abs(overscroll_vel_) <= 1.0f) {
+                overscroll_y_dp_ = 0.0f;
+                overscroll_vel_ = 0.0f;
+            }
+            changed = true;
+        }
+
+        return changed;
     }
 
 private:
@@ -196,6 +270,8 @@ private:
     Clock::time_point last_tick_{};
     cgui::ScrollHandle* fling_target_ = nullptr;
     float velocity_px_ = 0.0f;
+    float overscroll_y_dp_ = 0.0f;
+    float overscroll_vel_ = 0.0f;
     std::int32_t active_pointer_ = -1;
     bool touch_down_ = false;
     bool dragging_scroll_ = false;

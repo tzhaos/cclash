@@ -242,7 +242,7 @@ struct UiWebsiteProbeCard {
     domain::WebsiteProbeStatus status = domain::WebsiteProbeStatus::Untested;
     std::uint32_t latency_ms = 0;
     std::uint16_t http_status = 0;
-    UiFaviconBitmap favicon;
+    UiFaviconBitmap favicon{};
 };
 
 struct UiDiagnosticState {
@@ -338,7 +338,7 @@ struct UiSettingsState {
     std::string webdav_username;
 
     std::string geo_version = "2026-12";
-    std::string app_version = "cclash v0.2.0";
+    std::string app_version = "cclash v0.2.1";
     std::string kernel_version = "cproxy 1.0.0";
     domain::UpdateLifecycle update_state = domain::update_state::Idle{};
     std::optional<domain::ReleaseUpdateInfo> last_update_info;
@@ -359,15 +359,15 @@ enum class UiModalKind : std::uint8_t {
 
 struct UiModalState {
     UiModalKind kind = UiModalKind::None;
-    std::string editing_id;
-    std::string primary_value;
-    std::string secondary_value;
-    std::string tertiary_value;
+    std::string editing_id{};
+    std::string primary_value{};
+    std::string secondary_value{};
+    std::string tertiary_value{};
     std::size_t rule_type_idx = 0;
     std::size_t rule_policy_idx = 0;
     bool busy = false;
-    std::string error_text;
-    std::string info_text;
+    std::string error_text{};
+    std::string info_text{};
 };
 
 enum class UiContextMenuKind : std::uint8_t {
@@ -416,6 +416,7 @@ struct WorkbenchState {
     domain::TunScopeMode tun_scope_mode = domain::TunScopeMode::Global;
     domain::ProxyMode proxy_mode = domain::ProxyMode::Rule;
     std::string kernel_version = "cproxy 1.0.0";
+    std::string last_kernel_error;
     std::uint16_t mixed_port = 7897;
     UiCheckStatus endpoint_status = UiCheckStatus::Ok;
 
@@ -537,6 +538,7 @@ struct WorkbenchCallbacks {
     std::function<void(bool)> on_toggle_tun;
     std::function<void(domain::ProxyMode)> on_set_proxy_mode;
     std::function<void()> on_refresh_exit_ip;
+    std::function<void()> on_refresh_proxies;
     std::function<void()> on_refresh_active_profile;
     std::function<void()> on_switch_healthy_backup;
 

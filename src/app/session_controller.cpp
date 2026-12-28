@@ -86,7 +86,7 @@ public:
     std::string_view update_asset_suffix() const noexcept override { return "android-arm64-v8a.apk"; }
     std::filesystem::path data_dir() const override {
         static const cbase::AppIdentity kId{
-            "cclash", "cclash", "ArtCraft", "0.2.0",
+            "cclash", "cclash", "ArtCraft", "0.2.1",
             "cclash", "cclash-setup", "cclash", "portable.txt",
             cbase::AppIdentity::make_magic("CCSETUP2")};
         return cbase::resolve_app_data_dir(kId);
@@ -752,13 +752,58 @@ struct SessionController::Impl {
         });
     }
 
-    void refresh_proxies_async() {
-        pool.post([this, alive_tok = alive]() {
-            if (!alive_tok->load(std::memory_order_acquire)) return;
-            if (!kernel.is_running()) return;
-            if (auto snap = kernel.query_proxies()) {
+    void refresh_proxies_async(bool apply_primary_region_lock = false) {
+        pool.post([this, alive_tok = alive, apply_primary_region_lock]() {
+            if (!alive_tok->load(std::memory_order_acquire) ||
+                shutting_down.load(std::memory_order_acquire)) {
+                return;
+            }
+            std::optional<ProxiesSnapshot> fetched;
+            for (int attempt = 0; attempt < 6; ++attempt) {
+                if (!alive_tok->load(std::memory_order_acquire) ||
+                    shutting_down.load(std::memory_order_acquire) ||
+                    !kernel.is_running()) {
+                    return;
+                }
+                if (auto snap = kernel.query_proxies()) {
+                    fetched = std::move(*snap);
+                    break;
+                }
+                if (attempt + 1 < 6) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                }
+            }
+            if (!fetched) {
+                schedule_ui_sync();
+                return;
+            }
+
+            if (apply_primary_region_lock) {
+                RegionLockScope scope = RegionLockScope::Off;
+                std::string locked_region;
+                {
+                    std::lock_guard lk(mu);
+                    scope = settings.region_lock_scope;
+                    locked_region = settings.primary_locked_region;
+                }
+                if (scope != RegionLockScope::Off && !locked_region.empty()) {
+                    for (const auto& g : fetched->groups) {
+                        if (g.hidden || g.group_type.kind != ProxyGroupTypeKind::Selector) continue;
+                        if (std::find(g.all.begin(), g.all.end(), "__cclash_primary_lock__") != g.all.end()) {
+                            if (kernel.select_proxy(g.name, "__cclash_primary_lock__")) {
+                                if (auto updated = kernel.query_proxies()) {
+                                    fetched = std::move(*updated);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+
+            {
                 std::lock_guard lk(mu);
-                proxies_snap = std::move(*snap);
+                proxies_snap = std::move(*fetched);
                 rebuild_groups_locked();
             }
             schedule_ui_sync();
@@ -777,10 +822,13 @@ struct SessionController::Impl {
             {
                 std::lock_guard lk(mu);
                 kernel_state = kernel_state::Starting{};
+                vm.last_kernel_error.clear();
+                vm.endpoint_status = UiCheckStatus::Running;
                 st_copy = settings;
                 dir = data_dir;
                 exe_path = core_exe;
             }
+            schedule_ui_sync();
 
             ensure_bundled_geodata_seeded(exe_path.value_or(std::filesystem::path{}), dir);
             stop_ws_streams();
@@ -842,6 +890,7 @@ struct SessionController::Impl {
                     kernel_state = kernel_state::Fault{started.error()};
                     vm.core_running = false;
                     vm.endpoint_status = UiCheckStatus::Error;
+                    vm.last_kernel_error = started.error();
                     vm.kernel_version = std::string(tr("内核启动失败", "Core start failed"));
                 }
                 schedule_ui_sync();
@@ -857,12 +906,28 @@ struct SessionController::Impl {
                 (void)save_last_known_good_yaml(dir, synthesized);
             }
 
+            // On Android, kernel.start() only dispatches VPN consent or startForegroundService
+            // asynchronously to :vpn. Stay in Starting until on_android_vpn_state_changed confirms
+            // :vpn actually bound tun0 and ControlServer!
+            if (host->target_platform() == TargetPlatform::Android) {
+                {
+                    std::lock_guard lk(mu);
+                    if (std::holds_alternative<kernel_state::Starting>(kernel_state)) {
+                        vm.core_running = false;
+                        vm.endpoint_status = UiCheckStatus::Running;
+                    }
+                }
+                schedule_ui_sync();
+                return;
+            }
+
             {
                 std::lock_guard lk(mu);
                 kernel_state = kernel_state::Running{info};
                 vm.core_running = true;
-                vm.tun_enabled = st_copy.tun_enabled || (host->target_platform() == TargetPlatform::Android);
+                vm.tun_enabled = st_copy.tun_enabled;
                 vm.endpoint_status = UiCheckStatus::Ok;
+                vm.last_kernel_error.clear();
                 vm.kernel_version = info.version;
                 vm.settings.kernel_version = format_kernel_version(info.version);
                 save_runtime_state_locked();
@@ -1685,9 +1750,15 @@ struct SessionController::Impl {
                         final_name = std::string(tr("节点订阅", "Imported Nodes"));
                     }
                     res = store.save_profile(std::nullopt, std::move(final_name), std::nullopt, *converted, std::nullopt, 24);
+                } else if (auto valid = validate_clash_yaml(trimmed); valid) {
+                    std::string final_name = trim_copy(name_override);
+                    if (final_name.empty()) {
+                        final_name = std::string(tr("粘贴配置", "Pasted Config"));
+                    }
+                    res = store.save_profile(std::nullopt, std::move(final_name), std::nullopt, trimmed, std::nullopt, 24);
                 } else {
-                    show_toast(std::string(tr("请输入有效的 http(s)://、clash:// 或节点分享串",
-                                              "Enter a valid http(s)://, clash://, or proxy URI/Base64 payload")),
+                    show_toast(std::string(tr("请输入有效的 http(s)://、clash://、Clash YAML 或节点分享串",
+                                              "Enter a valid http(s)://, clash://, Clash YAML, or proxy URI/Base64 payload")),
                                true, 4500);
                     return;
                 }
@@ -1717,7 +1788,12 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 if (auto list = store.list()) profiles = std::move(*list);
                 onboarding_imported_name = res->name;
-                if (!settings.active_profile_id || profiles.size() == 1) {
+                const bool active_exists =
+                    settings.active_profile_id &&
+                    std::any_of(profiles.begin(), profiles.end(), [&](const ProfileEntry& p) {
+                        return p.id == *settings.active_profile_id;
+                    });
+                if (!active_exists || profiles.size() == 1) {
                     settings.active_profile_id = res->id;
                     need_restart = true;
                 }
@@ -2628,6 +2704,7 @@ struct SessionController::Impl {
         cbs.on_set_proxy_mode = [this](ProxyMode m) { set_proxy_mode(m); };
 
         cbs.on_refresh_exit_ip = [this]() { refresh_exit_ip_async(); };
+        cbs.on_refresh_proxies = [this]() { refresh_proxies_async(); };
 
         cbs.on_refresh_active_profile = [this]() {
             std::optional<std::string> id;
@@ -5212,13 +5289,19 @@ struct SessionController::Impl {
         std::string_view version) {
         if (running) {
             KernelRunningInfo info;
+            info.controller_addr = std::string(ctrl);
+            info.secret = std::string(secret);
+            info.version = version.empty() ? "cproxy 1.0.0" : std::string(version);
+            {
+                std::lock_guard lk(mu);
+                info.runtime_yaml_path = data_dir / "runtime.yaml";
+            }
+            // Attach running info FIRST so kernel.is_running() immediately returns true
+            kernel.attach_running_info(info);
+
             bool need_streams = false;
             {
                 std::lock_guard lk(mu);
-                info.controller_addr = std::string(ctrl);
-                info.secret = std::string(secret);
-                info.version = version.empty() ? "cproxy 1.0.0" : std::string(version);
-                info.runtime_yaml_path = data_dir / "runtime.yaml";
                 const auto* prev = running_info_locked();
                 need_streams = !info.controller_addr.empty() &&
                                (!prev || prev->controller_addr != info.controller_addr ||
@@ -5227,14 +5310,20 @@ struct SessionController::Impl {
                 vm.core_running = true;
                 vm.tun_enabled = true;
                 vm.endpoint_status = UiCheckStatus::Ok;
+                vm.last_kernel_error.clear();
                 vm.kernel_version = info.version;
                 vm.settings.kernel_version = format_kernel_version(info.version);
                 save_runtime_state_locked();
             }
-            kernel.attach_running_info(info);
+            if (!need_streams && !info.controller_addr.empty()) {
+                std::lock_guard ws_lk(ws_mu);
+                if (!ws_cancel || ws_cancel->load(std::memory_order_acquire)) {
+                    need_streams = true;
+                }
+            }
             schedule_ui_sync();
+            refresh_proxies_async(true);
             if (need_streams) {
-                refresh_proxies_async();
                 start_ws_streams(info);
             }
             return;
@@ -5247,12 +5336,16 @@ struct SessionController::Impl {
             kernel_state = kernel_state::Stopped{};
             vm.core_running = false;
             vm.tun_enabled = false;
-            vm.endpoint_status = UiCheckStatus::Pending;
+            vm.endpoint_status = vm.last_kernel_error.empty()
+                                     ? UiCheckStatus::Pending
+                                     : UiCheckStatus::Error;
             vm.download_speed = "0 B/s";
             vm.upload_speed = "0 B/s";
             vm.active_connections_count = 0;
             last_down_bps = 0;
             last_up_bps = 0;
+            proxies_snap = ProxiesSnapshot{};
+            vm.groups.clear();
             save_runtime_state_locked();
         }
         schedule_ui_sync();
@@ -5266,8 +5359,18 @@ struct SessionController::Impl {
             if (!vm.logs_paused) {
                 logs_ring.push(UiLogRow{format_hms_now(), lvl, std::string(message)});
             }
+            if (lvl == LogLevel::Error) {
+                vm.last_kernel_error = std::string(message);
+                if (!vm.core_running) {
+                    vm.endpoint_status = UiCheckStatus::Error;
+                }
+            }
         }
-        schedule_ui_sync();
+        if (lvl == LogLevel::Error) {
+            show_toast(std::string(message), true, 5500);
+        } else {
+            schedule_ui_sync();
+        }
     }
 
     void on_per_app_result(TunScopeMode mode, std::vector<std::string> entries) {
@@ -5354,7 +5457,12 @@ struct SessionController::Impl {
                 std::lock_guard lk(mu);
                 if (auto list = store.list()) profiles = std::move(*list);
                 onboarding_imported_name = saved->name;
-                if (!settings.active_profile_id || profiles.size() == 1) {
+                const bool active_exists =
+                    settings.active_profile_id &&
+                    std::any_of(profiles.begin(), profiles.end(), [&](const ProfileEntry& p) {
+                        return p.id == *settings.active_profile_id;
+                    });
+                if (!active_exists || profiles.size() == 1) {
                     settings.active_profile_id = saved->id;
                     need_start = true;
                 }

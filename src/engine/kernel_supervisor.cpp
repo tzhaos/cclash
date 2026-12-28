@@ -43,7 +43,7 @@ bool probe_http_204_ok(
     req.proxy_host_port = std::string(proxy_hp);
     req.timeout_ms = timeout_ms;
     req.max_redirects = 1;
-    req.headers.emplace_back("User-Agent", "cclash/0.2.0");
+    req.headers.emplace_back("User-Agent", "cclash/0.2.1");
     auto resp = infra::http_request(req);
     return resp && resp->status_code >= 200 && resp->status_code < 400;
 }

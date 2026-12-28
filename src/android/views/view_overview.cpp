@@ -1,7 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -40,7 +43,7 @@ Hsla latency_color(std::int32_t ms, const ui::UiPalette& p) noexcept {
 
 std::string format_delay(std::int32_t ms) {
     if (ms < 0) return std::string{tr("超时")};
-    return ms == 0 ? std::string{"--"} : (std::to_string(ms) + " ms");
+    return ms == 0 ? std::string{tr("待测速", "Untested")} : (std::to_string(ms) + " ms");
 }
 
 std::string_view health_headline(const domain::ProfileHealthStatus& h) noexcept {
@@ -58,17 +61,7 @@ std::string_view health_headline(const domain::ProfileHealthStatus& h) noexcept 
     return {};
 }
 
-void sync_monitors(AndroidHostActions* host, SubPage prev, SubPage next) {
-    if (!host || !host->ui_action) return;
-    if ((prev == SubPage::Connections) != (next == SubPage::Connections)) {
-        host->ui_action("connections", next == SubPage::Connections ? 1 : 0);
-    }
-    if ((prev == SubPage::SystemIntegration) != (next == SubPage::SystemIntegration)) {
-        host->ui_action("updates", next == SubPage::SystemIntegration ? 1 : 0);
-    }
-}
-
-AnyElement make_flag(std::string_view code, const ui::UiPalette& p, float w = 16.0f, float h = 11.5f) {
+AnyElement make_flag(std::string_view code, const ui::UiPalette& p, float w = 18.0f, float h = 13.0f) {
     const std::string_view svg = ui::flag_svg(code);
     const Hsla bd = p.is_dark ? white().with_alpha(0.18f) : hex(0x0F172A).with_alpha(0.14f);
     auto box = div().flex().items_center().justify_center().w(px(w)).h(px(h))
@@ -80,67 +73,6 @@ AnyElement make_flag(std::string_view code, const ui::UiPalette& p, float w = 16
         box.child(ui::render_icon(ui::UiIcon::Globe, p.muted, std::max(8.0f, h - 2.0f)));
     }
     return into_any_element(std::move(box));
-}
-
-AnyElement render_sparkline(
-    const std::vector<ui::UiTrafficPoint>& history,
-    std::string peak_label,
-    const ui::UiPalette& p,
-    bool flat_danger) {
-    auto chart = canvas([history, peak_label = std::move(peak_label), p, flat_danger](PaintContext& paint) {
-        const auto b = paint.bounds();
-        if (b.size.width.value < 60.0f || b.size.height.value < 28.0f) return;
-        const float l = b.left().value + 46.0f, r = b.right().value - 4.0f;
-        const float t = b.top().value + 5.0f, bot = b.bottom().value - 5.0f;
-        const float w = std::max(10.0f, r - l), h = std::max(10.0f, bot - t);
-
-        paint.fill_rect({{px(l), px(t)}, {px(w), px(1.0f)}}, p.divider);
-        paint.fill_rect({{px(l), px(t + h * 0.5f)}, {px(w), px(1.0f)}}, p.divider);
-        paint.fill_rect({{px(l), px(bot)}, {px(w), px(1.0f)}}, p.divider);
-
-        TextStyle ax{};
-        ax.font.family = p.font_ui;
-        ax.font_size = px(9.0f);
-        ax.color = p.muted;
-        if (!peak_label.empty()) {
-            const auto sz = paint.measure_text(peak_label, ax);
-            paint.draw_text({px(l - 6.0f - sz.width.value), px(t - sz.height.value * 0.4f)}, peak_label, ax);
-        }
-        const auto zsz = paint.measure_text("0", ax);
-        paint.draw_text({px(l - 6.0f - zsz.width.value), px(bot - zsz.height.value * 0.5f)}, "0", ax);
-
-        if (flat_danger || history.size() < 2) {
-            const Hsla lc = flat_danger ? p.danger.with_alpha(0.75f) : p.muted.with_alpha(0.45f);
-            std::vector<Point<Pixels>> flat{{px(l), px(bot - 1.0f)}, {px(r), px(bot - 1.0f)}};
-            paint.stroke_polyline(flat, px(1.5f), lc);
-            paint.fill_circle(flat.back(), px(3.0f), flat_danger ? p.danger : p.muted);
-            return;
-        }
-
-        double max_v = 1.0;
-        for (const auto& pt : history) max_v = std::max({max_v, pt.download_bps, pt.upload_bps});
-        max_v *= 1.15;
-
-        std::vector<Point<Pixels>> dl_pts, ul_pts;
-        dl_pts.reserve(history.size());
-        ul_pts.reserve(history.size());
-        const float denom = static_cast<float>(history.size() - 1u);
-        for (std::size_t i = 0; i < history.size(); ++i) {
-            const float x = l + (static_cast<float>(i) / denom) * w;
-            const float dn = std::clamp(static_cast<float>(history[i].download_bps / max_v), 0.0f, 1.0f);
-            const float up = std::clamp(static_cast<float>(history[i].upload_bps / max_v), 0.0f, 1.0f);
-            dl_pts.push_back({px(x), px(bot - dn * h)});
-            ul_pts.push_back({px(x), px(bot - up * h)});
-        }
-        paint.fill_area_under_polyline(
-            dl_pts, px(bot), p.accent.with_alpha(p.is_dark ? 0.18f : 0.13f), p.accent.with_alpha(0.01f));
-        paint.stroke_polyline(ul_pts, px(1.3f), p.upload);
-        paint.stroke_polyline(dl_pts, px(1.8f), p.accent);
-        paint.fill_circle(dl_pts.back(), px(4.0f), p.card);
-        paint.fill_circle(dl_pts.back(), px(2.6f), p.accent);
-    });
-    chart.w_full().h(px(72.0f)).flex_shrink_0();
-    return into_any_element(std::move(chart));
 }
 
 AnyElement build_health_banner(const ui::WorkbenchState& vm, const ui::WorkbenchCallbacks& cbs, MobileUiContext& ctx) {
@@ -163,12 +95,12 @@ AnyElement build_health_banner(const ui::WorkbenchState& vm, const ui::Workbench
     const std::string sub = !hl.empty() ? std::string{hl} : vm.active_profile_quota_text;
 
     auto box = div().id("ov_health_banner").flex().flex_col().w_full().px(px(14.0f)).py(px(12.0f))
-                   .gap(px(8.0f)).rounded(px(14.0f)).bg(bg).border_1().border_color(bd);
+                   .gap(px(8.0f)).rounded(px(16.0f)).bg(bg).border_1().border_color(bd);
     auto top = div().flex().flex_row().items_center().gap(px(8.0f)).w_full();
     top.child(ui::render_icon(ui::UiIcon::AlertCircle, fg, 16.0f));
     auto txt = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
     txt.child(text(title).size(px(13.0f)).weight(FontWeight::Bold).color(fg).ellipsis());
-    if (!sub.empty()) txt.child(text(sub).size(px(11.0f)).color(p.text_secondary).ellipsis());
+    if (!sub.empty()) txt.child(text(sub).size(px(11.5f)).color(p.text_secondary).ellipsis());
     top.child(std::move(txt));
     box.child(std::move(top));
     auto acts = div().flex().flex_row().flex_wrap().items_center().gap(px(8.0f)).w_full();
@@ -193,36 +125,241 @@ AnyElement build_health_banner(const ui::WorkbenchState& vm, const ui::Workbench
     return into_any_element(std::move(box));
 }
 
+// Track #4 — Hero Power Button Choreography (92dp circle + concentric pulse rings + smooth color morph)
+AnyElement build_hero_power_button(
+    bool running,
+    bool starting,
+    const ui::UiPalette& p,
+    const MobileUiContext& ctx,
+    std::function<void()> on_press) {
+    const Hsla emerald = p.is_dark ? hex(0x22C55E) : hex(0x16A34A);
+    const Hsla target_bg = running ? emerald : (starting ? p.accent.lighten(0.06f) : p.accent);
+    const Hsla btn_bg = ctx.window
+        ? animate_color(*ctx.window, ElementId::from_string("hero_power_bg"), target_bg, std::chrono::milliseconds{260})
+        : target_bg;
+
+    auto stage = div().relative().flex().items_center().justify_center()
+                     .w(px(156.0f)).h(px(156.0f)).flex_shrink_0();
+
+    if (running || starting) {
+        // Dual concentric breathing ripple rings driven at native Choreographer VSync (1400ms loop)
+        auto ring_layer = div().absolute().inset_0().with_animation(
+            "hero_power_pulse",
+            Animation(std::chrono::milliseconds{1400}).repeat(),
+            [ring_col = btn_bg, starting](Div wrapper, float delta) {
+                auto c = canvas([ring_col, starting, delta](PaintContext& paint) {
+                    const auto b = paint.bounds();
+                    const Point<Pixels> center{
+                        px(b.origin.x.value + b.size.width.value * 0.5f),
+                        px(b.origin.y.value + b.size.height.value * 0.5f),
+                    };
+
+                    // Static soft inner glow halo
+                    paint.fill_circle(center, px(56.0f), ring_col.with_alpha(0.14f));
+
+                    // Dual concentric breathing ripples
+                    for (int k = 0; k < 2; ++k) {
+                        const float ph = std::fmod(delta + 0.5f * static_cast<float>(k), 1.0f);
+                        const float eased = easing::ease_out_cubic(ph);
+                        const float r = 46.0f + 30.0f * eased;
+                        const float a = (1.0f - eased) * (starting ? 0.24f : 0.20f);
+                        if (a > 0.005f) {
+                            paint.fill_circle(center, px(r), ring_col.with_alpha(a));
+                        }
+                    }
+
+                    // Crisp rotating progress arc during handshake / startup
+                    if (starting) {
+                        const float arc_r = 53.0f;
+                        const float start_ang = delta * 2.0f * std::numbers::pi_v<float>;
+                        const float sweep = 1.95f; // ~112 deg
+                        constexpr int kSteps = 22;
+                        std::vector<Point<Pixels>> pts;
+                        pts.reserve(kSteps + 1);
+                        for (int i = 0; i <= kSteps; ++i) {
+                            const float a = start_ang + sweep * (static_cast<float>(i) / static_cast<float>(kSteps));
+                            pts.push_back({
+                                px(center.x.value + std::cos(a) * arc_r),
+                                px(center.y.value + std::sin(a) * arc_r),
+                            });
+                        }
+                        paint.stroke_polyline(pts, px(3.0f), ring_col.with_alpha(0.88f));
+                    }
+                });
+                c.size_full();
+                wrapper.child(std::move(c));
+                return wrapper;
+            });
+        stage.child(std::move(ring_layer));
+    } else {
+        // Calm idle halo — zero animation wakeups when idle
+        auto idle_halo = canvas([ring_col = btn_bg](PaintContext& paint) {
+            const auto b = paint.bounds();
+            const Point<Pixels> center{
+                px(b.origin.x.value + b.size.width.value * 0.5f),
+                px(b.origin.y.value + b.size.height.value * 0.5f),
+            };
+            paint.fill_circle(center, px(63.0f), ring_col.with_alpha(0.05f));
+            paint.fill_circle(center, px(54.0f), ring_col.with_alpha(0.11f));
+        });
+        idle_halo.absolute().inset_0();
+        stage.child(std::move(idle_halo));
+    }
+
+    auto btn = div().id("ov_hero_power_btn")
+                   .flex().items_center().justify_center()
+                   .w(px(92.0f)).h(px(92.0f)).rounded(px(46.0f))
+                   .bg(btn_bg)
+                   .shadow(BoxShadow{
+                       Point<Pixels>{px(0.0f), px(8.0f)},
+                       px(22.0f),
+                       px(0.0f),
+                       btn_bg.with_alpha(p.is_dark ? 0.36f : 0.28f)})
+                   .active([](StyleRefinement& s) { s.opacity(0.86f); })
+                   .on_click([cb = std::move(on_press)](const ClickEvent&, Window&, App&) {
+                       if (cb) cb();
+                   });
+    btn.child(ui::render_icon(ui::UiIcon::Power, white(), 36.0f));
+    stage.child(std::move(btn));
+    return into_any_element(std::move(stage));
+}
+
+AnyElement build_empty_welcome_body(const ui::WorkbenchState& /*vm*/, MobileUiContext& ctx) {
+    const auto& p = ctx.palette;
+    auto col = div().flex().flex_col().w_full().gap(px(14.0f));
+
+    // Calm centered welcome card (Artboard 03 Phone 1)
+    auto hero = ui_widgets::card_box(p, 20.0f, 30.0f, 22.0f);
+    hero.items_center().gap(px(12.0f));
+
+    auto halo = div().flex().items_center().justify_center()
+                    .w(px(76.0f)).h(px(76.0f)).rounded(px(38.0f)).bg(p.accent_soft);
+    halo.child(ui::brand_badge(p.accent, p.on_accent, 48.0f));
+    hero.child(std::move(halo));
+
+    hero.child(text(std::string{tr("开始使用 cclash", "Get Started with cclash")})
+                   .size(px(19.0f)).weight(FontWeight::Bold).color(p.text));
+    hero.child(text(std::string{tr("导入订阅链接或本地配置文件，自动优选低延迟节点并建立加密通道",
+                                   "Import a subscription link or local YAML to connect securely")})
+                   .size(px(12.5f)).color(p.text_secondary));
+
+    auto cta = div().id("ov_empty_import_cta")
+                   .flex().flex_row().items_center().justify_center().gap(px(7.0f))
+                   .w(px(210.0f)).h(px(44.0f)).rounded(px(22.0f))
+                   .bg(p.accent)
+                   .shadow(BoxShadow{
+                       Point<Pixels>{px(0.0f), px(6.0f)}, px(16.0f), px(0.0f), p.accent.with_alpha(0.28f)})
+                   .active([](StyleRefinement& s) { s.opacity(0.86f); })
+                   .on_click([&ctx](const ClickEvent&, Window&, App&) {
+                       ctx.router.open_sheet(ImportProfileSheet{});
+                       if (ctx.request_render) ctx.request_render();
+                   });
+    cta.child(ui::render_icon(ui::UiIcon::Plus, p.on_accent, 15.0f));
+    cta.child(text(std::string{tr("导入订阅", "Import Subscription")})
+                  .size(px(14.0f)).weight(FontWeight::Bold).color(p.on_accent));
+    hero.child(std::move(cta));
+
+    hero.child(text(std::string{tr("支持扫码 · 链接 · 本地 YAML 配置", "Supports QR · Link · Local YAML")})
+                   .size(px(11.0f)).color(p.muted));
+    col.child(std::move(hero));
+
+    // 2 slim hint rows
+    auto make_hint = [&](std::string_view id, ui::UiIcon ic, Hsla ic_bg, Hsla ic_fg,
+                         std::string_view title, std::string_view sub, std::function<void()> on_tap) {
+        auto card = ui_widgets::card_box(p, 14.0f, 13.0f, 16.0f).id(id);
+        card.flex_row().items_center().gap(px(12.0f));
+        if (on_tap) {
+            card.active([](StyleRefinement& s) { s.opacity(0.82f); })
+                .on_click([cb = std::move(on_tap)](const ClickEvent&, Window&, App&) { if (cb) cb(); });
+        }
+        auto badge = div().flex().items_center().justify_center()
+                         .w(px(36.0f)).h(px(36.0f)).rounded(px(18.0f)).bg(ic_bg).flex_shrink_0();
+        badge.child(ui::render_icon(ic, ic_fg, 16.0f));
+        card.child(std::move(badge));
+        auto txt = div().flex().flex_col().flex_1().min_w_0().gap(px(2.5f));
+        txt.child(text(std::string{title}).size(px(13.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
+        txt.child(text(std::string{sub}).size(px(11.5f)).color(p.text_secondary).ellipsis());
+        card.child(std::move(txt));
+        return into_any_element(std::move(card));
+    };
+
+    col.child(make_hint(
+        "ov_hint_clipboard", ui::UiIcon::Link, p.accent_soft, p.accent,
+        tr("剪贴板一键识别", "Quick Clipboard Import"),
+        tr("复制订阅地址后打开即可快速导入", "Copy a subscription URL and tap here to import"),
+        [&ctx]() {
+            std::string clip;
+            if (ctx.host.get_clipboard_text) clip = ctx.host.get_clipboard_text();
+            ctx.router.open_sheet(ImportProfileSheet{std::move(clip), {}});
+            if (ctx.request_render) ctx.request_render();
+        }));
+    col.child(make_hint(
+        "ov_hint_vpn", ui::UiIcon::ShieldCheck, p.success_bg, p.success,
+        tr("首次启动自动请求系统 VPN 授权", "Automatic System VPN Permission"),
+        tr("所有配置仅保存在本机安全目录", "All profiles stay in your private local storage"),
+        {}));
+
+    return into_any_element(std::move(col));
+}
+
 AnyElement build_group_card(
-    const ui::UiGroupItem& g, std::size_t idx, bool is_quota_dead, const ui::UiPalette& p,
-    std::function<void(std::string)> on_select_group, std::function<void(MainTab)> nav_tab) {
-    auto card = div().id("ov_group_card", static_cast<std::uint64_t>(idx))
-                    .flex().flex_col().flex_1().min_w_0().px(px(12.0f)).py(px(10.0f)).gap(px(6.0f))
-                    .rounded(px(13.0f)).bg(p.card).border_1().border_color(p.card_border)
+    const ui::UiGroupItem& g,
+    std::size_t idx,
+    bool is_quota_dead,
+    bool is_running,
+    const ui::UiPalette& p,
+    const MobileUiContext& ctx,
+    std::function<void(std::string)> on_select_group,
+    std::function<void(MainTab)> nav_tab) {
+    float reveal_p = 1.0f;
+    if (ctx.window && idx < 6u) {
+        reveal_p = animate_presence(
+            *ctx.window,
+            ElementId::indexed("ov_grp_reveal", idx),
+            ctx.router.tab_transition_key,
+            std::chrono::milliseconds{180 + idx * 24u});
+    }
+
+    auto card = div().id("ov_group_card", ui_widgets::stable_id_hash(g.name))
+                    .flex().flex_row().items_center().justify_between().gap(px(12.0f)).w_full()
+                    .px(px(15.0f)).py(px(13.0f)).rounded(px(16.0f))
+                    .bg(p.card).border_1().border_color(p.card_border)
+                    .paint_offset({px(0.0f), px(10.0f * (1.0f - reveal_p))})
+                    .opacity(reveal_p)
+                    .active([&p](StyleRefinement& s) { s.bg(p.subtle); })
                     .on_click([name = g.name, on_grp = std::move(on_select_group), nav = std::move(nav_tab)](
                                   const ClickEvent&, Window&, App&) {
                         if (on_grp) on_grp(name);
                         if (nav) nav(MainTab::Nodes);
                     });
-    auto top = div().flex().flex_row().items_center().justify_between().gap(px(6.0f)).w_full();
-    top.child(text(g.display_name.empty() ? g.name : g.display_name)
-                  .size(px(12.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
-    if (g.is_managed) top.child(ui_widgets::status_badge(tr("托管"), p.accent_soft, p.accent, p.accent_border));
-    else if (g.is_auto) top.child(ui_widgets::status_badge(tr("自动"), p.subtle, p.text_secondary, p.card_border));
-    card.child(std::move(top));
 
-    auto mid = div().flex().flex_row().items_center().gap(px(6.0f)).w_full().min_w_0();
-    mid.child(make_flag(g.now_region_code, p));
-    mid.child(text(g.now_node.empty() ? std::string{"--"} : g.now_node)
-                  .size(px(11.5f)).color(is_quota_dead ? p.muted : p.text_secondary).ellipsis());
-    card.child(std::move(mid));
+    auto left = div().flex().flex_col().flex_1().min_w_0().gap(px(5.0f));
+    left.child(text(g.display_name.empty() ? g.name : g.display_name)
+                   .size(px(14.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
 
-    auto bot = div().flex().flex_row().items_center().justify_between().w_full();
-    bot.child(text(format_delay(g.now_delay_ms)).size(px(11.0f)).weight(FontWeight::SemiBold)
-                  .color(is_quota_dead ? p.muted : latency_color(g.now_delay_ms, p)).no_wrap());
-    bot.child(text(std::to_string(g.nodes.size()) + " " + std::string{tr("节点")})
-                  .size(px(10.5f)).color(p.muted).no_wrap());
-    card.child(std::move(bot));
+    auto sub = div().flex().flex_row().items_center().gap(px(7.0f)).min_w_0();
+    if (!g.now_node.empty()) {
+        if (!g.now_region_code.empty()) sub.child(make_flag(g.now_region_code, p, 18.0f, 13.0f));
+        sub.child(text(g.now_node).size(px(12.0f))
+                      .color(is_quota_dead ? p.muted : p.text_secondary).ellipsis());
+    } else if (g.is_auto && !is_running) {
+        sub.child(text(std::string{tr("启动后自动优选低延迟节点", "Selects lowest latency on connect")})
+                      .size(px(12.0f)).color(p.muted).ellipsis());
+    } else {
+        sub.child(text(std::to_string(g.nodes.size()) + " " + std::string{tr("节点")})
+                      .size(px(12.0f)).color(p.text_secondary).ellipsis());
+    }
+    left.child(std::move(sub));
+    card.child(std::move(left));
+
+    auto right = div().flex().flex_row().items_center().gap(px(8.0f)).flex_shrink_0();
+    if (is_running && g.now_delay_ms != 0) {
+        right.child(text(format_delay(g.now_delay_ms))
+                        .size(px(13.0f)).weight(FontWeight::SemiBold)
+                        .color(is_quota_dead ? p.muted : latency_color(g.now_delay_ms, p)).no_wrap());
+    }
+    right.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f));
+    card.child(std::move(right));
     return into_any_element(std::move(card));
 }
 
@@ -234,161 +371,268 @@ AnyElement render_overview_tab(
     MobileUiContext& ctx) {
     const auto& p = ctx.palette;
     const bool is_quota_dead = vm.active_profile_health.is_quota_or_time_dead();
+    const bool has_sub = vm.has_profiles &&
+                         ((!vm.active_profile_name.empty() && vm.active_profile_name != "-") ||
+                          !vm.profiles.empty());
+    const std::string active_sub_name =
+        (!vm.active_profile_name.empty() && vm.active_profile_name != "-")
+            ? vm.active_profile_name
+            : (!vm.profiles.empty() ? vm.profiles.front().name : std::string{});
+    const bool is_starting = !vm.core_running && vm.endpoint_status == ui::UiCheckStatus::Running;
 
-    auto nav_sub = [router = &ctx.router, host = &ctx.host, req = ctx.request_render](SubPage page) {
-        const SubPage prev = router->current_subpage();
-        router->push_subpage(page);
-        sync_monitors(host, prev, router->current_subpage());
-        if (req) req();
-    };
-    auto nav_tab = [router = &ctx.router, host = &ctx.host, req = ctx.request_render](MainTab tab) {
-        const SubPage prev = router->current_subpage();
-        router->select_tab(tab);
-        sync_monitors(host, prev, SubPage::None);
-        if (req) req();
-    };
-    const std::string_view st_lbl = is_quota_dead ? tr("不可用") : (vm.core_running ? tr("运行中") : tr("待机"));
-    auto header = ui_widgets::tab_header(
-        "cclash", p, ctx.safe_top,
-        ui_widgets::status_badge(
-            st_lbl, is_quota_dead ? p.danger_bg : (vm.core_running ? p.success_bg : p.subtle),
-            is_quota_dead ? p.danger : (vm.core_running ? p.success : p.text_secondary),
-            is_quota_dead ? p.danger_border : (vm.core_running ? p.success_border : p.card_border)),
-        true);
-
-    auto body = div().id("ov_scroll").flex().flex_col().flex_1().w_full().min_w_0().overflow_y_scroll()
-                    .track_scroll(ctx.router.scroll_for(MobileRouter::route_key_for_tab(MainTab::Overview)))
-                    .show_scrollbar(false).px(px(14.0f)).py(px(12.0f)).gap(px(12.0f));
-    if (vm.active_profile_health.kind != domain::ProfileHealthKind::Healthy) {
-        body.child(build_health_banner(vm, cbs, ctx));
-    }
-
-    // Live Traffic Card (tap -> SubPage::Stats)
-    auto traffic_card = ui_widgets::card_box(p, 14.0f, 12.0f, 15.0f).id("ov_traffic_card");
-    traffic_card.gap(px(8.0f))
-        .on_click([nav_sub](const ClickEvent&, Window&, App&) { nav_sub(SubPage::Stats); });
-    auto rate_row = div().flex().flex_row().items_center().justify_between().w_full().gap(px(8.0f));
-    auto rates = div().flex().flex_row().items_baseline().gap(px(12.0f)).min_w_0();
-    rates.child(text("↓ " + vm.download_speed).size(px(16.0f)).weight(FontWeight::Bold).color(is_quota_dead ? p.muted : p.accent).no_wrap());
-    rates.child(text("↑ " + vm.upload_speed).size(px(13.0f)).weight(FontWeight::SemiBold).color(is_quota_dead ? p.muted : p.upload).no_wrap());
-    rate_row.child(std::move(rates));
-    auto hint = div().flex().flex_row().items_center().gap(px(3.0f)).flex_shrink_0();
-    hint.child(text(tr("统计")).size(px(11.0f)).color(p.text_secondary).no_wrap());
-    hint.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 13.0f));
-    rate_row.child(std::move(hint));
-    traffic_card.child(std::move(rate_row));
-    traffic_card.child(render_sparkline(vm.traffic_history, vm.sparkline_peak_label, p, is_quota_dead));
-
-    auto t_foot = div().flex().flex_row().items_center().justify_between().w_full().gap(px(8.0f));
-    t_foot.child(text(std::string{tr("累计")} + " " + vm.total_traffic + " · " +
-                      std::to_string(vm.active_connections_count) + " " + std::string{tr("连接")})
-                     .size(px(11.0f)).color(p.text_secondary).ellipsis());
-    const std::string ip_lbl = is_quota_dead ? std::string{tr("不可用")}
-                                             : (vm.exit_ip_text.empty() ? std::string{tr("出口地址")} : vm.exit_ip_text);
-    auto ip_pill = div().id("ov_exit_ip_pill").flex().flex_row().items_center().gap(px(5.0f))
-                       .h(px(24.0f)).px(px(9.0f)).rounded(px(12.0f)).bg(p.subtle).border_1().border_color(p.card_border).flex_shrink_0()
-                       .on_click([cb = cbs.on_refresh_exit_ip](const ClickEvent& ev, Window&, App&) {
-                           ev.stop_propagation();
-                           if (cb) cb();
-                       });
-    ip_pill.child(text(ip_lbl).size(px(10.5f)).weight(FontWeight::Medium).color(p.text).ellipsis());
-    ip_pill.child(ui::render_icon(ui::UiIcon::Refresh, p.text_secondary, 11.5f));
-    t_foot.child(std::move(ip_pill));
-    traffic_card.child(std::move(t_foot));
-    body.child(into_any_element(std::move(traffic_card)));
-
-    // Active Subscription Card (tap -> SubPage::Profiles)
-    auto sub_card = ui_widgets::card_box(p, 14.0f, 12.0f, 15.0f).id("ov_profile_card");
-    sub_card.gap(px(8.0f))
-        .on_click([nav_sub](const ClickEvent&, Window&, App&) { nav_sub(SubPage::Profiles); });
-    const bool has_sub = vm.has_profiles && !vm.active_profile_name.empty();
-    const float qfrac = is_quota_dead ? 1.0f : std::clamp(vm.active_profile_quota_fraction, 0.0f, 1.0f);
-    const bool q_warn = (vm.active_profile_health.kind == domain::ProfileHealthKind::Warning || qfrac >= 0.85f);
-    auto sub_top = div().flex().flex_row().items_center().justify_between().gap(px(8.0f)).w_full();
-    auto sub_l = div().flex().flex_row().items_center().gap(px(8.0f)).flex_1().min_w_0();
-    sub_l.child(ui::render_icon(ui::UiIcon::Profiles, p.accent, 16.0f));
-    auto sub_txt = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
-    sub_txt.child(text(has_sub ? vm.active_profile_name : std::string{tr("尚未添加订阅")})
-                      .size(px(13.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
-    sub_txt.child(text(has_sub ? (vm.active_profile_expiry_text.empty() ? std::string{tr("当前订阅")} : vm.active_profile_expiry_text)
-                               : std::string{tr("未配置")}).size(px(11.0f)).color(p.text_secondary).ellipsis());
-    sub_l.child(std::move(sub_txt));
-    sub_top.child(std::move(sub_l));
-    auto sub_r = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
-    sub_r.child(ui_widgets::status_badge(
-        (has_sub && !vm.active_profile_quota_text.empty()) ? vm.active_profile_quota_text : std::string{tr("未配置")},
-        is_quota_dead ? p.danger_bg : (q_warn ? p.warn_bg : p.subtle),
-        is_quota_dead ? p.danger : (q_warn ? p.warn : p.text_secondary),
-        is_quota_dead ? p.danger_border : (q_warn ? p.warning_border : p.card_border)));
-    auto ref_btn = div().id("ov_sub_refresh").flex().items_center().justify_center()
-                       .w(px(26.0f)).h(px(26.0f)).rounded(px(8.0f)).bg(p.subtle)
-                       .on_click([cb = cbs.on_refresh_active_profile](const ClickEvent& ev, Window&, App&) {
-                           ev.stop_propagation();
-                           if (cb) cb();
-                       });
-    ref_btn.child(ui::render_icon(ui::UiIcon::Refresh, p.text_secondary, 13.0f));
-    sub_r.child(std::move(ref_btn));
-    sub_top.child(std::move(sub_r));
-    sub_card.child(std::move(sub_top));
-    if (has_sub && vm.active_profile_quota_fraction >= 0.0f) {
-        auto bar_bg = div().w_full().h(px(5.5f)).rounded(px(3.0f)).bg(is_quota_dead ? p.danger_bg : p.subtle).overflow_hidden();
-        bar_bg.child(div().h_full().w(pct(qfrac * 100.0f)).rounded(px(3.0f)).bg(is_quota_dead ? p.danger : (q_warn ? p.warn : p.accent)));
-        sub_card.child(std::move(bar_bg));
-    }
-    body.child(into_any_element(std::move(sub_card)));
-
-    // Strategy Groups Grid (2-col)
-    body.child(ui_widgets::section_title(tr("策略组"), p, std::to_string(vm.groups.size())));
-    if (vm.groups.empty()) {
-        auto act = ui_widgets::pill_button(
-            "ov_empty_import", 0, tr("导入订阅"), p.accent, p.on_accent, p.accent,
-            [nav_sub]() { nav_sub(SubPage::Profiles); }, ui::UiIcon::Plus, 34.0f);
-        body.child(ui_widgets::empty_state_card(
-            ui::UiIcon::Nodes, tr("尚未添加订阅"), tr("导入订阅链接、本地文件或已有 Clash 配置"), p, std::move(act)));
-    } else {
-        for (std::size_t i = 0; i < vm.groups.size(); i += 2u) {
-            auto row = div().flex().flex_row().w_full().gap(px(10.0f));
-            row.child(build_group_card(vm.groups[i], i, is_quota_dead, p, cbs.on_select_group, nav_tab));
-            if (i + 1u < vm.groups.size()) {
-                row.child(build_group_card(vm.groups[i + 1u], i + 1u, is_quota_dead, p, cbs.on_select_group, nav_tab));
-            } else {
-                row.child(div().flex_1().min_w_0());
-            }
-            body.child(std::move(row));
+    std::string_view st_lbl = tr("未配置");
+    Hsla st_bg = p.subtle, st_fg = p.text_secondary, st_bd = p.card_border;
+    bool st_dot = false;
+    if (has_sub) {
+        st_dot = true;
+        if (is_quota_dead) {
+            st_lbl = tr("不可用"); st_bg = p.danger_bg; st_fg = p.danger; st_bd = p.danger_border;
+        } else if (vm.core_running) {
+            st_lbl = tr("运行中"); st_bg = p.success_bg; st_fg = p.success; st_bd = p.success_border;
+        } else if (is_starting) {
+            st_lbl = tr("启动中", "Starting"); st_bg = p.warn_bg; st_fg = p.warn; st_bd = p.warning_border;
+        } else {
+            st_lbl = tr("待机"); st_bg = p.subtle; st_fg = p.text_secondary; st_bd = p.card_border;
         }
     }
 
-    // Fixed Bottom Thumb Dock: [Rule | Global | Direct] + Power FAB
-    auto dock = div().flex().flex_row().items_center().justify_between().gap(px(10.0f)).w_full()
-                    .px(px(14.0f)).py(px(10.0f)).bg(p.titlebar).border_t_1().border_color(p.divider).flex_shrink_0();
-    const std::array<std::pair<domain::ProxyMode, std::string_view>, 3> modes{{
-        {domain::ProxyMode::Rule, tr("规则", "Rule")}, {domain::ProxyMode::Global, tr("全局")}, {domain::ProxyMode::Direct, tr("直连")},
-    }};
-    auto mode_bar = div().flex().flex_row().items_center().flex_1().min_w_0().h(px(40.0f)).p(px(3.0f))
-                        .gap(px(3.0f)).rounded(px(20.0f)).bg(p.subtle).border_1().border_color(p.card_border);
-    for (std::size_t i = 0; i < modes.size(); ++i) {
-        const bool act = (vm.proxy_mode == modes[i].first);
-        auto seg = div().id("ov_mode_seg", static_cast<std::uint64_t>(i))
-                       .flex().flex_1().items_center().justify_center().h_full().rounded(px(17.0f))
-                       .bg(act ? p.card : hsla(0.0f, 0.0f, 0.0f, 0.0f))
-                       .on_click([m = modes[i].first, cb = cbs.on_set_proxy_mode](const ClickEvent&, Window&, App&) { if (cb) cb(m); });
-        if (act) seg.border_1().border_color(p.card_border);
-        seg.child(text(modes[i].second).size(px(12.0f)).weight(act ? FontWeight::Bold : FontWeight::Medium).color(act ? p.text : p.text_secondary).no_wrap());
-        mode_bar.child(std::move(seg));
-    }
-    dock.child(std::move(mode_bar));
-    const Hsla fab_bg = vm.core_running ? p.success : p.accent;
-    dock.child(ui_widgets::pill_button(
-        "ov_power_fab", 0, vm.core_running ? tr("运行中") : tr("启动", "Start"), fab_bg, p.on_accent, fab_bg,
-        [running = vm.core_running, toggle = cbs.on_toggle_vpn_core, start = cbs.on_start_core, stop = cbs.on_stop_core]() {
-            if (toggle) toggle(); else if (running && stop) stop(); else if (!running && start) start();
-        },
-        ui::UiIcon::Power, 42.0f));
+    auto header = ui_widgets::tab_header(
+        "cclash", p, ctx.safe_top,
+        ui_widgets::status_badge(st_lbl, st_bg, st_fg, st_bd, st_dot),
+        true);
 
-    auto page = div().flex().flex_col().size_full().overflow_hidden();
+    auto scroll = div().id("ov_scroll").flex().flex_col().flex_1().w_full().min_w_0().overflow_y_scroll()
+                      .track_scroll(ctx.router.scroll_for(MobileRouter::route_key_for_tab(MainTab::Home)))
+                      .show_scrollbar(false).px(px(16.0f)).pt(px(6.0f)).pb(px(18.0f));
+
+    auto inner = div().flex().flex_col().w_full().gap(px(14.0f))
+                     .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
+
+    if (!has_sub) {
+        inner.child(build_empty_welcome_body(vm, ctx));
+    } else {
+        if (vm.active_profile_health.kind != domain::ProfileHealthKind::Healthy) {
+            inner.child(build_health_banner(vm, cbs, ctx));
+        }
+
+        // Hero Connection Card (Artboards 01, 02, 03)
+        auto hero = ui_widgets::card_box(p, 16.0f, 18.0f, 22.0f).id("ov_hero_card");
+        hero.items_center().gap(px(12.0f));
+
+        auto toggle_vpn = [running = vm.core_running, toggle = cbs.on_toggle_vpn_core,
+                           start = cbs.on_start_core, stop = cbs.on_stop_core]() {
+            if (toggle) toggle();
+            else if (running && stop) stop();
+            else if (!running && start) start();
+        };
+        hero.child(build_hero_power_button(vm.core_running, is_starting, p, ctx, toggle_vpn));
+
+        // Status Headline
+        if (vm.core_running) {
+            const std::string dur = ctx.connected_duration_text.empty() ? std::string{"00:00:00"} : ctx.connected_duration_text;
+            hero.child(text(std::string{tr("已连接", "Connected")} + " · " + dur)
+                           .size(px(17.5f)).weight(FontWeight::Bold).color(p.text));
+        } else if (is_starting) {
+            hero.child(text(std::string{tr("正在启动隧道...", "Starting tunnel...")})
+                           .size(px(16.5f)).weight(FontWeight::Bold).color(p.accent));
+        } else {
+            hero.child(text(std::string{tr("点击启动", "Tap to Connect")})
+                           .size(px(17.0f)).weight(FontWeight::Bold).color(p.text));
+        }
+
+        // Exit Node Pill (tap -> Nodes tab)
+        const std::string exit_name = !vm.exit_node_name.empty()
+            ? vm.exit_node_name
+            : (!vm.groups.empty() && !vm.groups.front().now_node.empty()
+                   ? vm.groups.front().now_node
+                   : std::string{tr("自动选择", "Auto Select")});
+        const std::string exit_reg = !vm.exit_region_code.empty()
+            ? vm.exit_region_code
+            : (!vm.groups.empty() ? vm.groups.front().now_region_code : std::string{});
+        const std::int32_t exit_ms = vm.exit_delay_ms != 0
+            ? vm.exit_delay_ms
+            : (!vm.groups.empty() ? vm.groups.front().now_delay_ms : 0);
+
+        auto exit_pill = div().id("ov_exit_node_pill")
+                             .flex().flex_row().items_center().justify_center().gap(px(8.0f))
+                             .max_w(pct(96.0f)).px(px(14.0f)).py(px(7.0f))
+                             .rounded(px(999.0f)).bg(p.subtle)
+                             .active([](StyleRefinement& s) { s.opacity(0.80f); })
+                             .on_click([&ctx](const ClickEvent&, Window&, App&) {
+                                 ctx.navigate_tab(MainTab::Nodes);
+                             });
+        if (!exit_reg.empty()) exit_pill.child(make_flag(exit_reg, p, 18.0f, 13.0f));
+        exit_pill.child(text(exit_name).size(px(13.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
+        if (is_starting) {
+            exit_pill.child(text(std::string{tr("握手", "Handshake")})
+                                .size(px(12.0f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap());
+        } else {
+            const std::string dtxt = (vm.core_running || exit_ms != 0)
+                ? format_delay(exit_ms)
+                : std::string{tr("待测速", "Untested")};
+            const Hsla dcol = (exit_ms != 0 && !is_quota_dead) ? latency_color(exit_ms, p) : p.muted;
+            exit_pill.child(text(dtxt).size(px(12.5f)).weight(FontWeight::SemiBold).color(dcol).no_wrap());
+            exit_pill.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 13.0f));
+        }
+        hero.child(std::move(exit_pill));
+
+        // Animated Proxy Mode Segmented Control (Track #5: Rule | Global | Direct)
+        const std::array<std::string_view, 3> mode_labels{{
+            tr("规则", "Rule"), tr("全局", "Global"), tr("直连", "Direct"),
+        }};
+        std::size_t active_mode_idx = 0;
+        if (vm.proxy_mode == domain::ProxyMode::Global) active_mode_idx = 1;
+        else if (vm.proxy_mode == domain::ProxyMode::Direct) active_mode_idx = 2;
+        hero.child(ui_widgets::segmented_control(
+            "ov_mode_seg", mode_labels, active_mode_idx, p, ctx,
+            [cb = cbs.on_set_proxy_mode](std::size_t idx) {
+                if (!cb) return;
+                if (idx == 0) cb(domain::ProxyMode::Rule);
+                else if (idx == 1) cb(domain::ProxyMode::Global);
+                else cb(domain::ProxyMode::Direct);
+            },
+            40.0f, 20.0f, 13.0f));
+
+        // Divider + Single-line Telemetry Footer
+        hero.child(div().w_full().h(px(1.0f)).bg(p.divider));
+        if (is_starting) {
+            hero.child(text(std::string{tr("正在初始化 TUN 网卡与本地 DNS 映射",
+                                           "Initializing TUN interface and local DNS mapping")})
+                           .size(px(12.0f)).color(p.text_secondary));
+        } else {
+            auto foot = div().flex().flex_row().items_center().justify_between().w_full().gap(px(8.0f));
+            auto rates = div().flex().flex_row().items_center().gap(px(14.0f)).min_w_0();
+            const std::string dl_str = vm.core_running ? vm.download_speed : std::string{"0 B/s"};
+            const std::string ul_str = vm.core_running ? vm.upload_speed : std::string{"0 B/s"};
+            rates.child(text("↓ " + dl_str).size(px(13.0f)).weight(FontWeight::Bold)
+                            .color((vm.core_running && !is_quota_dead) ? p.accent : p.muted).no_wrap());
+            rates.child(text("↑ " + ul_str).size(px(12.5f)).weight(FontWeight::Medium)
+                            .color((vm.core_running && !is_quota_dead) ? p.text_secondary : p.muted).no_wrap());
+            foot.child(std::move(rates));
+
+            auto conn_btn = div().id("ov_telemetry_conns")
+                                .flex().flex_row().items_center().gap(px(4.0f)).flex_shrink_0()
+                                .active([](StyleRefinement& s) { s.opacity(0.75f); })
+                                .on_click([&ctx](const ClickEvent&, Window&, App&) {
+                                    ctx.navigate_subpage(SubPage::Stats);
+                                });
+            conn_btn.child(text(std::to_string(vm.active_connections_count) + " " + std::string{tr("连接")})
+                               .size(px(12.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap());
+            conn_btn.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 13.5f));
+            foot.child(std::move(conn_btn));
+            hero.child(std::move(foot));
+        }
+        inner.child(std::move(hero));
+
+        // Inline Danger Error Banner (Artboard 03 Phone 3)
+        if (!vm.core_running && vm.endpoint_status == ui::UiCheckStatus::Error && !vm.last_kernel_error.empty()) {
+            auto err = div().id("ov_kernel_err_banner")
+                           .flex().flex_row().items_center().justify_between().gap(px(10.0f)).w_full()
+                           .px(px(14.0f)).py(px(12.0f)).rounded(px(16.0f))
+                           .bg(p.danger_bg).border_1().border_color(p.danger_border);
+            auto err_l = div().flex().flex_row().items_center().gap(px(10.0f)).flex_1().min_w_0();
+            err_l.child(ui::render_icon(ui::UiIcon::AlertCircle, p.danger, 18.0f));
+            auto err_txt = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
+            err_txt.child(text(std::string{tr("内核启动失败", "Core Start Failed")})
+                              .size(px(13.0f)).weight(FontWeight::Bold).color(p.danger).ellipsis());
+            err_txt.child(text(vm.last_kernel_error).size(px(11.5f)).color(p.text_secondary).ellipsis());
+            err_l.child(std::move(err_txt));
+            err.child(std::move(err_l));
+            err.child(ui_widgets::pill_button(
+                "ov_err_retry", 0, tr("重试", "Retry"), p.danger, white(), p.danger,
+                toggle_vpn, std::nullopt, 32.0f));
+            inner.child(std::move(err));
+        }
+
+        // Slim Active Subscription Card (Artboard 01/02)
+        std::uint32_t sub_nodes = 0;
+        for (const auto& pr : vm.profiles) {
+            if (pr.active || pr.id == vm.active_profile_id || pr.name == active_sub_name) {
+                sub_nodes = pr.node_count;
+                break;
+            }
+        }
+        if (sub_nodes == 0 && !vm.groups.empty()) {
+            sub_nodes = static_cast<std::uint32_t>(vm.groups.front().nodes.size());
+        }
+
+        std::string sub_meta;
+        if (!vm.active_profile_quota_text.empty()) {
+            sub_meta = vm.active_profile_quota_text;
+            if (sub_nodes > 0) sub_meta += " · " + std::to_string(sub_nodes) + " " + std::string{tr("节点")};
+        } else if (sub_nodes > 0) {
+            sub_meta = std::to_string(sub_nodes) + " " + std::string{tr("节点")};
+        } else {
+            sub_meta = std::string{tr("点击管理订阅配置", "Tap to manage profiles")};
+        }
+
+        const float qfrac = is_quota_dead ? 1.0f : std::clamp(vm.active_profile_quota_fraction, 0.0f, 1.0f);
+        const bool q_warn = (vm.active_profile_health.kind == domain::ProfileHealthKind::Warning || qfrac >= 0.85f);
+
+        auto sub_card = div().id("ov_profile_card").flex().flex_col().w_full()
+                            .rounded(px(16.0f)).bg(p.card).border_1().border_color(p.card_border)
+                            .overflow_hidden()
+                            .active([&p](StyleRefinement& s) { s.bg(p.subtle); })
+                            .on_click([&ctx](const ClickEvent&, Window&, App&) {
+                                ctx.navigate_subpage(SubPage::Profiles);
+                            });
+        auto sub_row = div().flex().flex_row().items_center().justify_between().gap(px(10.0f))
+                           .w_full().px(px(14.0f)).py(px(12.0f));
+        auto sub_l = div().flex().flex_row().items_center().gap(px(12.0f)).flex_1().min_w_0();
+        auto sub_ico = div().flex().items_center().justify_center()
+                           .w(px(36.0f)).h(px(36.0f)).rounded(px(10.0f)).bg(p.accent_soft).flex_shrink_0();
+        sub_ico.child(ui::render_icon(ui::UiIcon::Profiles, p.accent, 18.0f));
+        sub_l.child(std::move(sub_ico));
+        auto sub_txt = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
+        sub_txt.child(text(active_sub_name).size(px(14.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
+        sub_txt.child(text(sub_meta).size(px(12.0f)).color(p.text_secondary).ellipsis());
+        sub_l.child(std::move(sub_txt));
+        sub_row.child(std::move(sub_l));
+
+        auto sub_r = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
+        if (!vm.core_running && !is_starting && !is_quota_dead) {
+            sub_r.child(ui_widgets::status_badge(tr("已就绪", "Ready"), p.success_bg, p.success, p.success_border));
+        }
+        sub_r.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f));
+        sub_row.child(std::move(sub_r));
+        sub_card.child(std::move(sub_row));
+
+        if (vm.active_profile_quota_fraction >= 0.0f) {
+            auto bar = div().w_full().h(px(3.0f)).bg(is_quota_dead ? p.danger_bg : p.subtle);
+            bar.child(div().h_full().w(pct(qfrac * 100.0f))
+                          .bg(is_quota_dead ? p.danger : (q_warn ? p.warn : p.accent)));
+            sub_card.child(std::move(bar));
+        }
+        inner.child(std::move(sub_card));
+
+        // Primary Strategy Groups (Full-width breathable cards matching Artboard 01/02)
+        if (!vm.groups.empty() || vm.core_running) {
+            inner.child(ui_widgets::section_title(tr("策略组"), p));
+        }
+        if (vm.groups.empty() && vm.core_running) {
+            auto act = ui_widgets::pill_button(
+                "ov_empty_refresh", 0, tr("刷新"), p.accent, p.on_accent, p.accent,
+                [cb = cbs.on_refresh_proxies]() { if (cb) cb(); }, ui::UiIcon::Refresh, 34.0f);
+            inner.child(ui_widgets::empty_state_card(
+                ui::UiIcon::Nodes,
+                tr("正在加载策略组...", "Loading policy groups..."),
+                tr("内核已运行，点击刷新获取策略组列表", "Core is running, tap Refresh to load groups"),
+                p, std::move(act)));
+        } else {
+            auto nav_tab = [&ctx](MainTab tab) { ctx.navigate_tab(tab); };
+            for (std::size_t i = 0; i < vm.groups.size(); ++i) {
+                inner.child(build_group_card(
+                    vm.groups[i], i, is_quota_dead, vm.core_running, p, ctx,
+                    cbs.on_select_group, nav_tab));
+            }
+        }
+    }
+
+    scroll.child(std::move(inner));
+
+    auto page = div().flex().flex_col().size_full().overflow_hidden().bg(p.canvas);
     page.child(std::move(header));
-    page.child(std::move(body));
-    page.child(std::move(dock));
+    page.child(std::move(scroll));
     return into_any_element(std::move(page));
 }
 
