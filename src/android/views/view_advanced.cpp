@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "cclash/domain/i18n.hpp"
+#include "cclash/domain/text.hpp"
 #include "cclash/ui/workbench_state.hpp"
 #include "host/android_host_actions.hpp"
 
@@ -64,15 +65,8 @@ std::string_view log_level_text(LogLevel lvl) noexcept {
 }
 
 std::string_view region_label(std::string_view code) noexcept {
-    if (code == "HK") return tr("香港");
-    if (code == "JP") return tr("日本");
-    if (code == "SG") return tr("新加坡");
-    if (code == "TW") return tr("台湾");
-    if (code == "US") return tr("美国");
-    if (code == "DE") return tr("德国");
-    if (code == "KR") return tr("韩国");
-    if (code == "GB") return tr("英国");
-    return code;
+    const std::string_view lbl = domain::region_display_name(code, i18n::is_zh());
+    return lbl.empty() ? code : lbl;
 }
 
 AnyElement value_chevron(std::string_view val, Hsla val_color, const ui::UiPalette& p) {
@@ -106,7 +100,7 @@ AnyElement render_advanced_network_subpage(
 
     root.child(w::subpage_header(
         tr("高级设置", "Advanced Settings"), p, ctx.safe_top, [&ctx]() { ctx.navigate_back(); },
-        w::status_badge(s.kernel_version.empty() ? std::string("cproxy 1.0.0") : s.kernel_version,
+        w::status_badge(s.kernel_version.empty() ? std::string("Mihomo v1.19.36") : s.kernel_version,
                         p.subtle, p.text_secondary, p.card_border)));
 
     auto& scroll = ctx.router.scroll_for(MobileRouter::route_key_for_subpage(SubPage::AdvancedNetwork));

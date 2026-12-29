@@ -859,6 +859,7 @@ void init_handles_state(
         handles.dns_dom_input          = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
         handles.dns_ovs_input          = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
         handles.dns_fakeip_input       = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
+        handles.command_palette_input  = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
 
         auto* hp = &handles;
         handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.InetAddresses
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -25,7 +26,9 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import dev.cclash.android.MainActivity
 import dev.cclash.android.R
+import dev.cclash.android.widget.CClashWidgetProvider
 import java.io.File
+import java.io.IOException
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.InetSocketAddress
@@ -166,7 +169,7 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
     private var currentSecret: String = ""
 
     @Volatile
-    private var currentVersion: String = "cproxy 1.0.0"
+    private var currentVersion: String = "Mihomo v1.19.36"
 
     @Volatile
     private var lastError: String = ""
@@ -196,6 +199,7 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
                         if (node.isNotEmpty() && node != activeNodeInProcess) {
                             activeNodeInProcess = node
                             CClashTileService.requestTileSync(this@CClashVpnService)
+                            CClashWidgetProvider.syncFromVpnService(this@CClashVpnService, true, node)
                         }
                         val title = if (activeNodeInProcess.isNotEmpty()) {
                             "${getString(R.string.vpn_running_title)} · $activeNodeInProcess"
@@ -221,12 +225,10 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
-        currentVersion = if (CProxyBridge.loaded) {
-            runCatching { CProxyBridge.nativeVersion() }.getOrDefault("cproxy 1.0.0")
-        } else {
-            "cproxy 1.0.0"
+        if (MihomoBridge.loaded) {
+            currentVersion = runCatching { MihomoBridge.nativeVersion() }.getOrDefault(currentVersion)
         }
-        Log.i(TAG, "CClashVpnService onCreate (:vpn) version=$currentVersion loaded=${CProxyBridge.loaded}")
+        Log.i(TAG, "CClashVpnService onCreate (:vpn) version=$currentVersion loaded=${MihomoBridge.loaded}")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -409,18 +411,17 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         currentControllerAddr = controllerAddr
         currentSecret = secret
 
-        if (CProxyBridge.loaded) {
-            currentVersion = runCatching { CProxyBridge.nativeVersion() }.getOrDefault("cproxy 1.0.0")
-            val err = CProxyBridge.nativeStart(
-                homeDir.absolutePath,
-                yamlContent,
-                pfd.fd,
-                controllerAddr,
-                secret,
-                this
-            )
+        if (MihomoBridge.loaded) {
+            MihomoBridge.setCallbacks(this)
+            val err = try {
+                // sing-tun closes its fd. Keep the service's original open for reloads.
+                val coreTunFd = ParcelFileDescriptor.dup(pfd.fileDescriptor).detachFd()
+                MihomoBridge.nativeStart(homeDir.absolutePath, yamlContent, coreTunFd, controllerAddr, secret)
+            } catch (e: IOException) {
+                e.toString()
+            }
             if (err.isNotEmpty()) {
-                lastError = "cproxy 内核启动失败: $err"
+                lastError = "Mihomo 内核启动失败: $err"
                 broadcastLog("error", lastError)
                 stopTunnelInternal(broadcast = true)
                 stopSelf()
@@ -431,7 +432,7 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
                 "TUN ready 198.18.0.1/30 (MTU $effectiveMtu${if (ipv6Enabled) ", IPv6" else ""}) · $currentVersion"
             )
         } else {
-            lastError = "未检测到 libcproxy_vpn.so 内核动态库"
+            lastError = "未检测到 libmihomo_vpn.so 内核动态库"
             broadcastLog("error", lastError)
             stopTunnelInternal(broadcast = true)
             stopSelf()
@@ -451,6 +452,7 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         updateNotification("↓ 0 B/s ↑ 0 B/s · 0 连接", initTitle)
         broadcastState()
         CClashTileService.requestTileSync(this)
+        CClashWidgetProvider.syncFromVpnService(this, true, activeNode)
     }
 
     private fun saveLastTunnelParams(
@@ -499,16 +501,22 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
     }
 
     private fun reloadTunnel(yamlPath: String) {
-        if (!isActive.get() || !CProxyBridge.loaded) return
+        if (!isActive.get() || !MihomoBridge.loaded) return
+        val pfd = tunInterface ?: return
         val yamlContent = runCatching { File(yamlPath).readText(Charsets.UTF_8) }.getOrNull() ?: return
         val homeDir = File(filesDir, "geodata").apply { mkdirs() }
-        val testErr = CProxyBridge.nativeTestConfig(homeDir.absolutePath, yamlContent)
+        val testErr = MihomoBridge.nativeTestConfig(homeDir.absolutePath, yamlContent)
         if (testErr.isNotEmpty()) {
             Log.w(TAG, "Pre-flight nativeTestConfig failed; keeping active tunnel: $testErr")
             broadcastLog("error", "配置预检未通过，已保留原隧道: $testErr")
             return
         }
-        val err = CProxyBridge.nativeReload(yamlContent)
+        val err = try {
+            val coreTunFd = ParcelFileDescriptor.dup(pfd.fileDescriptor).detachFd()
+            MihomoBridge.nativeReload(yamlContent, coreTunFd, currentControllerAddr, currentSecret)
+        } catch (e: IOException) {
+            e.toString()
+        }
         if (err.isNotEmpty()) {
             broadcastLog("warning", "热重载失败: $err")
         } else {
@@ -518,15 +526,18 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
     }
 
     private fun stopTunnel() {
+        val lastNode = activeNodeInProcess.ifBlank { loadLastTunnelParams(this)?.activeNode.orEmpty() }
         stopTunnelInternal(broadcast = true)
         CClashTileService.requestTileSync(this)
+        CClashWidgetProvider.syncFromVpnService(this, false, lastNode)
     }
 
     private fun stopTunnelInternal(broadcast: Boolean) {
         unregisterNetworkCallback()
-        if (CProxyBridge.loaded) {
-            runCatching { CProxyBridge.nativeStop() }
+        if (MihomoBridge.loaded && isActive.get()) {
+            runCatching { MihomoBridge.nativeStop() }
         }
+        MihomoBridge.setCallbacks(null)
         runCatching { tunInterface?.close() }
         tunInterface = null
         isActive.set(false)
@@ -546,14 +557,14 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (isActive.get() && CProxyBridge.loaded) {
-                    runCatching { CProxyBridge.nativeNotifyNetworkChanged() }
+                if (isActive.get() && MihomoBridge.loaded) {
+                    runCatching { MihomoBridge.nativeNotifyNetworkChanged() }
                 }
             }
 
             override fun onLost(network: Network) {
-                if (isActive.get() && CProxyBridge.loaded) {
-                    runCatching { CProxyBridge.nativeNotifyNetworkChanged() }
+                if (isActive.get() && MihomoBridge.loaded) {
+                    runCatching { MihomoBridge.nativeNotifyNetworkChanged() }
                 }
             }
         }
@@ -577,13 +588,14 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         dstIp: String,
         dstPort: Int
     ): String {
+        if (!InetAddresses.isNumericAddress(srcIp) || !InetAddresses.isNumericAddress(dstIp)) return ""
         return try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return ""
             val proto = if (protocol == 17) OsConstants.IPPROTO_UDP else OsConstants.IPPROTO_TCP
             val uid = cm.getConnectionOwnerUid(
                 proto,
-                InetSocketAddress(srcIp, srcPort),
-                InetSocketAddress(dstIp, dstPort)
+                InetSocketAddress(InetAddresses.parseNumericAddress(srcIp), srcPort),
+                InetSocketAddress(InetAddresses.parseNumericAddress(dstIp), dstPort)
             )
             if (uid <= 0) return ""
             packageManager.getPackagesForUid(uid)?.firstOrNull()

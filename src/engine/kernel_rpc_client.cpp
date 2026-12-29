@@ -82,7 +82,8 @@ std::expected<std::string, std::string> KernelRpcClient::get_raw_body(
     req.method = "GET";
     req.url = std::format("{}{}", base_url_, path_and_query);
     req.proxy_kind = infra::HttpProxyKind::BypassProxy;
-    req.timeout_ms = timeout_ms ? (*timeout_ms + 2500) : 10000;
+    req.max_redirects = 0;
+    req.timeout_ms = timeout_ms.value_or(10000u);
     if (!secret_.empty()) {
         req.headers.emplace_back("Authorization", std::format("Bearer {}", secret_));
     }
@@ -117,6 +118,7 @@ std::expected<void, std::string> KernelRpcClient::send_json_no_body(
     req.method = std::string(method);
     req.url = std::format("{}{}", base_url_, path_and_query);
     req.proxy_kind = infra::HttpProxyKind::BypassProxy;
+    req.max_redirects = 0;
     req.timeout_ms = 10000;
     req.body = payload.dump();
     req.headers.emplace_back("Content-Type", "application/json");
@@ -139,6 +141,7 @@ std::expected<void, std::string> KernelRpcClient::delete_req(std::string_view pa
     req.method = "DELETE";
     req.url = std::format("{}{}", base_url_, path_and_query);
     req.proxy_kind = infra::HttpProxyKind::BypassProxy;
+    req.max_redirects = 0;
     req.timeout_ms = 10000;
     if (!secret_.empty()) {
         req.headers.emplace_back("Authorization", std::format("Bearer {}", secret_));
@@ -155,9 +158,12 @@ std::expected<void, std::string> KernelRpcClient::delete_req(std::string_view pa
 }
 
 std::expected<std::string, std::string> KernelRpcClient::get_version() const {
-    auto val = get_json("/version");
+    // Keep readiness polls shorter than the supervisor and shadow startup budgets.
+    auto val = get_json("/version", 500u);
     if (!val) return std::unexpected(val.error());
-    return val->at_or_null("version").as_string("unknown");
+    auto version = val->at_or_null("version").as_string();
+    if (version.empty()) return std::unexpected("Missing Mihomo version");
+    return version;
 }
 
 std::expected<KernelConfigSummary, std::string> KernelRpcClient::get_configs_summary() const {
@@ -186,7 +192,7 @@ std::expected<void, std::string> KernelRpcClient::patch_tun(bool enabled, domain
             {"stack", domain::to_api_str(stack)},
             {"auto-route", true},
             {"auto-detect-interface", true},
-            {"dns-hijack", V::array({"any:53"})},
+            {"dns-hijack", V::array({"any:53", "tcp://any:53"})},
         })},
     }));
 }
@@ -226,14 +232,15 @@ std::expected<uint32_t, std::string> KernelRpcClient::test_node_delay(
     uint32_t timeout_ms) const {
     auto valid = domain::validate_latency_test_url(test_url);
     if (!valid) return std::unexpected(valid.error());
+    timeout_ms = std::clamp<uint32_t>(timeout_ms, 500u, 32767u);
     const std::string expected = domain::expected_status_for_delay_url(*valid);
     const std::string path = std::format(
         "/proxies/{}/delay?url={}&timeout={}&expected={}",
         percent_encode_path_segment(node),
         percent_encode_query_value(*valid),
-        std::max<uint32_t>(500, timeout_ms),
+        timeout_ms,
         percent_encode_query_value(expected));
-    auto val = get_json(path, timeout_ms);
+    auto val = get_json(path, timeout_ms + 2500u);
     if (!val) return std::unexpected(val.error());
     const auto* d = val->find("delay");
     if (!d || !d->is_number()) {
@@ -249,14 +256,15 @@ KernelRpcClient::test_group_delay(
     uint32_t timeout_ms) const {
     auto valid = domain::validate_latency_test_url(test_url);
     if (!valid) return std::unexpected(valid.error());
+    timeout_ms = std::clamp<uint32_t>(timeout_ms, 500u, 32767u);
     const std::string expected = domain::expected_status_for_delay_url(*valid);
     const std::string path = std::format(
-        "/group/{}/delay?url={}&timeout={}&expected={}",
+        "/group/{}/delay?url={}&timeout={}&expected={}&keep-fixed=true",
         percent_encode_path_segment(group),
         percent_encode_query_value(*valid),
-        std::max<uint32_t>(500, timeout_ms),
+        timeout_ms,
         percent_encode_query_value(expected));
-    auto body = get_raw_body(path, timeout_ms + 3000);
+    auto body = get_raw_body(path, timeout_ms + 5500u);
     if (!body) return std::unexpected(body.error());
     return infra::json::parse_group_delay_json(*body);
 }

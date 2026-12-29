@@ -12,6 +12,7 @@
 #include <ankerl/unordered_dense.h>
 
 #include "cclash/domain/i18n.hpp"
+#include "cclash/domain/text.hpp"
 #include "cclash/ui/workbench_state.hpp"
 #include "host/android_host_actions.hpp"
 
@@ -42,15 +43,8 @@ constexpr std::array<std::string_view, 7> kRuleTypes{
 constexpr std::array<std::string_view, 6> kFallbackRegions{"HK", "JP", "SG", "TW", "US", "GB"};
 
 std::string_view region_label(std::string_view code) noexcept {
-    if (code == "HK") return tr("香港");
-    if (code == "JP") return tr("日本");
-    if (code == "SG") return tr("新加坡");
-    if (code == "TW") return tr("台湾");
-    if (code == "US") return tr("美国");
-    if (code == "DE") return tr("德国");
-    if (code == "KR") return tr("韩国");
-    if (code == "GB") return tr("英国");
-    return code;
+    const std::string_view lbl = domain::region_display_name(code, i18n::is_zh());
+    return lbl.empty() ? code : lbl;
 }
 
 void close_sheet(MobileUiContext& ctx) {
@@ -100,7 +94,7 @@ AnyElement action_row(
     return into_any_element(std::move(row));
 }
 
-// Artboard 05 — Nodes Filter & Sort Bottom Sheet
+// ART-AND-02 — Unified 节点筛选 Bottom Sheet (Sort + China-prefixed Regions + Lock/Strict Toggles)
 Div build_nodes_filter_sheet(
     const NodesFilterSheet& sheet,
     const ui::WorkbenchState& vm,
@@ -109,48 +103,58 @@ Div build_nodes_filter_sheet(
     const auto& p = ctx.palette;
     auto box = div().flex().flex_col().w_full().gap(px(14.0f));
 
-    // Title + Close circle
+    // Title + Reset (when active) + Close circle
+    const bool any_filter = !sheet.search.empty() || !sheet.region.empty() ||
+                            sheet.hide_timeout || sheet.lock_region_enabled;
     auto hdr = div().flex().flex_row().items_center().justify_between().w_full();
-    hdr.child(text(std::string{tr("筛选与排序", "Filter & Sort")})
+    hdr.child(text(std::string{tr("节点筛选", "Node Filter")})
                   .size(px(17.5f)).weight(FontWeight::Bold).color(p.text));
+    auto hdr_r = div().flex().flex_row().items_center().gap(px(8.0f)).flex_shrink_0();
+    if (any_filter) {
+        hdr_r.child(w::pill_button(
+            "nf_reset", 0, tr("重置", "Reset"), p.subtle, p.text_secondary, p.card_border,
+            [&ctx]() {
+                if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
+                    s->search.clear();
+                    s->region.clear();
+                    s->sort_mode = SortMode::Latency;
+                    s->hide_timeout = false;
+                    s->lock_region_enabled = false;
+                    s->locked_region.clear();
+                    if (ctx.request_render) ctx.request_render();
+                }
+            },
+            std::nullopt, 30.0f));
+    }
     auto close_btn = div().id("nf_close_btn").flex().items_center().justify_center()
                          .w(px(32.0f)).h(px(32.0f)).rounded(px(16.0f)).bg(p.subtle)
                          .on_click([&ctx](const ClickEvent&, Window&, App&) { close_sheet(ctx); });
     close_btn.child(ui::render_icon(ui::UiIcon::Close, p.text_secondary, 14.0f));
-    hdr.child(std::move(close_btn));
+    hdr_r.child(std::move(close_btn));
+    hdr.child(std::move(hdr_r));
     box.child(std::move(hdr));
 
-    // Search input box
-    auto srch = div().id("nf_search_box").flex().flex_row().items_center().justify_between()
-                    .w_full().h(px(44.0f)).px(px(14.0f)).gap(px(8.0f))
-                    .rounded(px(12.0f)).bg(p.canvas).border_1().border_color(p.card_border)
-                    .on_click([&ctx, cur = sheet.search](const ClickEvent&, Window&, App&) {
-                        if (ctx.open_prompt) {
-                            ctx.open_prompt("node_search", tr("搜索节点或地区..."), tr("搜索节点或地区..."), cur);
-                        }
-                    });
-    auto srch_l = div().flex().flex_row().items_center().gap(px(9.0f)).flex_1().min_w_0();
-    srch_l.child(ui::render_icon(ui::UiIcon::Search, p.muted, 15.0f));
-    srch_l.child(text(sheet.search.empty() ? std::string{tr("搜索节点或地区...", "Search nodes or region...")} : sheet.search)
-                     .size(px(13.5f)).color(sheet.search.empty() ? p.muted : p.text).ellipsis());
-    srch.child(std::move(srch_l));
-    if (!sheet.search.empty()) {
-        auto clr = div().id("nf_search_clr").flex().items_center().justify_center()
-                       .w(px(22.0f)).h(px(22.0f)).rounded(px(11.0f)).bg(p.subtle)
-                       .on_click([&ctx](const ClickEvent& ev, Window&, App&) {
-                           ev.stop_propagation();
-                           if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
-                               s->search.clear();
-                               if (ctx.request_render) ctx.request_render();
-                           }
-                       });
-        clr.child(ui::render_icon(ui::UiIcon::Close, p.text_secondary, 11.0f));
-        srch.child(std::move(clr));
-    }
-    box.child(std::move(srch));
+    // Sort mode animated segmented control
+    box.child(text(std::string{tr("排序", "Sort")})
+                  .size(px(13.0f)).weight(FontWeight::Bold).color(p.text_secondary));
+    const std::array<std::string_view, 3> sort_labels{{
+        tr("延迟", "Latency"), tr("名称", "Name"), tr("默认", "Default"),
+    }};
+    std::size_t sort_idx = 2;
+    if (sheet.sort_mode == SortMode::Latency) sort_idx = 0;
+    else if (sheet.sort_mode == SortMode::Name) sort_idx = 1;
+    box.child(w::segmented_control(
+        "nf_sort_seg", sort_labels, sort_idx, p, ctx,
+        [&ctx](std::size_t idx) {
+            if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
+                s->sort_mode = (idx == 0) ? SortMode::Latency : ((idx == 1) ? SortMode::Name : SortMode::Default);
+                if (ctx.request_render) ctx.request_render();
+            }
+        },
+        40.0f, 12.0f, 13.0f));
 
-    // Region filter chips with vector flags
-    box.child(text(std::string{tr("地区筛选", "Region Filter")})
+    // Region filter chips with vector flags & China prefix
+    box.child(text(std::string{tr("地区", "Region")})
                   .size(px(13.0f)).weight(FontWeight::Bold).color(p.text_secondary));
 
     std::vector<std::string> regions;
@@ -199,7 +203,11 @@ Div build_nodes_filter_sheet(
                         .border_1().border_color(sel ? p.accent : p.card_border)
                         .on_click([&ctx, code](const ClickEvent&, Window&, App&) {
                             if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
-                                s->region = domain::iequals(s->region, code) ? std::string{} : code;
+                                const bool toggling_off = domain::iequals(s->region, code);
+                                s->region = toggling_off ? std::string{} : code;
+                                if (!toggling_off && s->lock_region_enabled) {
+                                    s->locked_region = code;
+                                }
                                 if (ctx.request_render) ctx.request_render();
                             }
                         });
@@ -216,94 +224,102 @@ Div build_nodes_filter_sheet(
     }
     box.child(std::move(reg_grid));
 
-    // Sort mode animated segmented control (Track #5: Latency | Name | Default)
-    box.child(text(std::string{tr("排序方式", "Sort By")})
-                  .size(px(13.0f)).weight(FontWeight::Bold).color(p.text_secondary));
-    const std::array<std::string_view, 3> sort_labels{{
-        tr("延迟", "Latency"), tr("名称", "Name"), tr("默认", "Default"),
-    }};
-    std::size_t sort_idx = 2;
-    if (sheet.sort_mode == SortMode::Latency) sort_idx = 0;
-    else if (sheet.sort_mode == SortMode::Name) sort_idx = 1;
-    box.child(w::segmented_control(
-        "nf_sort_seg", sort_labels, sort_idx, p, ctx,
-        [&ctx](std::size_t idx) {
-            if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
-                s->sort_mode = (idx == 0) ? SortMode::Latency : ((idx == 1) ? SortMode::Name : SortMode::Default);
-                if (ctx.request_render) ctx.request_render();
-            }
-        },
-        40.0f, 12.0f, 13.0f));
+    // Compact search input box
+    auto srch = div().id("nf_search_box").flex().flex_row().items_center().justify_between()
+                    .w_full().h(px(40.0f)).px(px(12.0f)).gap(px(8.0f))
+                    .rounded(px(12.0f)).bg(p.canvas).border_1().border_color(p.card_border)
+                    .on_click([&ctx, cur = sheet.search](const ClickEvent&, Window&, App&) {
+                        if (ctx.open_prompt) {
+                            ctx.open_prompt("node_search", tr("搜索节点或地区"), tr("输入关键词"), cur);
+                        }
+                    });
+    auto srch_l = div().flex().flex_row().items_center().gap(px(8.0f)).flex_1().min_w_0();
+    srch_l.child(ui::render_icon(ui::UiIcon::Search, p.muted, 14.5f));
+    srch_l.child(text(sheet.search.empty() ? std::string{tr("搜索节点", "Search nodes")} : sheet.search)
+                     .size(px(13.0f)).color(sheet.search.empty() ? p.muted : p.text).ellipsis());
+    srch.child(std::move(srch_l));
+    if (!sheet.search.empty()) {
+        auto clr = div().id("nf_search_clr").flex().items_center().justify_center()
+                       .w(px(22.0f)).h(px(22.0f)).rounded(px(11.0f)).bg(p.subtle)
+                       .on_click([&ctx](const ClickEvent& ev, Window&, App&) {
+                           ev.stop_propagation();
+                           if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
+                               s->search.clear();
+                               if (ctx.request_render) ctx.request_render();
+                           }
+                       });
+        clr.child(ui::render_icon(ui::UiIcon::Close, p.text_secondary, 11.0f));
+        srch.child(std::move(clr));
+    }
+    box.child(std::move(srch));
 
-    // Grouped toggle card: Hide Timeout + Region Lock
+    // Unified Lock / Strict / Hide Timeout toggle card
+    const std::string fallback_reg = !sheet.region.empty()
+        ? sheet.region
+        : (!sheet.locked_region.empty() ? sheet.locked_region : (!regions.empty() ? regions.front() : std::string{"HK"}));
+    const std::string display_lock_reg = !sheet.locked_region.empty() ? sheet.locked_region : fallback_reg;
+
     auto opt_card = div().flex().flex_col().w_full().px(px(14.0f)).py(px(2.0f))
                         .rounded(px(14.0f)).bg(p.canvas).border_1().border_color(p.card_border);
-    opt_card.child(w::setting_row(
-        "nf_hide_row", 0, tr("隐藏超时节点", "Hide Timeout Nodes"), {}, p,
-        w::switch_toggle("nf_hide_sw", 0, sheet.hide_timeout, p, [&ctx]() {
-            if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
-                s->hide_timeout = !s->hide_timeout;
-                if (ctx.request_render) ctx.request_render();
-            }
-        }),
-        [&ctx]() {
-            if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
-                s->hide_timeout = !s->hide_timeout;
-                if (ctx.request_render) ctx.request_render();
-            }
-        },
-        false));
 
-    auto lock_trail = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
-    if (!sheet.locked_region.empty()) {
-        if (const std::string_view svg = ui::flag_svg(sheet.locked_region); !svg.empty()) {
+    auto toggle_lock = [&ctx, fallback_reg]() {
+        if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
+            s->lock_region_enabled = !s->lock_region_enabled;
+            if (s->lock_region_enabled) {
+                s->locked_region = !s->region.empty() ? s->region
+                                                      : (s->locked_region.empty() ? fallback_reg : s->locked_region);
+            }
+            if (ctx.request_render) ctx.request_render();
+        }
+    };
+    auto lock_trail = div().flex().flex_row().items_center().gap(px(8.0f)).flex_shrink_0();
+    if (!display_lock_reg.empty()) {
+        if (const std::string_view svg = ui::flag_svg(display_lock_reg); !svg.empty()) {
             auto fl = div().w(px(18.0f)).h(px(13.0f)).rounded(px(2.0f)).overflow_hidden()
                           .border_1().border_color(p.card_border).flex_shrink_0();
             fl.child(svg_image(svg).w(px(18.0f)).h(px(13.0f)));
             lock_trail.child(std::move(fl));
         }
-        lock_trail.child(text(std::string{region_label(sheet.locked_region)})
-                             .size(px(13.0f)).weight(FontWeight::Bold).color(p.accent).no_wrap());
-    } else {
-        lock_trail.child(text(std::string{tr("未启用", "Off")})
-                             .size(px(12.5f)).color(p.muted).no_wrap());
+        lock_trail.child(text(std::string{region_label(display_lock_reg)})
+                             .size(px(12.5f)).weight(FontWeight::Medium)
+                             .color(sheet.lock_region_enabled ? p.text : p.muted).no_wrap());
     }
-    lock_trail.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 14.0f));
+    lock_trail.child(w::switch_toggle("nf_lock_sw", 0, sheet.lock_region_enabled, p, toggle_lock));
     opt_card.child(w::setting_row(
-        "nf_lock_row", 1, tr("固定出口地区", "Fixed Exit Region"), {}, p,
-        into_any_element(std::move(lock_trail)),
-        [&ctx, &vm, locked = sheet.locked_region, sort_delay = (sheet.sort_mode == SortMode::Latency),
-         hide_to = sheet.hide_timeout]() {
-            RegionLockSheet rl;
-            rl.selected_region = locked;
-            rl.switch_mode = (vm.settings.region_lock_switch == RegionLockSwitchMode::AutoFastest) ? 1 : 0;
-            rl.exhausted_policy = (vm.settings.region_lock_exhausted == RegionLockExhaustedPolicy::FallbackOther) ? 1 : 0;
-            rl.sort_by_delay = sort_delay;
-            rl.hide_timeout = hide_to;
-            ctx.router.open_sheet(std::move(rl));
-            if (ctx.request_render) ctx.request_render();
-        },
-        true));
-    box.child(std::move(opt_card));
+        "nf_lock_row", 0, tr("锁定地区", "Lock Region"), {}, p,
+        into_any_element(std::move(lock_trail)), toggle_lock, false));
 
-    // Footer: Reset & Apply
-    auto foot = div().flex().flex_row().gap(px(10.0f)).w_full().pt(px(2.0f));
-    foot.child(wide_btn("nf_reset", 0, tr("重置", "Reset"), p.subtle, p.text, p.card_border, [&ctx]() {
+    auto toggle_strict = [&ctx]() {
         if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
-            s->search.clear();
-            s->region.clear();
-            s->sort_mode = SortMode::Default;
-            s->hide_timeout = false;
+            s->strict_block = !s->strict_block;
             if (ctx.request_render) ctx.request_render();
         }
-    }, std::nullopt, 1.0f));
-    foot.child(wide_btn("nf_apply", 1, tr("应用", "Apply"), p.accent, p.on_accent, p.accent,
-                        [&cbs, &ctx, sheet, cur_sort = vm.sort_mode]() {
+    };
+    opt_card.child(w::setting_row(
+        "nf_strict_row", 1, tr("严格阻断", "Strict Block"), {}, p,
+        w::switch_toggle("nf_strict_sw", 1, sheet.strict_block, p, toggle_strict),
+        toggle_strict, true));
+
+    auto toggle_hide = [&ctx]() {
+        if (auto* s = std::get_if<NodesFilterSheet>(&ctx.router.active_sheet)) {
+            s->hide_timeout = !s->hide_timeout;
+            if (ctx.request_render) ctx.request_render();
+        }
+    };
+    opt_card.child(w::setting_row(
+        "nf_hide_row", 2, tr("隐藏超时节点", "Hide Timeout"), {}, p,
+        w::switch_toggle("nf_hide_sw", 2, sheet.hide_timeout, p, toggle_hide),
+        toggle_hide, true));
+    box.child(std::move(opt_card));
+
+    // Full-width Done button (ART-AND-02)
+    auto foot = div().flex().flex_row().w_full().pt(px(2.0f));
+    foot.child(wide_btn("nf_apply", 1, tr("完成", "Done"), p.accent, p.on_accent, p.accent,
+                        [&cbs, &ctx, sheet, cur_sort = vm.sort_mode, display_lock_reg]() {
                             if (cbs.on_nodes_search_changed) cbs.on_nodes_search_changed(sheet.search);
                             if (cbs.on_set_region_filter) cbs.on_set_region_filter(sheet.region);
                             if (cbs.on_toggle_hide_timeout) cbs.on_toggle_hide_timeout(sheet.hide_timeout);
                             if (cbs.on_cycle_sort_mode && cur_sort != sheet.sort_mode) {
-                                // Cycle until matching target SortMode (Default -> Latency -> Name -> Default)
                                 auto next_sort = [](SortMode m) {
                                     if (m == SortMode::Default) return SortMode::Latency;
                                     if (m == SortMode::Latency) return SortMode::Name;
@@ -315,6 +331,15 @@ Div build_nodes_filter_sheet(
                                     m = next_sort(m);
                                 }
                             }
+                            if (cbs.on_set_region_lock_exhausted) {
+                                cbs.on_set_region_lock_exhausted(
+                                    sheet.strict_block ? RegionLockExhaustedPolicy::StrictBlock
+                                                       : RegionLockExhaustedPolicy::FallbackOther);
+                            }
+                            if (cbs.on_select_region_lock_apply) {
+                                const std::string target = sheet.lock_region_enabled ? display_lock_reg : std::string{};
+                                cbs.on_select_region_lock_apply(target);
+                            }
                             ctx.sort_nodes_by_delay = (sheet.sort_mode == SortMode::Latency);
                             ctx.hide_timeout_nodes = sheet.hide_timeout;
                             if (ctx.host.ui_action) {
@@ -323,8 +348,66 @@ Div build_nodes_filter_sheet(
                                     (ctx.sort_nodes_by_delay ? 1 : 0) | (sheet.hide_timeout ? 2 : 0));
                             }
                             close_sheet(ctx);
-                        }, std::nullopt, 1.55f));
+                        }, std::nullopt, 1.0f));
     box.child(std::move(foot));
+    return box;
+}
+
+// ART-AND-03 — 4-Item Connection Action Bottom Sheet
+Div build_connection_actions_sheet(
+    const ConnectionActionsSheet& sheet,
+    const ui::WorkbenchCallbacks& cbs,
+    MobileUiContext& ctx) {
+    const auto& p = ctx.palette;
+    auto box = div().flex().flex_col().w_full().gap(px(4.0f));
+
+    auto hdr = div().flex().flex_row().items_start().justify_between().gap(px(10.0f)).w_full().pb(px(6.0f));
+    auto hdr_txt = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
+    const std::string title = !sheet.app_label.empty()
+        ? sheet.app_label
+        : (!sheet.process.empty() ? sheet.process : std::string{tr("连接", "Connection")});
+    hdr_txt.child(text(title).size(px(16.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
+    if (!sheet.host.empty()) {
+        hdr_txt.child(text(sheet.host).font_family(p.font_mono).size(px(12.0f)).color(p.text_secondary).ellipsis());
+    }
+    hdr.child(std::move(hdr_txt));
+    auto close_btn = div().id("ca_close_btn").flex().items_center().justify_center()
+                         .w(px(30.0f)).h(px(30.0f)).rounded(px(15.0f)).bg(p.subtle).flex_shrink_0()
+                         .on_click([&ctx](const ClickEvent&, Window&, App&) { close_sheet(ctx); });
+    close_btn.child(ui::render_icon(ui::UiIcon::Close, p.text_secondary, 13.0f));
+    hdr.child(std::move(close_btn));
+    box.child(std::move(hdr));
+
+    box.child(action_row("ca_direct_app", 0, ui::UiIcon::Apps, tr("直连应用", "Direct App"), p,
+                         [&cbs, &ctx, proc = sheet.process]() {
+                             if (proc.empty()) {
+                                 if (ctx.host.show_toast) ctx.host.show_toast(tr("无可用应用信息", "No process name"));
+                             } else if (cbs.on_direct_app_from_connection) {
+                                 cbs.on_direct_app_from_connection(proc);
+                             }
+                             close_sheet(ctx);
+                         }, false, true));
+    box.child(action_row("ca_direct_domain", 1, ui::UiIcon::Globe, tr("直连域名", "Direct Domain"), p,
+                         [&cbs, &ctx, host = sheet.host]() {
+                             if (cbs.on_direct_domain_from_connection && !host.empty()) {
+                                 cbs.on_direct_domain_from_connection(host);
+                             }
+                             close_sheet(ctx);
+                         }, false, true));
+    box.child(action_row("ca_copy_target", 2, ui::UiIcon::Copy, tr("复制目标", "Copy Target"), p,
+                         [&cbs, &ctx, host = sheet.host]() {
+                             if (!host.empty()) {
+                                 if (ctx.host.copy_to_clipboard) ctx.host.copy_to_clipboard(host);
+                                 else if (cbs.on_copy_text) cbs.on_copy_text(host);
+                             }
+                             close_sheet(ctx);
+                         }, false, true));
+    box.child(action_row("ca_close_conn", 3, ui::UiIcon::Power, tr("关闭连接", "Close Connection"), p,
+                         [&cbs, &ctx, cid = sheet.conn_id]() {
+                             ctx.selected_conn_id.clear();
+                             if (cbs.on_close_connection && !cid.empty()) cbs.on_close_connection(cid);
+                             close_sheet(ctx);
+                         }, true, true));
     return box;
 }
 
@@ -356,7 +439,7 @@ Div build_import_sheet(const ImportProfileSheet& sheet, const ui::WorkbenchCallb
                         }));
 
     auto foot = div().flex().flex_row().gap(px(10.0f)).w_full().pt(px(4.0f));
-    foot.child(wide_btn("sheet_imp_qr", 0, tr("扫一扫", "Scan QR"), p.subtle, p.text, p.card_border,
+    foot.child(wide_btn("sheet_imp_qr", 0, tr("扫码导入", "Scan QR"), p.subtle, p.text, p.card_border,
                         [&ctx]() { if (ctx.host.ui_action) ctx.host.ui_action("scan", 0); }, ui::UiIcon::QrCode));
     foot.child(wide_btn("sheet_imp_go", 1, tr("立即导入"), p.accent, p.on_accent, p.accent,
                         [&cbs, &ctx, url = sheet.url, name = sheet.name]() {
@@ -598,6 +681,8 @@ AnyElement render_active_sheet(
             return w::bottom_sheet_backdrop("sheet_import", ctx.palette, ctx, scroll, dismiss, build_import_sheet(sheet, cbs, ctx));
         else if constexpr (std::is_same_v<T, NodesFilterSheet>)
             return w::bottom_sheet_backdrop("sheet_nodes_filter", ctx.palette, ctx, scroll, dismiss, build_nodes_filter_sheet(sheet, vm, cbs, ctx));
+        else if constexpr (std::is_same_v<T, ConnectionActionsSheet>)
+            return w::bottom_sheet_backdrop("sheet_conn_act", ctx.palette, ctx, scroll, dismiss, build_connection_actions_sheet(sheet, cbs, ctx));
         else if constexpr (std::is_same_v<T, RegionLockSheet>)
             return w::bottom_sheet_backdrop("sheet_region", ctx.palette, ctx, scroll, dismiss, build_region_lock_sheet(sheet, vm, cbs, ctx));
         else if constexpr (std::is_same_v<T, ProfileActionsSheet>)

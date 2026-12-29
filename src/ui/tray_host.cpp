@@ -1,4 +1,5 @@
 #include "cclash/ui/tray_host.hpp"
+#include "cclash/domain/text.hpp"
 
 #include <algorithm>
 #include <array>
@@ -35,17 +36,17 @@ std::vector<cbase::TrayMenuItem> build_tray_menu(const TrayStateSnapshot& snap) 
     std::vector<Item> items;
     items.reserve(12);
 
-    items.push_back(Item::action(kCmdOpen, zh ? "打开主界面" : "Open cclash", true));
+    items.push_back(Item::action(kCmdOpen, zh ? "打开 cclash" : "Open cclash", true));
     items.push_back(Item::separator());
     items.push_back(Item::check(kCmdSysProxy, zh ? "系统代理" : "System Proxy", snap.system_proxy));
-    items.push_back(Item::check(kCmdTun, zh ? "TUN 模式" : "TUN Mode", snap.tun_enabled));
+    items.push_back(Item::check(kCmdTun, "TUN", snap.tun_enabled));
     items.push_back(Item::separator());
     items.push_back(Item::radio(
-        kCmdModeRule, zh ? "规则模式" : "Rule Mode", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Rule));
+        kCmdModeRule, zh ? "规则" : "Rule", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Rule));
     items.push_back(Item::radio(
-        kCmdModeGlobal, zh ? "全局模式" : "Global Mode", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Global));
+        kCmdModeGlobal, zh ? "全局" : "Global", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Global));
     items.push_back(Item::radio(
-        kCmdModeDirect, zh ? "直连模式" : "Direct Mode", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Direct));
+        kCmdModeDirect, zh ? "直连" : "Direct", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Direct));
 
     std::vector<Item> node_items;
     const std::size_t count = std::min(snap.quick_nodes.size(), kMaxQuickNodes);
@@ -55,9 +56,10 @@ std::vector<cbase::TrayMenuItem> build_tray_menu(const TrayStateSnapshot& snap) 
         node_items.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
             const auto& n = snap.quick_nodes[i];
+            const std::string raw_label = n.label.empty() ? n.node_name : n.label;
             node_items.push_back(Item::check(
                 kCmdQuickNodeBase + static_cast<uint32_t>(i),
-                n.label.empty() ? n.node_name : n.label,
+                domain::normalize_china_display_name(raw_label),
                 n.active));
         }
     }

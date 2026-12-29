@@ -115,6 +115,9 @@ struct SanitizedName;
 [[nodiscard]] std::string truncate_utf8(std::string_view text, size_t max_bytes);
 
 [[nodiscard]] std::string classify_region(std::string_view raw_name);
+[[nodiscard]] std::string_view region_display_name(std::string_view code, bool is_zh) noexcept;
+// For display labels only. Keep the original name for all Mihomo lookups.
+[[nodiscard]] std::string normalize_china_display_name(std::string_view raw);
 [[nodiscard]] SanitizedName sanitize_display_name(std::string_view raw_name);
 [[nodiscard]] bool is_junk_info_node_name(std::string_view name) noexcept;
 [[nodiscard]] std::string extract_root_domain(std::string_view host);

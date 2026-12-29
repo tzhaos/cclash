@@ -1,6 +1,7 @@
 module;
 
 #include "cclash/domain/i18n.hpp"
+#include "cclash/domain/text.hpp"
 #include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
@@ -16,6 +17,45 @@ import cgui;
 import cgui.kit;
 
 namespace cclash::ui {
+
+UiIcon resolve_group_icon(std::string_view group_name, std::string_view group_type) noexcept {
+    using domain::icontains;
+    using domain::iequals;
+    auto any = [&](std::initializer_list<std::string_view> keywords) {
+        for (auto word : keywords) {
+            if (icontains(group_name, word) || iequals(group_type, word)) return true;
+        }
+        return false;
+    };
+    // Short tags must not match inside names such as "Taiwan" and "Canada".
+    auto tag = [&](std::string_view word) {
+        if (iequals(group_type, word)) return true;
+        auto letter = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); };
+        for (std::size_t i = 0; i + word.size() <= group_name.size(); ++i) {
+            const auto end = i + word.size();
+            if ((!i || !letter(group_name[i - 1])) && (end == group_name.size() || !letter(group_name[end])) &&
+                iequals(group_name.substr(i, word.size()), word)) return true;
+        }
+        return false;
+    };
+    if (any({"fallback", "故障转移", "容灾"})) return UiIcon::GroupFallback;
+    if (any({"auto", "url-test", "urltest", "自动"})) return UiIcon::Bolt;
+    if (any({"residential", "家宽", "住宅"})) return UiIcon::GroupResidential;
+    if (any({"streaming", "流媒体", "国际媒体", "netflix", "youtube", "disney", "media"})) return UiIcon::GroupStreaming;
+    if (any({"gaming", "游戏", "steam"})) return UiIcon::GroupGaming;
+    if (tag("ai") || any({"openai", "claude", "gemini", "gpt", "大模型"})) return UiIcon::GroupAi;
+    if (any({"social", "社交", "telegram", "电报", "twitter", "discord"})) return UiIcon::GroupSocial;
+    if (any({"dev", "开发", "github"})) return UiIcon::GroupDev;
+    if (any({"scholar", "学术"})) return UiIcon::GroupScholar;
+    if (any({"iplc", "iepl", "专线", "bgp"})) return UiIcon::GroupIplc;
+    if (any({"direct", "直连"})) return UiIcon::Direct;
+    if (tag("ad") || any({"reject", "adblock", "ads", "广告", "拦截"})) return UiIcon::ShieldBlock;
+    if (any({"microsoft", "微软"})) return UiIcon::GroupMicrosoft;
+    if (any({"apple", "苹果"})) return UiIcon::GroupApple;
+    if (any({"google", "谷歌"})) return UiIcon::GroupGoogle;
+    if (any({"final", "兜底", "漏网之鱼", "others"})) return UiIcon::GroupFinal;
+    return UiIcon::Nodes;
+}
 
 std::string_view icon_svg(UiIcon ic) noexcept {
     switch (ic) {
@@ -147,6 +187,38 @@ std::string_view icon_svg(UiIcon ic) noexcept {
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2.4"/><path d="M2 7.5 H14 M8 7.5 V13.5"/></svg>)svg";
         case UiIcon::Battery:
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="4.5" width="10.8" height="7" rx="1.6"/><path d="M14.2 6.6 V9.4 M5.5 6.8 V9.2 M8.2 6.8 V9.2"/></svg>)svg";
+        case UiIcon::GroupFallback:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 1.8 L17 4.6 V9 Q17 15 10 18.3 Q3 15 3 9 V4.6 Z M6.7 7.6 H13.2 L11.5 5.9 M13.2 11.1 H6.7 L8.4 12.8"/></svg>)svg";
+        case UiIcon::GroupResidential:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9 L10 2 18 9 M4 7.6 V17 H8 V12 H12 V17 H16 V7.6"/></svg>)svg";
+        case UiIcon::GroupIplc:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6 H17 L13 2.5 M18 14 H3 L7 17.5"/></svg>)svg";
+        case UiIcon::GroupStreaming:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3 H16 Q18 3 18 5 V13 Q18 15 16 15 H4 Q2 15 2 13 V5 Q2 3 4 3 Z M8.4 6.3 L12.8 9 8.4 11.7 Z M7 18 H13"/></svg>)svg";
+        case UiIcon::GroupGaming:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5 H14 C17 5 18 10 18.4 14 Q18.5 18 15.5 15.8 L13 13 H7 L4.5 15.8 Q1.5 18 1.6 14 C2 10 3 5 6 5 Z M5 9 H8 M6.5 7.5 V10.5 M12 9.8 H12.2 M14.3 8.1 H14.5"/></svg>)svg";
+        case UiIcon::GroupAi:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 1.8 Q11.2 8.8 18.2 10 Q11.2 11.2 10 18.2 Q8.8 11.2 1.8 10 Q8.8 8.8 10 1.8 Z"/></svg>)svg";
+        case UiIcon::GroupSocial:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3 H14 Q18 3 18 7 V11 Q18 15 14 15 H9 L4 18 V14.5 Q2 13.5 2 11 V7 Q2 3 6 3 Z M6 8 H14 M6 11 H11"/></svg>)svg";
+        case UiIcon::GroupDev:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 5.8 L1.5 10 5.5 14.2 M14.5 5.8 L18.5 10 14.5 14.2 M12 3 L8 17"/></svg>)svg";
+        case UiIcon::GroupScholar:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5 Q6 2 2 3.5 V15 Q6 13.5 10 16.5 Q14 13.5 18 15 V3.5 Q14 2 10 5 V16.5"/></svg>)svg";
+        case UiIcon::GroupMicrosoft:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3 H8.5 V8.5 H3 Z M11.5 3 H17 V8.5 H11.5 Z M3 11.5 H8.5 V17 H3 Z M11.5 11.5 H17 V17 H11.5 Z"/></svg>)svg";
+        case UiIcon::GroupApple:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 6.5 C3 2.7 1.5 10.5 5.8 16.5 Q7 18.4 10 17 Q13 18.4 14.5 16.4 L16.5 13 Q12 10.5 16 7 Q14 4.4 10 6.5 Z M10.5 4 Q11 1.8 13.5 1.8 Q13 4 10.5 4 Z"/></svg>)svg";
+        case UiIcon::GroupGoogle:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15.4 4.5 A7.7 7.7 0 1 0 17.55 9.2 H10 V12 H14.2 A4.7 4.7 0 1 1 13.3 6.6 Z"/></svg>)svg";
+        case UiIcon::GroupFinal:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10 A8 8 0 1 1 2 10 A8 8 0 1 1 18 10 Z M13.8 6.2 L11.5 11.5 6.2 13.8 8.5 8.5 Z"/></svg>)svg";
+        case UiIcon::Lock:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8 V6 A5 5 0 0 1 15 6 V8 M4 8 H16 Q18 8 18 10 V16 Q18 18 16 18 H4 Q2 18 2 16 V10 Q2 8 4 8 Z M10 12 V14"/></svg>)svg";
+        case UiIcon::Command:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7 H4.5 A2.5 2.5 0 1 1 7 4.5 V15.5 A2.5 2.5 0 1 1 4.5 13 H15.5 A2.5 2.5 0 1 1 13 15.5 V4.5 A2.5 2.5 0 1 1 15.5 7 Z"/></svg>)svg";
+        case UiIcon::PhoneTransfer:
+            return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5 V4 Q12 2 10 2 H4 Q2 2 2 4 V16 Q2 18 4 18 H10 Q12 18 12 16 V15 M6 15 H8 M8 10 H18 M15 7 L18 10 15 13"/></svg>)svg";
         case UiIcon::Palette:
             return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#FFFFFF" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 A5.8 5.8 0 1 0 9.6 13.6 C10.4 13.4 10.6 12.6 10.2 11.9 C9.8 11.3 10.2 10.5 11.0 10.5 H12.2 A2.4 2.4 0 0 0 14.5 7.9 A5.8 5.8 0 0 0 8 2.2 Z"/><circle cx="5.4" cy="6.8" r="0.7" fill="#FFFFFF" stroke="none"/><circle cx="7.8" cy="5.0" r="0.7" fill="#FFFFFF" stroke="none"/><circle cx="10.4" cy="6.2" r="0.7" fill="#FFFFFF" stroke="none"/></svg>)svg";
     }
@@ -154,6 +226,28 @@ std::string_view icon_svg(UiIcon ic) noexcept {
 }
 
 std::string_view flag_svg(std::string_view code) noexcept {
+    if (code == "EU") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20"><rect width="30" height="20" fill="#003399"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M15.00 3.00l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M18.00 3.80l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M20.20 6.00l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M21.00 9.00l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M20.20 12.00l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M18.00 14.20l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M15.00 15.00l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M12.00 14.20l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M9.80 12.00l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M9.00 9.00l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M9.80 6.00l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                R"svg(<path fill="#FFCC00" d="M12.00 3.80l.25.66.7.03-.55.44.19.68-.59-.38-.59.38.19-.68-.55-.44.7-.03Z"/>)svg"
+                "</svg>";
+    }
+    if (code == "PL") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20"><rect width="30" height="20" fill="#FFFFFF"/><rect y="10" width="30" height="10" fill="#DC143C"/></svg>)svg";
+    }
+    if (code == "AE") {
+        return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 20"><rect width="30" height="20" fill="#FFFFFF"/><rect width="30" height="6.667" fill="#009639"/><rect y="13.333" width="30" height="6.667" fill="#101010"/><rect width="7.5" height="20" fill="#EF3340"/></svg>)svg";
+    }
     if (code == "HK") {
         return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 13"><rect width="18" height="13" fill="#DE2910"/><circle cx="9" cy="4.0" r="1.5" fill="#FFFFFF"/><circle cx="11.4" cy="5.7" r="1.5" fill="#FFFFFF"/><circle cx="10.5" cy="8.5" r="1.5" fill="#FFFFFF"/><circle cx="7.5" cy="8.5" r="1.5" fill="#FFFFFF"/><circle cx="6.6" cy="5.7" r="1.5" fill="#FFFFFF"/><circle cx="9" cy="6.5" r="0.9" fill="#DE2910"/></svg>)svg";
     }

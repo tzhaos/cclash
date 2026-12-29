@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -45,6 +46,7 @@ struct HandlesState {
     cgui::Entity<cgui::kit::InputState> dns_dom_input{};
     cgui::Entity<cgui::kit::InputState> dns_ovs_input{};
     cgui::Entity<cgui::kit::InputState> dns_fakeip_input{};
+    cgui::Entity<cgui::kit::InputState> command_palette_input{};
 
     cgui::ScrollHandle nodes_rail_scroll{};
     cgui::ScrollHandle nodes_grid_scroll{};
@@ -71,9 +73,13 @@ struct HandlesState {
     cgui::ScrollHandle sync_scroll{};
     cgui::ScrollHandle ext_import_scroll{};
     cgui::ScrollHandle update_notes_scroll{};
+    cgui::ScrollHandle region_lock_dropdown_scroll{};
 
     bool endpoint_popover_open = false;
-    bool settings_outline_hovered = false;
+    bool command_palette_open = false;
+    bool region_lock_popover_open = false;
+    bool region_lock_dropdown_open = false;
+    std::uint8_t settings_section = 0; // 0: General, 1: Network & Proxy, 2: DNS, 3: Sync, 4: Advanced
     float pointer_x = 0.0f;
     float pointer_y = 0.0f;
     bool sidebar_edge_hovered = false;

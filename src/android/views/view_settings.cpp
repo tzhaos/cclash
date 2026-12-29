@@ -75,8 +75,12 @@ std::string per_app_summary(const ui::WorkbenchState& vm) {
     const std::uint32_t cnt = vm.settings.tun_scope_count > 0
                                   ? vm.settings.tun_scope_count
                                   : static_cast<std::uint32_t>(vm.tun_scope_entries.size());
-    if (vm.settings.tun_scope_mode == TunScopeMode::Whitelist) return std::string{tr("白名单")} + " · " + std::to_string(cnt);
-    if (vm.settings.tun_scope_mode == TunScopeMode::Blacklist) return std::string{tr("黑名单")} + " · " + std::to_string(cnt);
+    if (vm.settings.tun_scope_mode == TunScopeMode::Whitelist) {
+        return std::to_string(cnt) + " " + std::string{tr("个代理", "proxied")};
+    }
+    if (vm.settings.tun_scope_mode == TunScopeMode::Blacklist) {
+        return std::to_string(cnt) + " " + std::string{tr("个直连", "direct")};
+    }
     return std::string{tr("全部应用", "All Apps")};
 }
 
@@ -92,7 +96,7 @@ AnyElement grouped_icon_row(
     std::function<void()> on_click,
     bool top_divider) {
     auto row = div().id(id, key).flex().flex_row().items_center().justify_between()
-                   .gap(px(12.0f)).w_full().py(px(10.5f));
+                   .gap(px(12.0f)).w_full().py(px(8.5f));
     if (top_divider) row.border_t_1().border_color(p.divider);
     if (on_click) {
         row.active([](StyleRefinement& s) { s.opacity(0.75f); })
@@ -179,26 +183,26 @@ AnyElement build_update_card(const ui::WorkbenchState& vm, const ui::WorkbenchCa
 
 } // namespace
 
-// Artboard 06 — Clean 3-Group Grouped Settings List (ZERO 2x2 tile wall, ZERO 4-button strip!)
+// ART-AND-03 — Quiet Grouped Settings List
 AnyElement render_settings_tab(
     const ui::WorkbenchState& vm, const ui::WorkbenchCallbacks& /*cbs*/, MobileUiContext& ctx) {
     const auto& p = ctx.palette;
     auto root = div().flex().flex_col().flex_1().w_full().min_w_0().overflow_hidden().bg(p.canvas);
 
     const std::string kernel_ver = vm.kernel_version.empty()
-        ? (vm.settings.kernel_version.empty() ? std::string{"cproxy 1.0.0"} : vm.settings.kernel_version)
+        ? (vm.settings.kernel_version.empty() ? std::string{"Mihomo v1.19.36"} : vm.settings.kernel_version)
         : vm.kernel_version;
-    root.child(w::tab_header(
-        tr("设置"), p, ctx.safe_top,
-        w::status_badge(kernel_ver, p.subtle, p.text_secondary, p.card_border),
-        false));
+    const std::string app_ver = vm.settings.app_version.empty()
+        ? std::string{"cclash v0.2.4"}
+        : vm.settings.app_version;
+    root.child(w::tab_header(tr("设置", "Settings"), p, ctx.safe_top, std::nullopt, false));
 
     auto& scroll = ctx.router.scroll_for(MobileRouter::route_key_for_tab(MainTab::Settings));
     auto body = div().id("settings_scroll").flex().flex_col().flex_1().w_full().min_w_0()
                     .overflow_y_scroll().track_scroll(scroll).show_scrollbar(false)
                     .px(px(16.0f)).pt(px(4.0f)).pb(px(18.0f));
 
-    auto inner = div().flex().flex_col().w_full().gap(px(12.0f))
+    auto inner = div().flex().flex_col().w_full().gap(px(8.0f))
                      .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
 
     // Group 1: 核心管理 (订阅管理 · 分应用代理 · 分流规则)
@@ -232,8 +236,7 @@ AnyElement render_settings_tab(
         }, true));
 
     const std::string rules_val = std::to_string(vm.rule_packs.size()) + " " +
-        std::string{tr("组内置", "built-in")} + " · " +
-        std::string{vm.builtin_rules_enabled ? tr("已启用", "On") : tr("已停用", "Off")};
+        std::string{tr("组内置", "built-in")};
     core_card.child(grouped_icon_row(
         "set_row_rules", 2,
         into_any_element(ui::render_icon(ui::UiIcon::Rules, p.success, 17.0f)), p.success_bg,
@@ -242,8 +245,8 @@ AnyElement render_settings_tab(
         [&ctx]() { ctx.navigate_subpage(SubPage::Rules); }, true));
     inner.child(std::move(core_card));
 
-    // Group 2: 外观与语言 (外观 inline animated 3-segment · 语言与强调色)
-    inner.child(w::section_title(tr("外观与语言", "Appearance & Language"), p));
+    // Group 2: 个性化 (外观 · 语言)
+    inner.child(w::section_title(tr("个性化", "Personalization"), p));
     auto app_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
 
     const std::array<std::string_view, 3> theme_labels{{
@@ -267,53 +270,57 @@ AnyElement render_settings_tab(
     app_card.child(grouped_icon_row(
         "set_row_appear", 0,
         into_any_element(ui::render_icon(ui::UiIcon::Palette, p.accent, 17.0f)), p.accent_soft,
-        tr("外观", "Theme"), {},
+        tr("外观", "Appearance"), {},
         into_any_element(std::move(theme_seg_wrap)), p, {}, false));
 
-    const std::uint32_t cur_hex = ctx.accent_hex == 0 ? kDefaultAccentHex : ctx.accent_hex;
-    const std::string lang_accent_val =
-        std::string{i18n::is_zh() ? "简体中文" : "English"} + " · " + std::string{accent_name(cur_hex)};
+    const std::string_view lang_val = i18n::is_zh() ? "简体中文" : "English";
     app_card.child(grouped_icon_row(
         "set_row_lang_accent", 1,
         into_any_element(ui::render_icon(ui::UiIcon::Globe, p.accent, 17.0f)), p.accent_soft,
-        tr("语言与强调色", "Language & Accent"), {},
-        text_chevron(lang_accent_val, p, hex(cur_hex)), p,
+        tr("语言", "Language"), {},
+        text_chevron(lang_val, p), p,
         [&ctx]() { ctx.navigate_subpage(SubPage::Appearance); }, true));
     inner.child(std::move(app_card));
 
-    // Group 3: 工具与高级 (流量统计与连接 · 诊断与日志 · 高级设置)
-    inner.child(w::section_title(tr("工具与高级", "Tools & Advanced"), p));
+    // Group 3: 工具 (实时连接 · 网络诊断 · 配置同步 · 高级设置)
+    inner.child(w::section_title(tr("工具", "Tools"), p));
     auto tools_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
 
-    const std::string stats_sub = std::string{tr("累计")} + " " + vm.total_traffic + " · " +
-        std::to_string(vm.active_connections_count) + " " + std::string{tr("连接")};
+    const std::string conn_val = std::to_string(vm.active_connections_count) + " " + std::string{tr("个", "")};
     tools_card.child(grouped_icon_row(
         "set_row_stats", 0,
         into_any_element(ui::render_icon(ui::UiIcon::Stats, p.accent, 17.0f)), p.accent_soft,
-        tr("流量统计与连接", "Traffic & Connections"), stats_sub,
-        into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)), p,
-        [&ctx]() { ctx.navigate_subpage(SubPage::Stats); }, false));
+        tr("实时连接", "Connections"), {},
+        text_chevron(conn_val, p), p,
+        [&ctx]() { ctx.navigate_subpage(SubPage::Connections); }, false));
 
     tools_card.child(grouped_icon_row(
         "set_row_diag", 1,
         into_any_element(ui::render_icon(ui::UiIcon::Diagnostics, p.success, 17.0f)), p.success_bg,
-        tr("诊断与日志", "Diagnostics & Logs"),
-        tr("连通性检测与内核日志", "Link checks, website probe & logs"),
+        tr("网络诊断", "Diagnostics"), {},
         into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)), p,
         [&ctx]() { ctx.navigate_subpage(SubPage::DiagnosticsLogs); }, true));
 
+    const std::string_view sync_val = vm.sync_page.connected ? tr("WebDAV", "WebDAV")
+                                      : (vm.sync_page.configured ? tr("WebDAV", "WebDAV") : tr("未配置", "Off"));
     tools_card.child(grouped_icon_row(
-        "set_row_adv", 2,
+        "set_row_sync", 2,
+        into_any_element(ui::render_icon(ui::UiIcon::Sync, p.text_secondary, 17.0f)), p.subtle,
+        tr("配置同步", "Config Sync"), {},
+        text_chevron(sync_val, p), p,
+        [&ctx]() { ctx.navigate_subpage(SubPage::Sync); }, true));
+
+    tools_card.child(grouped_icon_row(
+        "set_row_adv", 3,
         w::render_sliders_icon(p.text_secondary, 17.0f), p.subtle,
-        tr("高级设置", "Advanced Settings"),
-        tr("DNS · 同步 · 固定地区 · 内核", "DNS · Sync · Region Lock · Core"),
+        tr("高级设置", "Advanced"), {},
         into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)), p,
         [&ctx]() { ctx.navigate_subpage(SubPage::AdvancedNetwork); }, true));
     inner.child(std::move(tools_card));
 
-    // Centered footer caption
-    auto footer = div().flex().items_center().justify_center().w_full().pt(px(6.0f)).pb(px(12.0f));
-    footer.child(text(vm.settings.app_version + " · " + kernel_ver)
+    // Quiet centered footer caption: cclash v0.2.4 · Mihomo v1.19.36
+    auto footer = div().flex().items_center().justify_center().w_full().pt(px(8.0f)).pb(px(12.0f));
+    footer.child(text(app_ver + " · " + kernel_ver)
                      .size(px(12.0f)).color(p.muted));
     inner.child(std::move(footer));
 
@@ -336,7 +343,7 @@ AnyElement render_system_integration_subpage(
                     .overflow_y_scroll().track_scroll(scroll).show_scrollbar(false)
                     .px(px(16.0f)).pt(px(10.0f)).pb(px(18.0f));
 
-    auto inner = div().flex().flex_col().w_full().gap(px(12.0f))
+    auto inner = div().flex().flex_col().w_full().gap(px(8.0f))
                      .paint_offset({px(0.0f), px(ctx.overscroll_y_dp)});
 
     // 1. Language

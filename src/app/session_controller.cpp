@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <format>
@@ -22,6 +23,7 @@
 #include "cbase/os.hpp"
 #include "cclash/domain/i18n.hpp"
 #include "cclash/domain/rules.hpp"
+#include "cclash/domain/terms.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/domain/types.hpp"
 #include "cclash/engine/clash_importer.hpp"
@@ -31,6 +33,7 @@
 #include "cclash/engine/favicon_cache.hpp"
 #include "cclash/engine/kernel_engine.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
+#include "cclash/engine/lan_qr_sync.hpp"
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/engine/quota_monitor.hpp"
 #include "cclash/engine/sync_snapshots.hpp"
@@ -78,6 +81,110 @@ int64_t current_unix_secs() noexcept {
         .count();
 }
 
+std::string strip_host_port_and_brackets(std::string_view raw) {
+    std::string_view s = trim_sv(raw);
+    if (s.empty()) return {};
+    if (const auto scheme = s.find("://"); scheme != std::string_view::npos) {
+        s.remove_prefix(scheme + 3u);
+    }
+    if (const auto path = s.find_first_of("/?#"); path != std::string_view::npos) {
+        s = s.substr(0, path);
+    }
+    if (const auto at = s.rfind('@'); at != std::string_view::npos) {
+        s.remove_prefix(at + 1u);
+    }
+    if (!s.empty() && s.front() == '[') {
+        if (const auto rb = s.find(']'); rb != std::string_view::npos) {
+            s = s.substr(1u, rb - 1u);
+        }
+    } else if (const auto first_colon = s.find(':');
+               first_colon != std::string_view::npos && first_colon == s.rfind(':')) {
+        const std::string_view port_part = s.substr(first_colon + 1u);
+        const bool all_digits = !port_part.empty() &&
+                                std::all_of(port_part.begin(), port_part.end(), [](char c) {
+                                    return c >= '0' && c <= '9';
+                                });
+        if (all_digits) {
+            s = s.substr(0, first_colon);
+        }
+    }
+    while (!s.empty() && s.back() == '.') s.remove_suffix(1u);
+    return trim_copy(s);
+}
+
+bool domain_matches_suffix(std::string_view host, std::string_view suffix) noexcept {
+    while (!suffix.empty() && suffix.front() == '.') suffix.remove_prefix(1u);
+    if (host.empty() || suffix.empty()) return false;
+    if (iequals(host, suffix)) return true;
+    return host.size() > suffix.size() &&
+           host[host.size() - suffix.size() - 1u] == '.' &&
+           iends_with(host, suffix);
+}
+
+bool match_ipv4_cidr(const std::array<uint8_t, 4>& ip, std::string_view cidr) noexcept {
+    cidr = trim_sv(cidr);
+    const auto slash = cidr.find('/');
+    if (slash == std::string_view::npos) {
+        std::array<uint8_t, 4> exact{};
+        return parse_ipv4(cidr, exact) && exact == ip;
+    }
+    std::array<uint8_t, 4> net{};
+    if (!parse_ipv4(cidr.substr(0, slash), net)) return false;
+    const std::string_view pfx_sv = trim_sv(cidr.substr(slash + 1u));
+    uint32_t prefix = 0;
+    const auto [ptr, ec] = std::from_chars(pfx_sv.data(), pfx_sv.data() + pfx_sv.size(), prefix);
+    if (ec != std::errc() || ptr != pfx_sv.data() + pfx_sv.size() || prefix > 32u) return false;
+    if (prefix == 0u) return true;
+    const auto to_u32 = [](const std::array<uint8_t, 4>& o) noexcept -> uint32_t {
+        return (static_cast<uint32_t>(o[0]) << 24u) |
+               (static_cast<uint32_t>(o[1]) << 16u) |
+               (static_cast<uint32_t>(o[2]) << 8u) |
+               static_cast<uint32_t>(o[3]);
+    };
+    const uint32_t mask = (prefix == 32u) ? 0xFFFFFFFFu : (~0u << (32u - prefix));
+    return (to_u32(ip) & mask) == (to_u32(net) & mask);
+}
+
+bool match_route_rule(
+    std::string_view rule_type,
+    std::string_view payload,
+    std::string_view query_raw,
+    std::string_view query_host,
+    bool is_ipv4,
+    const std::array<uint8_t, 4>& ipv4_octets) noexcept {
+    rule_type = trim_sv(rule_type);
+    payload = trim_sv(payload);
+    if (iequals(rule_type, "MATCH")) return true;
+    if (payload.empty()) return false;
+    if (iequals(rule_type, "DOMAIN")) {
+        return !query_host.empty() && iequals(query_host, payload);
+    }
+    if (iequals(rule_type, "DOMAIN-SUFFIX")) {
+        return domain_matches_suffix(query_host, payload);
+    }
+    if (iequals(rule_type, "DOMAIN-KEYWORD")) {
+        return !query_host.empty() && icontains(query_host, payload);
+    }
+    if (iequals(rule_type, "PROCESS-NAME")) {
+        return !query_raw.empty() && iequals(query_raw, payload);
+    }
+    if (iequals(rule_type, "IP-CIDR")) {
+        return is_ipv4 && match_ipv4_cidr(ipv4_octets, payload);
+    }
+    return false;
+}
+
+std::string format_route_display_rule(
+    std::string_view rule_type,
+    std::string_view payload,
+    bool loc_zh) {
+    const std::string_view dt = display_rule_type(rule_type, loc_zh);
+    if (payload.empty() || iequals(rule_type, "MATCH")) {
+        return std::string(dt);
+    }
+    return std::format("{} · {}", dt, display_rule_payload(rule_type, payload, loc_zh));
+}
+
 #ifndef _WIN32
 class NullPlatformHost final : public PlatformHost {
 public:
@@ -87,7 +194,7 @@ public:
     std::string_view update_asset_suffix() const noexcept override { return "android-arm64-v8a.apk"; }
     std::filesystem::path data_dir() const override {
         static const cbase::AppIdentity kId{
-            "cclash", "cclash", "ArtCraft", "0.2.3",
+            "cclash", "cclash", "ArtCraft", "0.2.4",
             "cclash", "cclash-setup", "cclash", "portable.txt",
             cbase::AppIdentity::make_magic("CCSETUP2")};
         return cbase::resolve_app_data_dir(kId);
@@ -170,6 +277,8 @@ struct SessionController::Impl {
     std::string onboarding_imported_name;
     std::atomic<bool> update_cancel{false};
     std::atomic<uint32_t> consecutive_proxy_failures{0};
+    std::unique_ptr<LanQrTransferServer> lan_qr_server;
+    std::atomic<std::uint64_t> lan_qr_seq{0};
 
     SubscriptionMonitors monitors;
     TrafficStatsEngine traffic_stats;
@@ -283,6 +392,7 @@ struct SessionController::Impl {
         }
 
         set_ui_lang(settings.language);
+        core_exe = host->core_exe_path(data_dir, settings.core_path);
 
         ProfileStore store(data_dir);
         if (auto list = store.list()) {
@@ -952,6 +1062,11 @@ struct SessionController::Impl {
             }
             schedule_ui_sync();
 
+            if (!exe_path || exe_path->empty()) {
+                exe_path = host->core_exe_path(dir, st_copy.core_path);
+                std::lock_guard lk(mu);
+                core_exe = exe_path;
+            }
             ensure_bundled_geodata_seeded(exe_path.value_or(std::filesystem::path{}), dir);
             stop_ws_streams();
             if (using_tun_service) {
@@ -999,6 +1114,7 @@ struct SessionController::Impl {
                 }
                 KernelStartRequest start_req;
                 start_req.data_dir = dir;
+                start_req.core_exe = exe_path;
                 start_req.profile_yaml = bundle.primary_yaml;
                 start_req.settings = st_copy;
                 start_req.extra_sources = bundle.extra_sources;
@@ -1233,9 +1349,11 @@ struct SessionController::Impl {
 
             const auto bundle = gather_active_yaml_bundle();
 
-            if (run_canary && st_copy.preflight_canary_enabled && exe) {
+            if (run_canary && st_copy.preflight_canary_enabled) {
+                if (!exe || exe->empty()) exe = host->core_exe_path(dir, st_copy.core_path);
                 const auto report = run_shadow_canary_probe(
-                    *exe, dir, bundle.primary_yaml, st_copy, bundle.extra_sources, !options.isolated);
+                    exe.value_or(std::filesystem::path{}), dir, bundle.primary_yaml, st_copy,
+                    bundle.extra_sources, !options.isolated);
                 const bool blocked =
                     !report.syntax_ok || (!report.host_offline && !report.proxy_ok && !report.failure_reason.empty());
                 if (blocked) {
@@ -1497,7 +1615,17 @@ struct SessionController::Impl {
                 }
             }
             if (close_old) {
-                (void)kernel.close_all_connections();
+                if (auto conns = kernel.query_connections()) {
+                    for (const auto& c : conns->connections) {
+                        const bool in_group = std::any_of(
+                            c.chains.begin(),
+                            c.chains.end(),
+                            [&](const std::string& ch) { return ch == group; });
+                        if (in_group) {
+                            (void)kernel.close_connection(c.id);
+                        }
+                    }
+                }
             }
             if (auto snap = kernel.query_proxies()) {
                 std::lock_guard lk(mu);
@@ -1922,10 +2050,12 @@ struct SessionController::Impl {
             }
 
             bool need_restart = false;
+            bool complete_onboarding = false;
             {
                 std::lock_guard lk(mu);
                 if (auto list = store.list()) profiles = std::move(*list);
                 onboarding_imported_name = res->name;
+                complete_onboarding = !settings.onboarding_completed;
                 const bool active_exists =
                     settings.active_profile_id &&
                     std::any_of(profiles.begin(), profiles.end(), [&](const ProfileEntry& p) {
@@ -1939,7 +2069,11 @@ struct SessionController::Impl {
                 persist_settings_locked();
                 rebuild_vm_static_locked();
             }
-            schedule_ui_sync();
+            if (complete_onboarding) {
+                finish_onboarding();
+            } else {
+                schedule_ui_sync();
+            }
             show_toast(std::format("{}{}", tr("已导入订阅：", "Imported profile: "), res->name), false);
             if (need_restart) start_core_async(true);
         });
@@ -2823,10 +2957,216 @@ struct SessionController::Impl {
         });
     }
 
+    void stop_lan_qr_transfer() {
+        lan_qr_seq.fetch_add(1, std::memory_order_acq_rel);
+        std::unique_ptr<LanQrTransferServer> old_server;
+        {
+            std::lock_guard lk(mu);
+            old_server = std::move(lan_qr_server);
+            vm.lan_qr.active = false;
+            vm.lan_qr.remaining_secs = 0;
+        }
+        if (old_server) old_server->stop();
+        schedule_ui_sync();
+    }
+
+    void schedule_lan_qr_tick(std::uint64_t seq) {
+        if (!bridge.post_to_ui || !bridge.schedule_ui_timer) return;
+        bridge.post_to_ui([this, alive_tok = alive, seq]() {
+            if (!alive_tok->load(std::memory_order_acquire) ||
+                shutting_down.load(std::memory_order_acquire) ||
+                lan_qr_seq.load(std::memory_order_acquire) != seq) {
+                return;
+            }
+            bridge.schedule_ui_timer(1000u, [this, alive_tok, seq]() {
+                if (!alive_tok->load(std::memory_order_acquire) ||
+                    shutting_down.load(std::memory_order_acquire) ||
+                    lan_qr_seq.load(std::memory_order_acquire) != seq) {
+                    return;
+                }
+                bool keep_ticking = false;
+                std::unique_ptr<LanQrTransferServer> to_stop;
+                {
+                    std::lock_guard lk(mu);
+                    if (!lan_qr_server || vm.modal.kind != UiModalKind::LanQrTransfer) {
+                        to_stop = std::move(lan_qr_server);
+                        vm.lan_qr.active = false;
+                        vm.lan_qr.remaining_secs = 0;
+                    } else {
+                        const bool done = lan_qr_server->consumed();
+                        const int rem = lan_qr_server->remaining_secs();
+                        vm.lan_qr.consumed = done;
+                        vm.lan_qr.remaining_secs = rem;
+                        if (done || rem <= 0) {
+                            to_stop = std::move(lan_qr_server);
+                            vm.lan_qr.active = false;
+                        } else {
+                            keep_ticking = true;
+                        }
+                    }
+                }
+                if (to_stop) to_stop->stop();
+                schedule_ui_sync();
+                if (keep_ticking) {
+                    schedule_lan_qr_tick(seq);
+                }
+            });
+        });
+    }
+
+    void start_lan_qr_transfer_async() {
+        const std::uint64_t seq = lan_qr_seq.fetch_add(1, std::memory_order_acq_rel) + 1u;
+        std::unique_ptr<LanQrTransferServer> prev_server;
+        AppSettings st_copy;
+        std::filesystem::path dir;
+        {
+            std::lock_guard lk(mu);
+            prev_server = std::move(lan_qr_server);
+            st_copy = settings;
+            dir = data_dir;
+            vm.lan_qr = UiLanQrState{};
+            vm.modal = UiModalState{UiModalKind::LanQrTransfer};
+        }
+        if (prev_server) prev_server->stop();
+        schedule_ui_sync();
+
+        pool.post([this, alive_tok = alive, seq, st_copy = std::move(st_copy), dir = std::move(dir)]() {
+            if (!alive_tok->load(std::memory_order_acquire) ||
+                lan_qr_seq.load(std::memory_order_acquire) != seq) {
+                return;
+            }
+            auto fail = [&](std::string msg) {
+                if (lan_qr_seq.load(std::memory_order_acquire) == seq) {
+                    {
+                        std::lock_guard lk(mu);
+                        vm.lan_qr.active = false;
+                        vm.lan_qr.error_text = msg;
+                    }
+                    schedule_ui_sync();
+                    show_toast(std::move(msg), true, 4500);
+                }
+            };
+
+            auto zip = build_portable_sync_zip_bytes(dir, st_copy);
+            if (!zip) { fail(zip.error()); return; }
+            auto key = random_transfer_key();
+            if (!key) { fail(key.error()); return; }
+            auto encrypted = encrypt_aes256_gcm(*zip, *key);
+            if (!encrypted) { fail(encrypted.error()); return; }
+
+            auto server = std::make_unique<LanQrTransferServer>();
+            if (auto started = server->start(std::move(*encrypted), *key); !started) {
+                fail(started.error());
+                return;
+            }
+            auto qr = encode_qr_matrix(server->uri());
+            if (!qr) {
+                server->stop();
+                fail(qr.error());
+                return;
+            }
+
+            if (!alive_tok->load(std::memory_order_acquire) ||
+                shutting_down.load(std::memory_order_acquire) ||
+                lan_qr_seq.load(std::memory_order_acquire) != seq) {
+                server->stop();
+                return;
+            }
+
+            bool attached = false;
+            {
+                std::lock_guard lk(mu);
+                if (lan_qr_seq.load(std::memory_order_acquire) == seq &&
+                    vm.modal.kind == UiModalKind::LanQrTransfer) {
+                    vm.lan_qr.active = true;
+                    vm.lan_qr.uri = std::string(server->uri());
+                    vm.lan_qr.host_label = std::string(server->host_label());
+                    vm.lan_qr.remaining_secs = server->remaining_secs();
+                    vm.lan_qr.qr_size = qr->size;
+                    vm.lan_qr.qr_modules = std::move(qr->modules);
+                    vm.lan_qr.consumed = false;
+                    vm.lan_qr.error_text.clear();
+                    lan_qr_server = std::move(server);
+                    attached = true;
+                }
+            }
+            if (!attached) {
+                server->stop();
+                return;
+            }
+            schedule_ui_sync();
+            schedule_lan_qr_tick(seq);
+        });
+    }
+
+    void import_lan_qr_zip_bytes_async(std::vector<std::uint8_t> zip_bytes) {
+        if (zip_bytes.empty()) {
+            show_toast(std::string(tr("同步数据为空", "Sync payload is empty")), true);
+            return;
+        }
+        pool.post([this, alive_tok = alive, zip_bytes = std::move(zip_bytes)]() {
+            if (!alive_tok->load(std::memory_order_acquire)) return;
+            AppSettings st_copy;
+            std::filesystem::path dir;
+            std::optional<std::filesystem::path> exe;
+            bool was_running = false;
+            {
+                std::lock_guard lk(mu);
+                st_copy = settings;
+                dir = data_dir;
+                exe = core_exe;
+                was_running = vm.core_running;
+            }
+            auto applied = apply_sync_zip_bytes(dir, zip_bytes, st_copy, exe);
+            if (!applied) {
+                show_toast(applied.error(), true, 4500);
+                return;
+            }
+            bool has_profiles = false;
+            {
+                std::lock_guard lk(mu);
+                settings = std::move(*applied);
+                set_ui_lang(settings.language);
+                ProfileStore store(dir);
+                if (auto list = store.list()) profiles = std::move(*list);
+                if (settings.active_profile_id) {
+                    const bool exists = std::any_of(profiles.begin(), profiles.end(), [&](const ProfileEntry& p) {
+                        return p.id == *settings.active_profile_id;
+                    });
+                    if (!exists) settings.active_profile_id.reset();
+                }
+                if (!settings.active_profile_id && !profiles.empty()) {
+                    settings.active_profile_id = profiles.front().id;
+                }
+                has_profiles = !profiles.empty();
+                refresh_active_yaml_cache_locked();
+                refresh_sync_snapshots_locked();
+                persist_settings_locked(false);
+                rebuild_vm_static_locked();
+            }
+            schedule_ui_sync();
+            if (was_running) {
+                hot_reload_core_async(true, true);
+            } else if (has_profiles) {
+                start_core_async(true);
+            }
+            show_toast(std::string(tr("已通过局域网扫码导入配置", "Imported config via LAN QR transfer")), false);
+        });
+    }
+
     void shutdown() {
         if (shutting_down.exchange(true, std::memory_order_acq_rel)) return;
         alive->store(false, std::memory_order_release);
         update_cancel.store(true, std::memory_order_release);
+        lan_qr_seq.fetch_add(1, std::memory_order_acq_rel);
+        {
+            std::unique_ptr<LanQrTransferServer> old_server;
+            {
+                std::lock_guard lk(mu);
+                old_server = std::move(lan_qr_server);
+            }
+            if (old_server) old_server->stop();
+        }
 
         monitors.stop();
         stop_ws_streams();
@@ -3492,10 +3832,12 @@ struct SessionController::Impl {
                     return;
                 }
                 bool need_restart = false;
+                bool complete_onboarding = false;
                 {
                     std::lock_guard lk(mu);
                     if (auto list = store.list()) profiles = std::move(*list);
                     onboarding_imported_name = res->name;
+                    complete_onboarding = !settings.onboarding_completed;
                     const bool active_exists =
                         settings.active_profile_id &&
                         std::any_of(profiles.begin(), profiles.end(), [&](const ProfileEntry& p) {
@@ -3509,7 +3851,11 @@ struct SessionController::Impl {
                     persist_settings_locked();
                     rebuild_vm_static_locked();
                 }
-                schedule_ui_sync();
+                if (complete_onboarding) {
+                    finish_onboarding();
+                } else {
+                    schedule_ui_sync();
+                }
                 show_toast(std::format("{}{}", tr("已导入本地配置：", "Imported local profile: "), res->name), false);
                 if (need_restart) start_core_async(true);
             });
@@ -3878,6 +4224,238 @@ struct SessionController::Impl {
                 if (!alive_tok->load(std::memory_order_acquire)) return;
                 if (kernel.is_running()) (void)kernel.close_connection(id);
             });
+        };
+
+        cbs.on_test_route = [this](std::string query) {
+            const auto t0 = std::chrono::steady_clock::now();
+            {
+                std::lock_guard lk(mu);
+                const std::string trimmed = trim_copy(query);
+                if (trimmed.empty()) {
+                    vm.route_test = UiRouteTestResult{};
+                } else {
+                    const std::string clean_host = strip_host_port_and_brackets(trimmed);
+                    std::array<uint8_t, 4> ipv4_octets{};
+                    const bool is_ipv4 = parse_ipv4(clean_host, ipv4_octets);
+                    const bool loc_zh = settings.localize_terms && is_zh();
+
+                    bool matched = false;
+                    std::string m_type;
+                    std::string m_payload;
+                    std::string m_policy;
+
+                    if (settings.custom_rules_enabled) {
+                        for (const auto& r : settings.custom_rules) {
+                            if (!r.enabled) continue;
+                            if (match_route_rule(r.rule_type, r.payload, trimmed, clean_host, is_ipv4, ipv4_octets)) {
+                                m_type = r.rule_type;
+                                m_payload = r.payload;
+                                m_policy = r.policy;
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!matched && settings.builtin_rules_enabled) {
+                        const auto metas = builtin_rule_packs();
+                        const auto normalized = normalize_rule_pack_configs(settings.rule_packs);
+                        std::vector<std::size_t> order(metas.size());
+                        for (std::size_t i = 0; i < metas.size(); ++i) order[i] = i;
+                        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                            return metas[a].synthesis_order < metas[b].synthesis_order;
+                        });
+
+                        std::vector<std::string> avail_groups;
+                        avail_groups.reserve(vm.groups.size());
+                        for (const auto& g : vm.groups) avail_groups.push_back(g.name);
+                        if (avail_groups.empty() && !active_profile_yaml_cache.empty()) {
+                            avail_groups = extract_yaml_proxy_groups(active_profile_yaml_cache);
+                        }
+
+                        for (const std::size_t idx : order) {
+                            const auto& meta = metas[idx];
+                            const auto& cfg = normalized[idx];
+                            if (cfg.mode == RulePackMode::Off) continue;
+                            const std::string resolved_policy = resolve_rule_pack_target_policy(
+                                cfg.id, cfg.mode, cfg.policy_override, avail_groups);
+                            for (const auto& entry : builtin_pack_entries(meta.id)) {
+                                if (match_route_rule(entry.rule_type, entry.payload, trimmed, clean_host, is_ipv4, ipv4_octets)) {
+                                    m_type = std::string(entry.rule_type);
+                                    m_payload = std::string(entry.payload);
+                                    m_policy = (cfg.mode == RulePackMode::Direct || entry.force_direct_in_proxy_mode)
+                                                   ? "DIRECT"
+                                                   : resolved_policy;
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                            if (matched) break;
+                        }
+                    }
+
+                    if (!matched && settings.subscription_rules_enabled && vm.subscription_rules) {
+                        for (const auto& row : *vm.subscription_rules) {
+                            if (match_route_rule(row.rule_type, row.payload, trimmed, clean_host, is_ipv4, ipv4_octets)) {
+                                m_type = row.rule_type;
+                                m_payload = row.payload;
+                                m_policy = row.policy;
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!matched) {
+                        m_type = "MATCH";
+                        m_payload.clear();
+                        if (!vm.selected_group.empty()) m_policy = vm.selected_group;
+                        else if (!vm.groups.empty()) m_policy = vm.groups.front().name;
+                        else m_policy = "DIRECT";
+                    }
+
+                    const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                                std::chrono::steady_clock::now() - t0)
+                                                .count();
+                    vm.route_test = UiRouteTestResult{
+                        trimmed,
+                        true,
+                        m_type,
+                        m_payload,
+                        format_route_display_rule(m_type, m_payload, loc_zh),
+                        m_policy,
+                        display_policy_name(m_policy, loc_zh),
+                        iequals(m_policy, "DIRECT"),
+                        elapsed_us,
+                    };
+                }
+            }
+            schedule_ui_sync();
+        };
+
+        cbs.on_clear_route_test = [this]() {
+            {
+                std::lock_guard lk(mu);
+                vm.route_test = UiRouteTestResult{};
+            }
+            schedule_ui_sync();
+        };
+
+        cbs.on_direct_app_from_connection = [this](std::string proc) {
+            const std::string clean_proc = trim_copy(proc);
+            if (clean_proc.empty()) return;
+            {
+                std::lock_guard lk(mu);
+                auto it = std::find_if(
+                    settings.custom_rules.begin(),
+                    settings.custom_rules.end(),
+                    [&](const CustomRule& r) {
+                        return iequals(r.rule_type, "PROCESS-NAME") && iequals(r.payload, clean_proc);
+                    });
+                if (it != settings.custom_rules.end()) {
+                    CustomRule rule = std::move(*it);
+                    settings.custom_rules.erase(it);
+                    rule.rule_type = "PROCESS-NAME";
+                    rule.payload = clean_proc;
+                    rule.policy = "DIRECT";
+                    rule.enabled = true;
+                    settings.custom_rules.insert(settings.custom_rules.begin(), std::move(rule));
+                } else {
+                    settings.custom_rules.insert(
+                        settings.custom_rules.begin(),
+                        CustomRule{"PROCESS-NAME", clean_proc, "DIRECT", true});
+                }
+
+                if (settings.tun_enabled && settings.tun_scope_mode == TunScopeMode::Blacklist) {
+                    const bool exists = std::any_of(
+                        settings.tun_scope_entries.begin(),
+                        settings.tun_scope_entries.end(),
+                        [&](const TunScopeEntry& e) {
+                            return e.kind == TunScopeEntryKind::Process && iequals(e.value, clean_proc);
+                        });
+                    if (!exists) {
+                        settings.tun_scope_entries.push_back(
+                            TunScopeEntry{TunScopeEntryKind::Process, clean_proc, ""});
+                    }
+                }
+                persist_settings_locked();
+                rebuild_vm_static_locked();
+            }
+            schedule_ui_sync();
+            hot_reload_core_async(false);
+            pool.post([this, alive_tok = alive, clean_proc]() {
+                if (!alive_tok->load(std::memory_order_acquire) || !kernel.is_running()) return;
+                if (auto conns = kernel.query_connections()) {
+                    for (const auto& c : conns->connections) {
+                        if (iequals(trim_sv(c.process), clean_proc)) {
+                            (void)kernel.close_connection(c.id);
+                        }
+                    }
+                }
+            });
+            show_toast(
+                is_zh() ? std::format("已将应用 {} 设为直连", clean_proc)
+                        : std::format("Set app {} to DIRECT", clean_proc),
+                false);
+        };
+
+        cbs.on_direct_domain_from_connection = [this](std::string host) {
+            const std::string clean_host = strip_host_port_and_brackets(host);
+            const std::string root = trim_copy(extract_root_domain(clean_host));
+            if (root.empty()) return;
+            {
+                std::lock_guard lk(mu);
+                auto it = std::find_if(
+                    settings.custom_rules.begin(),
+                    settings.custom_rules.end(),
+                    [&](const CustomRule& r) {
+                        return iequals(r.rule_type, "DOMAIN-SUFFIX") && iequals(r.payload, root);
+                    });
+                if (it != settings.custom_rules.end()) {
+                    CustomRule rule = std::move(*it);
+                    settings.custom_rules.erase(it);
+                    rule.rule_type = "DOMAIN-SUFFIX";
+                    rule.payload = root;
+                    rule.policy = "DIRECT";
+                    rule.enabled = true;
+                    settings.custom_rules.insert(settings.custom_rules.begin(), std::move(rule));
+                } else {
+                    settings.custom_rules.insert(
+                        settings.custom_rules.begin(),
+                        CustomRule{"DOMAIN-SUFFIX", root, "DIRECT", true});
+                }
+                persist_settings_locked();
+                rebuild_vm_static_locked();
+            }
+            schedule_ui_sync();
+            hot_reload_core_async(false);
+            pool.post([this, alive_tok = alive, root]() {
+                if (!alive_tok->load(std::memory_order_acquire) || !kernel.is_running()) return;
+                if (auto conns = kernel.query_connections()) {
+                    for (const auto& c : conns->connections) {
+                        const std::string ch = strip_host_port_and_brackets(c.host);
+                        if (domain_matches_suffix(ch, root)) {
+                            (void)kernel.close_connection(c.id);
+                        }
+                    }
+                }
+            });
+            show_toast(
+                is_zh() ? std::format("已将域名 {} 设为直连", root)
+                        : std::format("Set domain {} to DIRECT", root),
+                false);
+        };
+
+        cbs.on_start_lan_qr_transfer = [this]() {
+            start_lan_qr_transfer_async();
+        };
+
+        cbs.on_stop_lan_qr_transfer = [this]() {
+            stop_lan_qr_transfer();
+        };
+
+        cbs.on_import_lan_qr_zip_bytes = [this](std::vector<std::uint8_t> zip_bytes) {
+            import_lan_qr_zip_bytes_async(std::move(zip_bytes));
         };
 
         cbs.on_quick_add_rule = [this](std::string rtype, std::string payload, std::string policy) {
@@ -5664,11 +6242,14 @@ struct SessionController::Impl {
         };
 
         cbs.on_close_modal = [this]() {
+            bool stop_qr = false;
             {
                 std::lock_guard lk(mu);
+                stop_qr = (vm.modal.kind == UiModalKind::LanQrTransfer);
                 vm.modal = UiModalState{};
             }
-            schedule_ui_sync();
+            if (stop_qr) stop_lan_qr_transfer();
+            else schedule_ui_sync();
         };
 
         cbs.on_open_context_menu = [this](UiContextMenuState cm) {
@@ -5732,7 +6313,7 @@ struct SessionController::Impl {
             KernelRunningInfo info;
             info.controller_addr = std::string(ctrl);
             info.secret = std::string(secret);
-            info.version = version.empty() ? "cproxy 1.0.0" : std::string(version);
+            info.version = version.empty() ? "Mihomo v1.19.36" : std::string(version);
             {
                 std::lock_guard lk(mu);
                 info.runtime_yaml_path = data_dir / "runtime.yaml";
@@ -5892,10 +6473,12 @@ struct SessionController::Impl {
                 return;
             }
             bool need_start = false;
+            bool complete_onboarding = false;
             {
                 std::lock_guard lk(mu);
                 if (auto list = store.list()) profiles = std::move(*list);
                 onboarding_imported_name = saved->name;
+                complete_onboarding = !settings.onboarding_completed;
                 const bool active_exists =
                     settings.active_profile_id &&
                     std::any_of(profiles.begin(), profiles.end(), [&](const ProfileEntry& p) {
@@ -5909,7 +6492,11 @@ struct SessionController::Impl {
                 persist_settings_locked();
                 rebuild_vm_static_locked();
             }
-            schedule_ui_sync();
+            if (complete_onboarding) {
+                finish_onboarding();
+            } else {
+                schedule_ui_sync();
+            }
             show_toast(std::format("{}{}", tr("已导入本地配置：", "Imported local profile: "), saved->name), false);
             if (need_start) start_core_async(true);
         });

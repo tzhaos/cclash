@@ -28,6 +28,7 @@
 #include "cclash/engine/kernel_engine.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/kernel_rpc_client.hpp"
+#include "cclash/engine/lan_qr_sync.hpp"
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/engine/quota_monitor.hpp"
 #include "cclash/engine/traffic_stats.hpp"
@@ -717,7 +718,7 @@ void test_mcp_protocol_and_single_instance() {
     EXPECT_TRUE(init.has_value());
     EXPECT_EQ(init->at_or_null("result").at_or_null("protocolVersion").as_string(), "2024-11-05");
     EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("name").as_string(), "cclash");
-    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.2.3");
+    EXPECT_EQ(init->at_or_null("result").at_or_null("serverInfo").at_or_null("version").as_string(), "0.2.4");
 
     auto notif = handle_mcp_request(Value::object({
         {"jsonrpc", "2.0"}, {"method", "notifications/initialized"},
@@ -766,8 +767,12 @@ void test_mcp_protocol_and_single_instance() {
         received = args;
     }, test_pipe);
     EXPECT_TRUE(started.has_value());
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
-    EXPECT_TRUE(cclash::infra::try_forward_to_running({"__CCLASH_QUIT__", "clash://test"}, test_pipe));
+    const bool forwarded = cclash::infra::try_forward_to_running({"__CCLASH_QUIT__", "clash://test"}, test_pipe);
+    if (!forwarded) {
+        const DWORD error = GetLastError();
+        std::cerr << "[single instance] forwarding failed (Win32 " << error << ")\n";
+    }
+    EXPECT_TRUE(forwarded);
     for (int i = 0; i < 30; ++i) {
         {
             std::lock_guard<std::mutex> lk(mtx);
@@ -3219,6 +3224,57 @@ void test_w48_favicon_cache_and_wic() {
     ++g_passed;
 }
 
+// The test profiles resolve latency.test locally. The public URL validator
+// must continue to reject literal loopback targets.
+struct DelayResponder {
+    SOCKET listener = INVALID_SOCKET;
+    std::jthread worker;
+    std::string url;
+    bool initialized = false;
+
+    bool start() {
+        WSADATA wsa{};
+        initialized = WSAStartup(MAKEWORD(2, 2), &wsa) == 0;
+        if (!initialized) return false;
+        listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listener == INVALID_SOCKET) return false;
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int len = sizeof(addr);
+        if (bind(listener, reinterpret_cast<sockaddr*>(&addr), len) != 0 ||
+            getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len) != 0 ||
+            listen(listener, 8) != 0) return false;
+        url = std::format("http://latency.test:{}/generate_204", ntohs(addr.sin_port));
+        worker = std::jthread([sock = listener](std::stop_token stop) {
+            while (!stop.stop_requested()) {
+                WSAPOLLFD fd{sock, POLLRDNORM, 0};
+                if (WSAPoll(&fd, 1, 50) <= 0) continue;
+                SOCKET client = accept(sock, nullptr, nullptr);
+                if (client == INVALID_SOCKET) break;
+                const DWORD timeout = 1000;
+                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+                char buf[1024]{};
+                if (recv(client, buf, sizeof(buf), 0) > 0) {
+                    // A zero-millisecond history entry denotes a failed probe.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    constexpr char resp[] = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    (void)send(client, resp, static_cast<int>(sizeof(resp) - 1), 0);
+                }
+                closesocket(client);
+            }
+        });
+        return true;
+    }
+
+    ~DelayResponder() {
+        worker.request_stop();
+        if (worker.joinable()) worker.join();
+        if (listener != INVALID_SOCKET) closesocket(listener);
+        if (initialized) WSACleanup();
+    }
+};
+
 void test_v022_uu_remote_dns_policy_anytls_and_group_delay() {
     using namespace cclash::domain;
     using namespace cclash::engine;
@@ -3309,34 +3365,12 @@ proxies:
 
     // 3. KernelEngine reports "AnyTLS" (not "Unknown") in query_proxies()
     //    and surfaces cached group delay after a local test_node_delay on a nested group
-    WSADATA wsa{};
-    EXPECT_EQ(WSAStartup(MAKEWORD(2, 2), &wsa), 0);
-    SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    EXPECT_TRUE(listen_sock != INVALID_SOCKET);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    EXPECT_EQ(bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
-    int addr_len = sizeof(addr);
-    EXPECT_EQ(getsockname(listen_sock, reinterpret_cast<sockaddr*>(&addr), &addr_len), 0);
-    const uint16_t port = ntohs(addr.sin_port);
-    EXPECT_EQ(listen(listen_sock, 4), 0);
-
-    std::atomic<bool> stop_srv{false};
-    std::thread srv([&]() {
-        while (!stop_srv.load(std::memory_order_acquire)) {
-            SOCKET c = accept(listen_sock, nullptr, nullptr);
-            if (c == INVALID_SOCKET) break;
-            char buf[512]{};
-            (void)recv(c, buf, sizeof(buf) - 1, 0);
-            const char resp[] = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            (void)send(c, resp, static_cast<int>(sizeof(resp) - 1), 0);
-            closesocket(c);
-        }
-    });
+    DelayResponder responder;
+    EXPECT_TRUE(responder.start());
 
     const std::string kernel_yaml = R"(
+hosts:
+  latency.test: 127.0.0.1
 proxies:
   - name: "AnyTLS-Node"
     type: anytls
@@ -3359,6 +3393,7 @@ rules:
     KernelStartRequest req;
     req.data_dir = tmp.path;
     req.profile_yaml = kernel_yaml;
+    req.settings.latency_test_url = responder.url;
     req.settings.tun_enabled = false;
     req.settings.mixed_port = 0;
 
@@ -3372,8 +3407,8 @@ rules:
     EXPECT_TRUE(it_anytls != snap1->nodes.end());
     EXPECT_EQ(it_anytls->second.node_type, "AnyTLS");
 
-    const std::string probe_url = std::format("http://127.0.0.1:{}/generate_204", port);
-    auto d = kernel.test_node_delay("Nested-Group", probe_url, 2000u);
+    auto d = kernel.test_node_delay("Nested-Group", responder.url, 2000u);
+    if (!d) std::cerr << "[Nested-Group delay] " << d.error() << '\n';
     EXPECT_TRUE(d.has_value());
 
     auto snap2 = kernel.query_proxies();
@@ -3384,10 +3419,6 @@ rules:
     EXPECT_EQ(*it_grp->second.delay_ms, *d);
 
     kernel.stop();
-    stop_srv.store(true, std::memory_order_release);
-    closesocket(listen_sock);
-    srv.join();
-    WSACleanup();
     ++g_passed;
 }
 
@@ -3422,11 +3453,15 @@ void test_v023_fixed_region_pinning_and_streaming_delay() {
     }
     EXPECT_TRUE(saw_fixed_json);
 
-    // 2. Verify live KernelEngine pinning, streaming delay progress, and unpinning on 固定地区 (Fallback).
+    // 2. A fallback pin only persists while the selected proxy is healthy.
+    DelayResponder responder;
+    EXPECT_TRUE(responder.start());
     const std::string yaml = R"yaml(
+hosts:
+  latency.test: 127.0.0.1
 proxies:
-  - {name: "US-01", type: socks5, server: 198.51.100.1, port: 1080}
-  - {name: "US-02", type: socks5, server: 198.51.100.2, port: 1080}
+  - {name: "US-01", type: direct}
+  - {name: "US-02", type: direct}
 proxy-groups:
   - {name: "节点选择", type: select, proxies: ["US-01", "US-02"]}
 rules:
@@ -3440,6 +3475,7 @@ rules:
     req.settings.system_proxy_enabled = false;
     req.settings.mixed_port = 0;
     req.settings.region_lock_scope = RegionLockScope::CurrentSubscription;
+    req.settings.latency_test_url = responder.url;
     req.settings.region_lock_switch = RegionLockSwitchMode::FailoverOnly;
     req.settings.sticky_target_region = "US";
 
@@ -3475,15 +3511,20 @@ rules:
     }
     EXPECT_TRUE(pinned_ok);
 
-    // Streaming progress callback must fire once per candidate in 固定地区.
-    std::atomic<std::size_t> progress_hits{0};
+    // Strict mode includes REJECT, which has no successful delay in Mihomo.
+    std::vector<std::string> completed;
+    bool rejected = false;
     auto delays = kernel.test_group_delay(
-        "固定地区", "http://127.0.0.1:1/generate_204", 150u,
-        [&](std::string_view, std::optional<uint32_t>) {
-            progress_hits.fetch_add(1u, std::memory_order_relaxed);
+        "固定地区", responder.url, 2000u,
+        [&](std::string_view name, std::optional<uint32_t> ms) {
+            completed.emplace_back(name);
+            if (name == "REJECT") rejected = !ms;
         });
+    if (!delays) std::cerr << "[fixed group delay] " << delays.error() << '\n';
     EXPECT_TRUE(delays.has_value());
-    EXPECT_EQ(progress_hits.load(), fixed_grp->all.size());
+    EXPECT_TRUE(delays->contains("US-01") && delays->contains("US-02"));
+    EXPECT_TRUE(rejected);
+    EXPECT_EQ(completed, fixed_grp->all);
 
     // Clear pin restores auto selection mode.
     auto clr = kernel.clear_fixed_proxy("固定地区");
@@ -3732,6 +3773,133 @@ rules:
 }
 #endif
 
+void test_v024_regions_qr_aes_and_lan_transfer_server() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+
+    // 1. All 31 regions classify_region + region_display_name + normalize_china_display_name
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 31> kExpectedZh{{
+        {"CN", "中国大陆"}, {"HK", "中国香港"}, {"TW", "中国台湾"}, {"MO", "中国澳门"},
+        {"EU", "欧盟"},     {"US", "美国"},     {"JP", "日本"},     {"SG", "新加坡"},
+        {"KR", "韩国"},     {"UK", "英国"},     {"DE", "德国"},     {"FR", "法国"},
+        {"CA", "加拿大"},   {"AU", "澳大利亚"}, {"NL", "荷兰"},     {"ID", "印度尼西亚"},
+        {"IN", "印度"},     {"BR", "巴西"},     {"AR", "阿根廷"},   {"TR", "土耳其"},
+        {"TH", "泰国"},     {"VN", "越南"},     {"MY", "马来西亚"}, {"PH", "菲律宾"},
+        {"RU", "俄罗斯"},   {"CH", "瑞士"},     {"SE", "瑞典"},     {"PL", "波兰"},
+        {"IT", "意大利"},   {"ES", "西班牙"},   {"AE", "阿联酋"},
+    }};
+    for (const auto& [code, zh] : kExpectedZh) {
+        EXPECT_EQ(region_display_name(code, true), zh);
+        EXPECT_TRUE(!region_display_name(code, false).empty());
+        EXPECT_EQ(classify_region(std::string(zh) + " 01"), code);
+    }
+    EXPECT_EQ(normalize_china_display_name("香港 01"), "中国香港 01");
+    EXPECT_EQ(normalize_china_display_name("中国香港 01"), "中国香港 01");
+    EXPECT_EQ(normalize_china_display_name("台湾 01"), "中国台湾 01");
+    EXPECT_EQ(normalize_china_display_name("中国台湾 01"), "中国台湾 01");
+    EXPECT_EQ(normalize_china_display_name("澳门 01"), "中国澳门 01");
+    EXPECT_EQ(normalize_china_display_name("大陆 01"), "中国大陆 01");
+
+    // 2. QR matrix + AES-256-GCM + LanQrTransferServer single-use fetch & wrong-token rejection
+    auto key = random_transfer_key();
+    EXPECT_TRUE(key.has_value());
+    const std::string plaintext = "PK\x03\x04" "cclash-lan-sync-test-archive-payload";
+    const std::span<const std::uint8_t> pt(
+        reinterpret_cast<const std::uint8_t*>(plaintext.data()), plaintext.size());
+    auto encrypted = encrypt_aes256_gcm(pt, *key);
+    EXPECT_TRUE(encrypted.has_value());
+
+    LanQrTransferServer srv;
+    auto started = srv.start(*encrypted, *key);
+    if (!started) {
+        // Offline host without non-loopback IPv4: still verify QR & AES roundtrip.
+        auto qr = encode_qr_matrix("cclash-sync://v1?host=127.0.0.1:12345&t=abc&k=xyz");
+        EXPECT_TRUE(qr.has_value() && qr->size >= 21);
+        auto dec = decrypt_aes256_gcm(*encrypted, *key);
+        EXPECT_TRUE(dec.has_value());
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(dec->data()), dec->size()), plaintext);
+        ++g_passed;
+        return;
+    }
+
+    const std::string uri(srv.uri());
+    const std::string host_lbl(srv.host_label());
+    EXPECT_TRUE(uri.starts_with("cclash-sync://v1?host="));
+    EXPECT_TRUE(srv.remaining_secs() > 0 && srv.remaining_secs() <= 180);
+    EXPECT_TRUE(!srv.consumed());
+
+    auto qr = encode_qr_matrix(uri);
+    EXPECT_TRUE(qr.has_value() && qr->size >= 21 && qr->modules.size() == static_cast<size_t>(qr->size * qr->size));
+
+    const auto colon = host_lbl.rfind(':');
+    EXPECT_TRUE(colon != std::string::npos);
+    const uint16_t port = static_cast<uint16_t>(std::stoi(host_lbl.substr(colon + 1)));
+    const auto t_pos = uri.find("&t=");
+    const auto k_pos = uri.find("&k=");
+    EXPECT_TRUE(t_pos != std::string::npos && k_pos != std::string::npos && k_pos > t_pos);
+    const std::string token = uri.substr(t_pos + 3, k_pos - (t_pos + 3));
+    const std::string key_b64 = uri.substr(k_pos + 3);
+    auto dec_key = base64url_decode(key_b64);
+    EXPECT_TRUE(dec_key.has_value() && dec_key->size() == 32u);
+
+    auto http_fetch = [&](const std::string& req_token) -> std::pair<int, std::vector<std::uint8_t>> {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) return {0, {}};
+        sockaddr_in sa{};
+        sa.sin_family = AF_INET;
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sa.sin_port = htons(port);
+        if (connect(s, reinterpret_cast<sockaddr*>(&sa), sizeof(sa)) != 0) {
+            closesocket(s);
+            return {0, {}};
+        }
+        const std::string req =
+            "GET /transfer?t=" + req_token + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        send(s, req.data(), static_cast<int>(req.size()), 0);
+        std::string raw;
+        char buf[4096];
+        for (;;) {
+            const int n = recv(s, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            raw.append(buf, static_cast<size_t>(n));
+        }
+        closesocket(s);
+        const auto sp1 = raw.find(' ');
+        const int code = (sp1 != std::string::npos && sp1 + 4 <= raw.size())
+                             ? std::stoi(raw.substr(sp1 + 1, 3))
+                             : 0;
+        const auto sep = raw.find("\r\n\r\n");
+        std::vector<std::uint8_t> body;
+        if (sep != std::string::npos) {
+            const auto* p = reinterpret_cast<const std::uint8_t*>(raw.data() + sep + 4);
+            body.assign(p, p + (raw.size() - (sep + 4)));
+        }
+        return {code, std::move(body)};
+    };
+
+    // Wrong token -> rejected (403) and server remains unconsumed
+    const auto [bad_code, bad_body] = http_fetch("wrong-token-value");
+    EXPECT_EQ(bad_code, 403);
+    EXPECT_TRUE(bad_body.empty());
+    EXPECT_TRUE(!srv.consumed());
+
+    // Valid token -> 200 OK, decrypts to exact plaintext, server marked consumed
+    const auto [ok_code, ok_body] = http_fetch(token);
+    EXPECT_EQ(ok_code, 200);
+    auto decrypted = decrypt_aes256_gcm(ok_body, *dec_key);
+    EXPECT_TRUE(decrypted.has_value());
+    EXPECT_EQ(std::string(reinterpret_cast<const char*>(decrypted->data()), decrypted->size()), plaintext);
+    EXPECT_TRUE(srv.consumed());
+
+    // Second fetch with the SAME valid token -> rejected (single-use!)
+    const auto [reuse_code, reuse_body] = http_fetch(token);
+    EXPECT_EQ(reuse_code, 403);
+    EXPECT_TRUE(reuse_body.empty());
+
+    srv.stop();
+    ++g_passed;
+}
+
 } // namespace
 
 #ifdef CCLASH_UNIFIED_TESTS
@@ -3776,6 +3944,7 @@ int main() {
     test_oobe_step1_next_auto_imports_checked_external_profiles();
     test_v024_antigravity_rules_and_delay_persistence();
 #endif
+    test_v024_regions_qr_aes_and_lan_transfer_server();
     benchmark_yyjson_connections_and_unordered_dense();
 
     std::cout << "cclash_core_tests: " << g_passed << " passed, " << g_failed << " failed\n";

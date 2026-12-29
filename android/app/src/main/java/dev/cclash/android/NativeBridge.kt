@@ -218,6 +218,7 @@ class NativeBridge(private val delegate: NativeHostDelegate) {
     external fun nativeOnTextPromptResult(promptId: String, value: String)
     external fun nativeOnLocalYamlImported(name: String, yamlContent: String)
     external fun nativeOnBackupZipPicked(zipPath: String)
+    external fun nativeApplySyncZip(zipBytes: ByteArray)
     external fun nativeOnBackgroundTick(taskMask: Int)
     external fun nativeOnDeepLink(url: String)
     external fun nativeSelectTab(tabIndex: Int)

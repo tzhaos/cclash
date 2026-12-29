@@ -1,11 +1,13 @@
 #include "cclash/domain/text.hpp"
 #include "cclash/domain/i18n.hpp"
+#include "cclash/engine/control_ops.hpp"
 #include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -526,6 +528,8 @@ cgui::AnyElement render_dns_view(
                                              })
                                              .child(text(tr("添加")).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap()))));
 
+    const std::string kernel_ver = vm.settings.kernel_version.empty() ? std::string("Mihomo v1.19.36") : vm.settings.kernel_version;
+    const std::string footer_ver = std::format("cclash v{} · {}", engine::kAppVersion, kernel_ver);
     (void)app;
     return into_any_element(
         div()
@@ -533,15 +537,24 @@ cgui::AnyElement render_dns_view(
             .flex()
             .flex_col()
             .size_full()
-            .px(px(24.0f))
-            .py(px(14.0f))
+            .px(px(28.0f))
+            .py(px(10.0f))
             .gap(px(14.0f))
             .bg(p.canvas)
             .overflow_y_scroll()
             .track_scroll(handles.dns_scroll)
             .child(std::move(top_bar))
             .child(std::move(pools_row))
-            .child(std::move(fakeip_card)));
+            .child(std::move(fakeip_card))
+            .child(div()
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .gap(px(7.0f))
+                       .pt(px(6.0f))
+                       .pb(px(18.0f))
+                       .child(render_icon(UiIcon::Logs, p.muted, 13.0f))
+                       .child(text(footer_ver).size(px(12.0f)).color(p.muted).no_wrap())));
 }
 
 // ============================================================================
@@ -733,7 +746,92 @@ cgui::AnyElement render_sync_view(
                        .child(icon_action_btn("sync-btn-pull", "pull", tr("拉取"), UiIcon::CloudPull, 1, cbs.on_webdav_pull))
                        .child(icon_action_btn("sync-btn-push", "push", tr("上传"), UiIcon::CloudPush, 2, cbs.on_webdav_push)));
 
-    // 2) Snapshots Section
+    // 2) Sync Policy Card (cleanly grouped inside Settings -> 同步)
+    auto make_scope_chip = [&](std::string_view key, std::string_view lbl, bool on) {
+        return div()
+            .id("sync-scope-" + std::string(key))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0f))
+            .h(px(24.0f))
+            .px(px(8.5f))
+            .rounded(px(6.0f))
+            .bg(on ? p.accent_soft : p.subtle)
+            .border_1()
+            .border_color(on ? p.accent_border : p.card_border)
+            .cursor_pointer()
+            .on_click([k = std::string(key), next = !on, cb = cbs.on_sync_toggle_scope](
+                          const ClickEvent&, Window&, App&) {
+                if (cb) cb(k, next);
+            })
+            .child(render_icon(on ? UiIcon::Check : UiIcon::Plus, on ? p.accent : p.muted, 10.5f))
+            .child(text(lbl)
+                       .size(px(11.0f))
+                       .weight(on ? FontWeight::SemiBold : FontWeight::Normal)
+                       .color(on ? p.accent : p.text_secondary)
+                       .no_wrap());
+    };
+
+    auto policy_card =
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .flex_shrink_0()
+            .rounded(px(12.0f))
+            .bg(p.card)
+            .border_1()
+            .border_color(p.card_border)
+            .child(div()
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .justify_between()
+                       .w_full()
+                       .h(px(44.0f))
+                       .px(px(16.0f))
+                       .child(text(tr("同步内容", "Sync Scope")).size(px(12.5f)).color(p.text).no_wrap())
+                       .child(div()
+                                  .flex()
+                                  .flex_row()
+                                  .items_center()
+                                  .gap(px(6.0f))
+                                  .child(make_scope_chip("profiles", tr("订阅", "Profiles"), sp.sync_profiles))
+                                  .child(make_scope_chip("rules", tr("规则", "Rules"), sp.sync_rules))
+                                  .child(make_scope_chip("dns", "DNS", sp.sync_dns))
+                                  .child(make_scope_chip("local", tr("本机设置", "Local"), sp.sync_local_settings))))
+            .child(div()
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .justify_between()
+                       .w_full()
+                       .h(px(44.0f))
+                       .px(px(16.0f))
+                       .border_t_1()
+                       .border_color(p.divider)
+                       .child(text(tr("变更同步", "Sync on Change")).size(px(12.5f)).color(p.text).no_wrap())
+                       .child(cclash_toggle(window, "sync-sw-onchange", sp.sync_on_change, p, p.accent,
+                                            cbs.on_sync_set_on_change)))
+            .child(div()
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .justify_between()
+                       .w_full()
+                       .h(px(44.0f))
+                       .px(px(16.0f))
+                       .border_t_1()
+                       .border_color(p.divider)
+                       .child(text(tr("定时同步", "Scheduled Sync")).size(px(12.5f)).color(p.text).no_wrap())
+                       .child(hourly_schedule_control(
+                           window, app, "sync-sched", handles.sync_hours,
+                           sp.sync_interval_hours, sp.scheduled_sync, p,
+                           cbs.on_sync_set_interval_hours, cbs.on_sync_set_scheduled,
+                           &handles.last_synced_sync_hours)));
+
+    // 3) Snapshots Section
     auto col = div()
                    .flex()
                    .flex_col()
@@ -741,6 +839,7 @@ cgui::AnyElement render_sync_view(
                    .gap(px(12.0f))
                    .pb(px(28.0f))
                    .child(std::move(top_card))
+                   .child(std::move(policy_card))
                    .child(div()
                               .pt(px(6.0f))
                               .child(text(tr("快照记录", "Snapshots"))
@@ -928,14 +1027,26 @@ cgui::AnyElement render_sync_view(
         }
     }
 
+    const std::string kernel_ver = vm.settings.kernel_version.empty() ? std::string("Mihomo v1.19.36") : vm.settings.kernel_version;
+    const std::string footer_ver = std::format("cclash v{} · {}", engine::kAppVersion, kernel_ver);
+    col.child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(7.0f))
+            .pt(px(6.0f))
+            .child(render_icon(UiIcon::Logs, p.muted, 13.0f))
+            .child(text(footer_ver).size(px(12.0f)).color(p.muted).no_wrap()));
+
     return into_any_element(
         div()
             .id("view-sync")
             .flex()
             .flex_col()
             .size_full()
-            .px(px(24.0f))
-            .py(px(14.0f))
+            .px(px(28.0f))
+            .py(px(10.0f))
             .bg(p.canvas)
             .overflow_y_scroll()
             .track_scroll(handles.sync_scroll)

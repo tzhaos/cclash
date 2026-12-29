@@ -24,6 +24,8 @@ enum class UiIcon : std::uint8_t {
     UpdateArrow, Restart, ArrowRight,
     // Mobile / cross-platform icons
     Power, QrCode, Link, Trash, Apps, Bell, Tile, Battery, Palette,
+    GroupFallback, GroupResidential, GroupIplc, GroupStreaming, GroupGaming, GroupAi, GroupSocial,
+    GroupDev, GroupScholar, GroupMicrosoft, GroupApple, GroupGoogle, GroupFinal, Lock, Command, PhoneTransfer,
 };
 
 struct UiPalette {
@@ -36,6 +38,7 @@ struct UiPalette {
     std::string font_mono = "Consolas";
 };
 
+[[nodiscard]] UiIcon resolve_group_icon(std::string_view group_name, std::string_view group_type) noexcept;
 [[nodiscard]] std::string_view icon_svg(UiIcon ic) noexcept;
 [[nodiscard]] std::string_view flag_svg(std::string_view code) noexcept;
 [[nodiscard]] cgui::SvgDocumentElement render_icon(UiIcon ic, cgui::Hsla color, float size_px);

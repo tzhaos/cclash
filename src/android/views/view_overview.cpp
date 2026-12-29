@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "cclash/domain/i18n.hpp"
+#include "cclash/domain/text.hpp"
 #include "cclash/ui/workbench_state.hpp"
 #include "host/android_host_actions.hpp"
 
@@ -239,8 +240,7 @@ AnyElement build_empty_welcome_body(const ui::WorkbenchState& /*vm*/, MobileUiCo
 
     hero.child(text(std::string{tr("开始使用 cclash", "Get Started with cclash")})
                    .size(px(19.0f)).weight(FontWeight::Bold).color(p.text));
-    hero.child(text(std::string{tr("导入订阅链接或本地配置文件，自动优选低延迟节点并建立加密通道",
-                                   "Import a subscription link or local YAML to connect securely")})
+    hero.child(text(std::string{tr("导入订阅即可连接", "Import a subscription to connect")})
                    .size(px(12.5f)).color(p.text_secondary));
 
     auto cta = div().id("ov_empty_import_cta")
@@ -302,7 +302,7 @@ AnyElement build_empty_welcome_body(const ui::WorkbenchState& /*vm*/, MobileUiCo
     return into_any_element(std::move(col));
 }
 
-AnyElement build_group_card(
+AnyElement build_group_row(
     const ui::UiGroupItem& g,
     std::size_t idx,
     bool is_quota_dead,
@@ -320,47 +320,49 @@ AnyElement build_group_card(
             std::chrono::milliseconds{180 + idx * 24u});
     }
 
-    auto card = div().id("ov_group_card", ui_widgets::stable_id_hash(g.name))
-                    .flex().flex_row().items_center().justify_between().gap(px(12.0f)).w_full()
-                    .px(px(15.0f)).py(px(13.0f)).rounded(px(16.0f))
-                    .bg(p.card).border_1().border_color(p.card_border)
-                    .paint_offset({px(0.0f), px(10.0f * (1.0f - reveal_p))})
-                    .opacity(reveal_p)
-                    .active([&p](StyleRefinement& s) { s.bg(p.subtle); })
-                    .on_click([name = g.name, on_grp = std::move(on_select_group), nav = std::move(nav_tab)](
-                                  const ClickEvent&, Window&, App&) {
-                        if (on_grp) on_grp(name);
-                        if (nav) nav(MainTab::Nodes);
-                    });
+    auto row = div().id("ov_group_card", ui_widgets::stable_id_hash(g.name))
+                   .flex().flex_row().items_center().justify_between().gap(px(10.0f)).w_full()
+                   .py(px(12.5f))
+                   .paint_offset({px(0.0f), px(8.0f * (1.0f - reveal_p))})
+                   .opacity(reveal_p)
+                   .active([](StyleRefinement& s) { s.opacity(0.75f); })
+                   .on_click([name = g.name, on_grp = std::move(on_select_group), nav = std::move(nav_tab)](
+                                 const ClickEvent&, Window&, App&) {
+                       if (on_grp) on_grp(name);
+                       if (nav) nav(MainTab::Nodes);
+                   });
+    if (idx > 0) row.border_t_1().border_color(p.divider);
 
-    auto left = div().flex().flex_col().flex_1().min_w_0().gap(px(5.0f));
-    left.child(text(g.display_name.empty() ? g.name : g.display_name)
-                   .size(px(14.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
+    const std::string grp_title = g.display_name.empty() ? g.name : g.display_name;
+    auto left = div().flex().flex_row().items_center().gap(px(8.0f)).flex_shrink_0();
+    left.child(ui::render_icon(ui::resolve_group_icon(g.name, g.type), p.text_secondary, 16.0f));
+    left.child(text(grp_title).size(px(14.0f)).weight(FontWeight::Bold).color(p.text).no_wrap());
+    row.child(std::move(left));
 
-    auto sub = div().flex().flex_row().items_center().gap(px(7.0f)).min_w_0();
+    auto mid = div().flex().flex_row().items_center().gap(px(6.0f)).flex_1().min_w_0();
     if (!g.now_node.empty()) {
-        if (!g.now_region_code.empty()) sub.child(make_flag(g.now_region_code, p, 18.0f, 13.0f));
-        sub.child(text(g.now_node).size(px(12.0f))
+        if (!g.now_region_code.empty()) mid.child(make_flag(g.now_region_code, p, 18.0f, 13.0f));
+        const std::string node_lbl = domain::normalize_china_display_name(g.now_node);
+        mid.child(text(node_lbl).size(px(12.5f))
                       .color(is_quota_dead ? p.muted : p.text_secondary).ellipsis());
     } else if (g.is_auto && !is_running) {
-        sub.child(text(std::string{tr("启动后自动优选低延迟节点", "Selects lowest latency on connect")})
+        mid.child(text(std::string{tr("待连接", "Idle")})
                       .size(px(12.0f)).color(p.muted).ellipsis());
     } else {
-        sub.child(text(std::to_string(g.nodes.size()) + " " + std::string{tr("节点")})
+        mid.child(text(std::to_string(g.nodes.size()) + " " + std::string{tr("节点")})
                       .size(px(12.0f)).color(p.text_secondary).ellipsis());
     }
-    left.child(std::move(sub));
-    card.child(std::move(left));
+    row.child(std::move(mid));
 
-    auto right = div().flex().flex_row().items_center().gap(px(8.0f)).flex_shrink_0();
+    auto right = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
     if (is_running && g.now_delay_ms != 0) {
         right.child(text(format_delay(g.now_delay_ms))
-                        .size(px(13.0f)).weight(FontWeight::SemiBold)
+                        .size(px(12.5f)).weight(FontWeight::SemiBold)
                         .color(is_quota_dead ? p.muted : latency_color(g.now_delay_ms, p)).no_wrap());
     }
-    right.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f));
-    card.child(std::move(right));
-    return into_any_element(std::move(card));
+    right.child(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 14.5f));
+    row.child(std::move(right));
+    return into_any_element(std::move(row));
 }
 
 } // namespace
@@ -442,11 +444,12 @@ AnyElement render_overview_tab(
         hero.child(std::move(headline));
 
         // Exit Node Pill (tap -> Nodes tab)
-        const std::string exit_name = !vm.exit_node_name.empty()
+        const std::string raw_exit_name = !vm.exit_node_name.empty()
             ? vm.exit_node_name
             : (!vm.groups.empty() && !vm.groups.front().now_node.empty()
                    ? vm.groups.front().now_node
                    : std::string{tr("自动选择", "Auto Select")});
+        const std::string exit_name = domain::normalize_china_display_name(raw_exit_name);
         const std::string exit_reg = !vm.exit_region_code.empty()
             ? vm.exit_region_code
             : (!vm.groups.empty() ? vm.groups.front().now_region_code : std::string{});
@@ -519,7 +522,7 @@ AnyElement render_overview_tab(
                                 .flex().flex_row().items_center().gap(px(4.0f)).flex_shrink_0()
                                 .active([](StyleRefinement& s) { s.opacity(0.75f); })
                                 .on_click([&ctx](const ClickEvent&, Window&, App&) {
-                                    ctx.navigate_subpage(SubPage::Stats);
+                                    ctx.navigate_subpage(SubPage::Connections);
                                 });
             conn_btn.child(text(std::to_string(vm.active_connections_count) + " " + std::string{tr("连接")})
                                .size(px(12.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap());
@@ -623,13 +626,15 @@ AnyElement render_overview_tab(
                 tr("正在加载策略组...", "Loading policy groups..."),
                 tr("内核已运行，点击刷新获取策略组列表", "Core is running, tap Refresh to load groups"),
                 p, std::move(act)));
-        } else {
+        } else if (!vm.groups.empty()) {
+            auto grp_card = ui_widgets::card_box(p, 14.0f, 2.0f, 16.0f);
             auto nav_tab = [&ctx](MainTab tab) { ctx.navigate_tab(tab); };
             for (std::size_t i = 0; i < vm.groups.size(); ++i) {
-                inner.child(build_group_card(
+                grp_card.child(build_group_row(
                     vm.groups[i], i, is_quota_dead, vm.core_running, p, ctx,
                     cbs.on_select_group, nav_tab));
             }
+            inner.child(std::move(grp_card));
         }
     }
 

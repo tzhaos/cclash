@@ -75,6 +75,7 @@ cbase::AppIdentity make_cclash_identity() {
 std::vector<std::string> default_companion_files() {
     return {
         "cclash-cli.exe",
+        "resources/core/mihomo.exe",
         "resources/core/geoip.metadb",
         "resources/core/geosite.dat",
         "resources/core/country.mmdb",
@@ -498,8 +499,8 @@ public:
 
         if (stage == SetupStage::Configure) {
             const std::string ver_sub = is_zh()
-                                            ? std::format("v{} · 内置 C++23 cproxy 内核", st.identity.version)
-                                            : std::format("v{} · Built-in C++23 cproxy", st.identity.version);
+                                            ? std::format("v{} · 内置 Mihomo 内核", st.identity.version)
+                                            : std::format("v{} · Built-in Mihomo kernel", st.identity.version);
             const std::string space_lbl = is_zh()
                                               ? std::format("所需空间 {} MB", st.required_mb)
                                               : std::format("Required {} MB", st.required_mb);
@@ -753,8 +754,8 @@ public:
                            .pt(px(26.0f))
                            .gap(px(10.0f))
                            .child(div().w_full().h(px(6.0f)).rounded(px(3.0f)).bg(p.success))
-                           .child(text(tr("已部署 cclash、cclash-cli 与 cproxy 内核",
-                                          "Deployed cclash, cclash-cli, and cproxy"))
+                           .child(text(tr("已部署 cclash、cclash-cli 与 Mihomo 内核",
+                                          "Deployed cclash, cclash-cli, and Mihomo"))
                                       .size(px(12.0f))
                                       .color(p.text_secondary)
                                       .no_wrap()));
@@ -1367,8 +1368,8 @@ public:
                     } else if (stage_sv == "extract" || stage_sv == "replace") {
                         st.active_step = 2;
                         st.progress = std::clamp(0.48f + frac * 0.42f, 0.50f, 0.90f);
-                        st.detail_text = cfg.is_zh ? "正在部署 cclash.exe 与 cproxy 内核..."
-                                                   : "Deploying cclash.exe and cproxy...";
+                        st.detail_text = cfg.is_zh ? "正在部署 cclash.exe 与 Mihomo 内核..."
+                                                   : "Deploying cclash.exe and Mihomo...";
                     } else {
                         st.active_step = 3;
                         st.progress = std::clamp(0.90f + frac * 0.08f, 0.90f, 0.98f);
@@ -1894,7 +1895,7 @@ int run_capture_update_ui_pngs(
         LiveUpdateStage::Installing,
         2,
         0.72f,
-        "正在部署 cclash.exe 与 cproxy 内核...",
+        "正在部署 cclash.exe 与 Mihomo 内核...",
         {});
     const bool ok2 = capture_one(
         "update_02_complete_100_light.png",
@@ -2075,9 +2076,10 @@ int main(int, char**) {
     }
 
     if (sandbox_test && install_dir_str.empty()) {
-        static constexpr std::array<std::string_view, 4> kRequiredFiles = {
+        static constexpr std::array<std::string_view, 5> kRequiredFiles = {
             "cclash.exe",
             "cclash-cli.exe",
+            "resources/core/mihomo.exe",
             "resources/core/geosite.dat",
             "resources/core/geoip.metadb",
         };

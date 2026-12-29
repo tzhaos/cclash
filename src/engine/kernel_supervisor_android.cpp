@@ -42,7 +42,7 @@ AndroidVpnKernelHooks get_android_vpn_kernel_hooks() {
 }
 
 std::filesystem::path managed_core_path(const std::filesystem::path& data_dir) {
-    return data_dir / "libcproxy_vpn.so";
+    return data_dir / "libmihomo_vpn.so";
 }
 
 std::vector<std::filesystem::path> bundled_core_candidates() {
@@ -50,16 +50,16 @@ std::vector<std::filesystem::path> bundled_core_candidates() {
 }
 
 std::expected<KernelProbeResult, std::string> probe_core_binary(const std::filesystem::path& exe_path) {
-    return KernelProbeResult{exe_path, "cproxy 1.0.0", true};
+    return KernelProbeResult{exe_path, "Mihomo v1.19.36", true};
 }
 
 std::optional<KernelProbeResult> discover_existing_core(
     const std::filesystem::path& data_dir,
     const std::optional<std::filesystem::path>& configured) {
     if (configured && !configured->empty()) {
-        return KernelProbeResult{*configured, "cproxy 1.0.0", true};
+        return KernelProbeResult{*configured, "Mihomo v1.19.36", true};
     }
-    return KernelProbeResult{managed_core_path(data_dir), "cproxy 1.0.0", true};
+    return KernelProbeResult{managed_core_path(data_dir), "Mihomo v1.19.36", true};
 }
 
 void ensure_bundled_geodata_seeded(

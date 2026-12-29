@@ -282,33 +282,44 @@ AnyElement render_profiles_subpage(
     scroll.child(std::move(auto_card));
     page.child(std::move(scroll));
 
-    // Bottom action dock: [Scan] [Link] [File] + blue Refresh All FAB
-    auto dock = div().flex().flex_row().items_center().justify_between().gap(px(8.0f)).w_full()
+    // Bottom action dock: [Scan] [Link] [File] + blue Refresh button (fits cleanly on 360dp)
+    auto dock = div().flex().flex_row().items_center().justify_between().gap(px(6.0f)).w_full()
                     .px(px(12.0f)).pt(px(8.0f)).pb(px(std::max(10.0f, ctx.safe_bottom + 6.0f)))
                     .bg(p.sidebar).border_t_1().border_color(p.divider).flex_shrink_0();
 
-    auto left_btns = div().flex().flex_row().items_center().gap(px(6.0f)).min_w_0();
-    left_btns.child(pill_button(
-        "prof_btn_scan", 0, tr("扫码"), p.subtle, p.text, p.card_border,
-        [&ctx]() { if (ctx.host.ui_action) ctx.host.ui_action("scan", 0); },
-        ui::UiIcon::QrCode, 36.0f));
-    left_btns.child(pill_button(
-        "prof_btn_link", 1, tr("链接"), p.subtle, p.text, p.card_border,
+    auto compact_dock_btn = [&](std::string_view id, std::uint64_t key, std::string_view label,
+                                Hsla bg, Hsla fg, Hsla bd, ui::UiIcon ic, std::function<void()> on_click) {
+        auto btn = div().id(id, key).flex().flex_row().items_center().justify_center().gap(px(4.5f))
+                       .h(px(36.0f)).px(px(10.5f)).rounded(px(18.0f))
+                       .bg(bg).border_1().border_color(bd).flex_shrink_0()
+                       .active([](StyleRefinement& s) { s.opacity(0.84f); })
+                       .on_click([cb = std::move(on_click)](const ClickEvent& ev, Window&, App&) {
+                           ev.stop_propagation();
+                           if (cb) cb();
+                       });
+        btn.child(ui::render_icon(ic, fg, 13.5f));
+        btn.child(text(std::string{label}).size(px(12.0f)).weight(FontWeight::SemiBold).color(fg).no_wrap());
+        return into_any_element(std::move(btn));
+    };
+
+    auto left_btns = div().flex().flex_row().items_center().gap(px(5.0f)).min_w_0();
+    left_btns.child(compact_dock_btn(
+        "prof_btn_scan", 0, tr("扫码导入", "Scan QR"), p.subtle, p.text, p.card_border, ui::UiIcon::QrCode,
+        [&ctx]() { if (ctx.host.ui_action) ctx.host.ui_action("scan", 0); }));
+    left_btns.child(compact_dock_btn(
+        "prof_btn_link", 1, tr("链接", "Link"), p.subtle, p.text, p.card_border, ui::UiIcon::Link,
         [&ctx]() {
             ctx.router.open_sheet(ImportProfileSheet{});
             if (ctx.request_render) ctx.request_render();
-        },
-        ui::UiIcon::Link, 36.0f));
-    left_btns.child(pill_button(
-        "prof_btn_file", 2, tr("文件"), p.subtle, p.text, p.card_border,
-        [&ctx]() { if (ctx.host.open_file_picker) ctx.host.open_file_picker(); },
-        ui::UiIcon::ImportFolder, 36.0f));
+        }));
+    left_btns.child(compact_dock_btn(
+        "prof_btn_file", 2, tr("文件", "File"), p.subtle, p.text, p.card_border, ui::UiIcon::ImportFolder,
+        [&ctx]() { if (ctx.host.open_file_picker) ctx.host.open_file_picker(); }));
     dock.child(std::move(left_btns));
 
-    dock.child(pill_button(
-        "prof_btn_refresh_all", 3, tr("全部刷新"), p.accent, p.on_accent, p.accent,
-        [cb = cbs.on_update_all_profiles]() { if (cb) cb(); },
-        ui::UiIcon::Refresh, 38.0f));
+    dock.child(compact_dock_btn(
+        "prof_btn_refresh_all", 3, tr("刷新", "Refresh"), p.accent, p.on_accent, p.accent, ui::UiIcon::Refresh,
+        [cb = cbs.on_update_all_profiles]() { if (cb) cb(); }));
     page.child(std::move(dock));
 
     return into_any_element(std::move(page));

@@ -13,15 +13,15 @@
 
 #include <ankerl/unordered_dense.h>
 
-#ifdef _WIN32
-#include <cproxy/core/proxy_kernel.hpp>
-#endif
-
 #include "cclash/domain/types.hpp"
 #include "cclash/engine/kernel_rpc_client.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 
 namespace cclash::engine {
+
+#ifdef _WIN32
+class KernelSupervisor;
+#endif
 
 struct KernelStartRequest {
     std::filesystem::path data_dir;
@@ -29,15 +29,12 @@ struct KernelStartRequest {
     domain::AppSettings settings;
     std::vector<SubscriptionSource> extra_sources;
     bool primary_health_unusable = false;
+    std::optional<std::filesystem::path> core_exe;
 };
 
 class KernelEngine {
 public:
-#ifdef _WIN32
-    explicit KernelEngine(cproxy::HostHooks hooks = {});
-#else
     KernelEngine();
-#endif
     ~KernelEngine();
 
     KernelEngine(const KernelEngine&) = delete;
@@ -94,7 +91,6 @@ public:
     void clear_running_info();
 
 #ifdef _WIN32
-    [[nodiscard]] const cproxy::ProxyKernel& raw_kernel() const noexcept { return kernel_; }
     [[nodiscard]] std::uint16_t active_mixed_port() const noexcept;
 #endif
 
@@ -103,11 +99,8 @@ private:
 
     mutable std::mutex state_mu_;
 #ifdef _WIN32
-    cproxy::ProxyKernel kernel_;
-    std::shared_ptr<const cproxy::KernelPlan> active_plan_;
+    std::unique_ptr<KernelSupervisor> supervisor_;
     std::uint16_t mixed_port_ = 0;
-    bool running_ = false;
-    bool tun_attached_ = false;
 #endif
     std::optional<domain::KernelRunningInfo> cached_running_info_;
     bool externally_attached_ = false;

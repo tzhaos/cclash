@@ -22,7 +22,7 @@ int run_ui_headless_tests(const std::filesystem::path& renders_dir);
 
 namespace {
 
-int run_real_cproxy_lifecycle_test() {
+int run_real_mihomo_lifecycle_test() {
     using namespace cclash::domain;
     using namespace cclash::engine;
     using namespace cclash::infra;
@@ -30,107 +30,7 @@ int run_real_cproxy_lifecycle_test() {
     std::error_code ec;
     const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto temp_dir =
-        std::filesystem::temp_directory_path(ec) / ("cclash_cproxy_integ_" + std::to_string(ticks));
-    std::filesystem::create_directories(temp_dir, ec);
-
-    struct Cleanup {
-        std::filesystem::path dir;
-        KernelSupervisor* mgr = nullptr;
-        ~Cleanup() {
-            if (mgr) mgr->stop();
-            std::error_code e;
-            std::filesystem::remove_all(dir, e);
-        }
-    } cleanup{temp_dir, nullptr};
-
-    auto probed = discover_existing_core(temp_dir);
-    if (!probed) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: built-in cproxy not discovered\n";
-        return 1;
-    }
-    ensure_bundled_geodata_seeded(probed->path, temp_dir);
-
-    AppSettings settings;
-    auto free_port = allocate_free_loopback_port();
-    if (!free_port) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: allocate_free_loopback_port failed: "
-                  << free_port.error() << "\n";
-        return 1;
-    }
-    settings.mixed_port = *free_port;
-    settings.mode = ProxyMode::Rule;
-    settings.tun_enabled = false;
-    settings.system_proxy_enabled = false;
-
-    KernelSupervisor mgr;
-    cleanup.mgr = &mgr;
-
-    auto started = mgr.start(probed->path, temp_dir, generate_minimal_fallback_yaml(), settings);
-    if (!started) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: start failed: " << started.error() << "\n";
-        return 1;
-    }
-
-    auto api = KernelRpcClient::create(started->controller_addr, started->secret);
-    if (!api) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: KernelRpcClient::create failed: " << api.error() << "\n";
-        return 1;
-    }
-
-    auto ver = api->get_version();
-    if (!ver || ver->empty()) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: get_version failed\n";
-        return 1;
-    }
-
-    auto proxies = api->get_proxies();
-    if (!proxies) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: get_proxies failed: " << proxies.error() << "\n";
-        return 1;
-    }
-
-    if (auto r = api->patch_mode(ProxyMode::Global); !r) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: patch_mode(Global) failed: " << r.error() << "\n";
-        return 1;
-    }
-    auto cfg1 = api->get_configs_summary();
-    if (!cfg1 || cfg1->mode != ProxyMode::Global) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: mode did not switch to Global\n";
-        return 1;
-    }
-
-    if (auto r = api->patch_mode(ProxyMode::Rule); !r) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: patch_mode(Rule) failed: " << r.error() << "\n";
-        return 1;
-    }
-    auto cfg2 = api->get_configs_summary();
-    if (!cfg2 || cfg2->mode != ProxyMode::Rule) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: mode did not switch back to Rule\n";
-        return 1;
-    }
-
-    mgr.stop();
-    if (mgr.is_running()) {
-        std::cerr << "[FAIL] real_cproxy_lifecycle: core still running after stop()\n";
-        return 1;
-    }
-
-    std::cout << "[PASS] real_cproxy_lifecycle: " << *ver
-              << " (port=" << settings.mixed_port
-              << ", proxies=" << proxies->nodes.size()
-              << ", mode=Global->Rule, clean stop)\n";
-    return 0;
-}
-
-int run_real_cproxy_rulepacks_and_tun_scope_test() {
-    using namespace cclash::domain;
-    using namespace cclash::engine;
-    using namespace cclash::infra;
-
-    std::error_code ec;
-    const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
-    const auto temp_dir =
-        std::filesystem::temp_directory_path(ec) / ("cclash_cproxy_rp_tun_" + std::to_string(ticks));
+        std::filesystem::temp_directory_path(ec) / ("cclash_mihomo_integ_" + std::to_string(ticks));
     std::filesystem::create_directories(temp_dir, ec);
 
     struct Cleanup {
@@ -143,7 +43,111 @@ int run_real_cproxy_rulepacks_and_tun_scope_test() {
 
     auto probed = discover_existing_core(temp_dir);
     if (!probed) {
-        std::cerr << "[FAIL] real_cproxy_rulepacks_tun: built-in cproxy not discovered\n";
+        std::cerr << "[FAIL] real_mihomo_lifecycle: built-in Mihomo not discovered\n";
+        return 1;
+    }
+    ensure_bundled_geodata_seeded(probed->path, temp_dir);
+
+    AppSettings settings;
+    auto free_port = allocate_free_loopback_port();
+    if (!free_port) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: allocate_free_loopback_port failed: "
+                  << free_port.error() << "\n";
+        return 1;
+    }
+    settings.mixed_port = *free_port;
+    settings.mode = ProxyMode::Rule;
+    settings.tun_enabled = false;
+    settings.system_proxy_enabled = false;
+
+    KernelSupervisor mgr;
+
+    auto started = mgr.start(probed->path, temp_dir, generate_minimal_fallback_yaml(), settings);
+    if (!started) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: start failed: " << started.error() << "\n";
+        return 1;
+    }
+
+    if (!mgr.is_running() || !mgr.running_info() || started->pid == 0 || started->secret.size() != 32 ||
+        !started->controller_addr.starts_with("127.0.0.1:") || started->version != probed->version ||
+        started->runtime_yaml_path != temp_dir / "runtime.yaml") {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: unexpected process or controller information\n";
+        return 1;
+    }
+
+    auto api = KernelRpcClient::create(started->controller_addr, started->secret);
+    if (!api) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: KernelRpcClient::create failed: " << api.error() << "\n";
+        return 1;
+    }
+
+    auto ver = api->get_version();
+    if (!ver || ver->empty()) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: get_version failed\n";
+        return 1;
+    }
+
+    auto proxies = api->get_proxies();
+    if (!proxies) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: get_proxies failed: " << proxies.error() << "\n";
+        return 1;
+    }
+
+    if (auto r = api->patch_mode(ProxyMode::Global); !r) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: patch_mode(Global) failed: " << r.error() << "\n";
+        return 1;
+    }
+    auto cfg1 = api->get_configs_summary();
+    if (!cfg1 || cfg1->mode != ProxyMode::Global) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: mode did not switch to Global\n";
+        return 1;
+    }
+
+    if (auto r = api->patch_mode(ProxyMode::Rule); !r) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: patch_mode(Rule) failed: " << r.error() << "\n";
+        return 1;
+    }
+    auto cfg2 = api->get_configs_summary();
+    if (!cfg2 || cfg2->mode != ProxyMode::Rule) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: mode did not switch back to Rule\n";
+        return 1;
+    }
+
+    mgr.stop();
+    if (mgr.is_running() || mgr.running_info()) {
+        std::cerr << "[FAIL] real_mihomo_lifecycle: core still running after stop()\n";
+        return 1;
+    }
+
+    std::cout << "[PASS] real_mihomo_lifecycle: " << *ver
+              << " (port=" << settings.mixed_port
+              << ", proxies=" << proxies->nodes.size()
+              << ", mode=Global->Rule, clean stop)\n";
+    return 0;
+}
+
+int run_real_mihomo_rulepacks_and_tun_scope_test() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+    using namespace cclash::infra;
+
+    std::error_code ec;
+    const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto temp_dir =
+        std::filesystem::temp_directory_path(ec) / ("cclash_mihomo_rp_tun_" + std::to_string(ticks));
+    std::filesystem::create_directories(temp_dir, ec);
+
+    struct Cleanup {
+        std::filesystem::path dir;
+        ~Cleanup() {
+            std::error_code e;
+            std::filesystem::remove_all(dir, e);
+        }
+    } cleanup{temp_dir};
+
+    auto probed = discover_existing_core(temp_dir);
+    if (!probed) {
+        std::cerr << "[FAIL] real_mihomo_rulepacks_tun: built-in Mihomo not discovered\n";
         return 1;
     }
     ensure_bundled_geodata_seeded(probed->path, temp_dir);
@@ -175,7 +179,7 @@ rules:
         }
         auto res = KernelSupervisor::test_config(probed->path, temp_dir, cfg_path);
         if (!res) {
-            std::cerr << "[FAIL] " << label << ": cproxy rejected YAML: " << res.error() << "\n";
+            std::cerr << "[FAIL] " << label << ": Mihomo rejected YAML: " << res.error() << "\n";
             return false;
         }
         return true;
@@ -246,7 +250,7 @@ rules:
         if (!verify_case("case4_whitelist_pure_cidr_v6", generate_minimal_fallback_yaml(), st)) return 1;
     }
 
-    std::cout << "[PASS] real_cproxy_rulepacks_and_tun_scope: 4/4 synthesized YAMLs validated by cproxy\n";
+    std::cout << "[PASS] real_mihomo_rulepacks_and_tun_scope: 4/4 synthesized YAMLs validated by Mihomo\n";
     return 0;
 }
 
@@ -335,10 +339,10 @@ int run_real_tun_service_ipc_handover_test() {
         return 1;
     }
 
-    // Start in-process cproxy via service IPC with multi-subscription fusion enabled
+    // Start Mihomo via service IPC with multi-subscription fusion enabled
     auto probed = discover_existing_core(temp_dir);
     if (!probed) {
-        std::cerr << "[FAIL] real_tun_service_ipc_handover: built-in cproxy not discovered\n";
+        std::cerr << "[FAIL] real_tun_service_ipc_handover: built-in Mihomo not discovered\n";
         return 1;
     }
     ensure_bundled_geodata_seeded(probed->path, temp_dir);
@@ -460,12 +464,12 @@ int main(int argc, char** argv) {
     int rc = 0;
     rc |= run_core_tests();
     rc |= run_ui_headless_tests(renders_dir);
-    rc |= run_real_cproxy_lifecycle_test();
-    rc |= run_real_cproxy_rulepacks_and_tun_scope_test();
+    rc |= run_real_mihomo_lifecycle_test();
+    rc |= run_real_mihomo_rulepacks_and_tun_scope_test();
     rc |= run_real_tun_service_ipc_handover_test();
 
     if (rc == 0) {
-        std::cout << "[PASS] ALL cclash_tests suites passed (core + ui_headless + real_cproxy_lifecycle + real_cproxy_rulepacks_tun + real_tun_service_ipc_handover)\n";
+        std::cout << "[PASS] ALL cclash_tests suites passed (core + ui_headless + real_mihomo_lifecycle + real_mihomo_rulepacks_tun + real_tun_service_ipc_handover)\n";
     } else {
         std::cerr << "[FAIL] cclash_tests had failures\n";
     }

@@ -15,7 +15,6 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -87,7 +86,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
     private var allApps: List<AppItem> = emptyList()
     private lateinit var adapter: AppListAdapter
     private lateinit var summaryView: TextView
-    private var refreshPresetChips: (() -> Unit)? = null
+    private var refreshPresets: (() -> Unit)? = null
 
     private data class QuickPreset(
         val label: String,
@@ -102,27 +101,46 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
         private const val ARG_DARK = "dark"
         private const val ARG_ACCENT = "accent"
 
+        // Bank + Remote Control direct preset (ART-AND-04)
+        private val BANK_REMOTE_PREFIXES = listOf(
+            // Remote control
+            "com.netease.uuremote",
+            "com.netease.uu.remote",
+            "com.netease.gameviewer",
+            "youqu.android.todesk",
+            "com.oray.sunlogin",
+            "com.teamviewer.teamviewer.market.mobile",
+            "com.teamviewer.host.market",
+            "com.anydesk.anydeskandroid",
+            "com.carriez.flutter_hbb",
+            "com.rustdesk.rustdesk",
+            // Common Chinese banks & payment
+            "cmb.pb",
+            "com.cmbchina.pb",
+            "com.icbc",
+            "com.chinamworld.main",
+            "com.android.bankabc",
+            "com.chinamworld.bocmbci",
+            "com.bankcomm.Bankcomm",
+            "com.yitong.mbank.psbc",
+            "com.unionpay",
+            "com.pingan.paces.ccms",
+            "com.ecitic.bank.mobile",
+            "com.cebbank.mobile.cemb",
+            "com.cib.cibmb",
+            "com.spdbccc.app",
+            "cn.com.spdb.mobilebank.per",
+            "cn.com.cmbc.newmbank",
+            "com.eg.android.AlipayGphone"
+        )
+
         private val QUICK_PRESETS = listOf(
             QuickPreset(
                 "微信/QQ",
                 listOf("com.tencent.mm", "com.tencent.mobileqq", "com.tencent.tim", "com.tencent.wework")
             ),
             QuickPreset(
-                "支付宝/网银",
-                listOf(
-                    "com.eg.android.AlipayGphone",
-                    "cmb.pb",
-                    "com.icbc",
-                    "com.chinamworld.main",
-                    "com.android.bankabc",
-                    "com.chinamworld.bocmbci",
-                    "com.bankcomm.Bankcomm",
-                    "com.unionpay",
-                    "com.pingan.paces.ccms"
-                )
-            ),
-            QuickPreset(
-                "高德/百度地图",
+                "地图导航",
                 listOf("com.autonavi.minimap", "com.baidu.BaiduMap", "com.tencent.map")
             ),
             QuickPreset(
@@ -180,7 +198,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
 
     override fun onDestroyView() {
         applyColors = null
-        refreshPresetChips = null
+        refreshPresets = null
         super.onDestroyView()
     }
 
@@ -215,7 +233,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
         val title = TextView(ctx).apply {
             text = "分应用代理"
             textSize = 17f
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val saveBtn = MaterialButton(ctx).apply {
@@ -236,19 +254,20 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
 
         summaryView = TextView(ctx).apply {
             textSize = 12f
-            setPadding(0, px(6), 0, px(8))
+            setPadding(0, px(4), 0, px(6))
         }
         root.addView(summaryView)
 
         val tabs = TabLayout(ctx).apply {
             addTab(newTab().setText("全部代理"))
-            addTab(newTab().setText("白名单"))
-            addTab(newTab().setText("黑名单"))
+            addTab(newTab().setText("仅代理所选"))
+            addTab(newTab().setText("所选应用直连"))
             getTabAt(currentMode.coerceIn(0, 2))?.select()
             addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
                 override fun onTabSelected(tab: TabLayout.Tab?) {
                     currentMode = tab?.position ?: 0
                     updateSummary()
+                    refreshPresets?.invoke()
                 }
                 override fun onTabUnselected(tab: TabLayout.Tab?) {}
                 override fun onTabReselected(tab: TabLayout.Tab?) {}
@@ -256,7 +275,30 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
         }
         root.addView(tabs)
 
-        // Quick-preset chip strip for common Chinese bypass apps installed on device
+        // Prominent Bank & Remote Control Direct toggle card (ART-AND-04)
+        val bankRemoteCard = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(px(14), px(10), px(12), px(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = px(10)
+            }
+        }
+        val bankRemoteLabel = TextView(ctx).apply {
+            text = "银行、远控应用直连"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val bankRemoteSwitch = MaterialSwitch(ctx)
+        bankRemoteCard.addView(bankRemoteLabel)
+        bankRemoteCard.addView(bankRemoteSwitch)
+        root.addView(bankRemoteCard)
+
+        // Secondary quick preset chips
         val presetScroll = HorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = false
             setPadding(0, px(8), 0, px(2))
@@ -267,17 +309,36 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
         }
         val presetChipViews = mutableListOf<Pair<QuickPreset, TextView>>()
 
-        fun matchedInstalledFor(preset: QuickPreset): List<String> {
+        fun matchedInstalled(prefixes: List<String>): List<String> {
             return allApps.map { it.packageName }.filter { pkg ->
-                preset.packagePrefixes.any { pfx -> pkg == pfx || pkg.startsWith("$pfx.") }
+                prefixes.any { pfx -> pkg == pfx || pkg.startsWith("$pfx.") }
             }
         }
 
-        fun stylePresetChips() {
+        var updatingBankSwitch = false
+        fun syncPresetControls() {
             val palette = colors
+            val cardBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = px(12).toFloat()
+                setColor(palette.canvas)
+                setStroke(px(1), palette.inactive)
+            }
+            bankRemoteCard.background = cardBg
+            bankRemoteLabel.setTextColor(palette.text)
+            bankRemoteSwitch.thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            bankRemoteSwitch.trackTintList = palette.checkedColors(palette.inactive)
+
+            val matchedBank = matchedInstalled(BANK_REMOTE_PREFIXES)
+            val bankActive = currentMode == 2 && matchedBank.isNotEmpty() &&
+                matchedBank.all { selectedPackages.contains(it) }
+            updatingBankSwitch = true
+            bankRemoteSwitch.isChecked = bankActive
+            updatingBankSwitch = false
+
             val softAccent = (palette.accent and 0x00FFFFFF) or 0x22000000
             for ((preset, chip) in presetChipViews) {
-                val matched = matchedInstalledFor(preset)
+                val matched = matchedInstalled(preset.packagePrefixes)
                 val active = matched.isNotEmpty() && matched.all { selectedPackages.contains(it) }
                 val bg = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
@@ -290,7 +351,35 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
                 chip.setTypeface(Typeface.DEFAULT, if (active) Typeface.BOLD else Typeface.NORMAL)
             }
         }
-        refreshPresetChips = { stylePresetChips() }
+        refreshPresets = { syncPresetControls() }
+
+        fun toggleBankRemote(enable: Boolean) {
+            val matched = matchedInstalled(BANK_REMOTE_PREFIXES)
+            if (enable) {
+                if (matched.isEmpty()) {
+                    Toast.makeText(ctx, "未检测到已安装的银行或远控应用", Toast.LENGTH_SHORT).show()
+                    syncPresetControls()
+                    return
+                }
+                if (currentMode != 2) {
+                    currentMode = 2
+                    tabs.getTabAt(2)?.select()
+                }
+                selectedPackages.addAll(matched)
+            } else {
+                selectedPackages.removeAll(matched.toSet())
+            }
+            updateSummary()
+            syncPresetControls()
+            adapter.notifyDataSetChanged()
+        }
+
+        bankRemoteSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!updatingBankSwitch) toggleBankRemote(checked)
+        }
+        bankRemoteCard.setOnClickListener {
+            bankRemoteSwitch.isChecked = !bankRemoteSwitch.isChecked
+        }
 
         for ((idx, preset) in QUICK_PRESETS.withIndex()) {
             val chip = TextView(ctx).apply {
@@ -304,7 +393,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
                     if (idx > 0) marginStart = px(6)
                 }
                 setOnClickListener {
-                    val matched = matchedInstalledFor(preset)
+                    val matched = matchedInstalled(preset.packagePrefixes)
                     if (matched.isEmpty()) {
                         Toast.makeText(ctx, "未检测到已安装的${preset.label}应用", Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
@@ -316,7 +405,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
                         selectedPackages.addAll(matched)
                     }
                     updateSummary()
-                    stylePresetChips()
+                    syncPresetControls()
                     adapter.notifyDataSetChanged()
                 }
             }
@@ -333,7 +422,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
         }
         val searchInput = EditText(ctx).apply {
             setText(searchQuery)
-            hint = "搜索应用或包名"
+            hint = "搜索应用"
             textSize = 13f
             isSingleLine = true
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -362,7 +451,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
         adapter = AppListAdapter(selectedPackages, colors) { pkg, checked ->
             if (checked) selectedPackages.add(pkg) else selectedPackages.remove(pkg)
             updateSummary()
-            refreshPresetChips?.invoke()
+            refreshPresets?.invoke()
         }
         val recycler = RecyclerView(ctx).apply {
             layoutManager = LinearLayoutManager(ctx)
@@ -393,7 +482,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
             recycler.setBackgroundColor(colors.canvas)
             adapter.colors = colors
             adapter.notifyDataSetChanged()
-            stylePresetChips()
+            syncPresetControls()
         }
         applyColors?.invoke()
         updateSummary()
@@ -407,11 +496,11 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
 
     private fun updateSummary() {
         val modeDesc = when (currentMode) {
-            1 -> "白名单 · 仅所选应用走代理"
-            2 -> "黑名单 · 所选应用直连不走代理"
-            else -> "全部代理 · 所有应用均通过 VPN"
+            1 -> "仅代理所选"
+            2 -> "所选直连"
+            else -> "全部代理"
         }
-        summaryView.text = "已选 ${selectedPackages.size} 个应用 · $modeDesc"
+        summaryView.text = "已选 ${selectedPackages.size} 个 · $modeDesc"
     }
 
     private fun loadInstalledApps() {
@@ -439,7 +528,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
             }
             allApps = loaded
             applyFilter()
-            refreshPresetChips?.invoke()
+            refreshPresets?.invoke()
         }
     }
 
@@ -470,7 +559,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
             val icon: ImageView,
             val title: TextView,
             val pkg: TextView,
-            val cb: CheckBox
+            val sw: MaterialSwitch
         ) : RecyclerView.ViewHolder(row)
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppItemViewHolder {
@@ -500,7 +589,7 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 textSize = 14f
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTypeface(typeface, Typeface.BOLD)
             }
             val pkg = TextView(ctx).apply {
                 textSize = 11f
@@ -510,11 +599,11 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
             }
             textCol.addView(title)
             textCol.addView(pkg)
-            val cb = CheckBox(ctx)
+            val sw = MaterialSwitch(ctx)
             row.addView(icon)
             row.addView(textCol)
-            row.addView(cb)
-            return AppItemViewHolder(row, icon, title, pkg, cb)
+            row.addView(sw)
+            return AppItemViewHolder(row, icon, title, pkg, sw)
         }
 
         override fun getItemCount(): Int = items.size
@@ -523,17 +612,18 @@ class PerAppPickerSheet : BottomSheetDialogFragment() {
             val item = items[position]
             holder.title.setTextColor(colors.text)
             holder.pkg.setTextColor(colors.secondary)
-            holder.cb.buttonTintList = colors.checkedColors(colors.secondary)
+            holder.sw.thumbTintList = ColorStateList.valueOf(Color.WHITE)
+            holder.sw.trackTintList = colors.checkedColors(colors.inactive)
             holder.title.text = item.label
             holder.pkg.text = item.packageName
             holder.icon.setImageDrawable(item.icon)
-            holder.cb.setOnCheckedChangeListener(null)
-            holder.cb.isChecked = selected.contains(item.packageName)
-            holder.cb.setOnCheckedChangeListener { _, checked ->
+            holder.sw.setOnCheckedChangeListener(null)
+            holder.sw.isChecked = selected.contains(item.packageName)
+            holder.sw.setOnCheckedChangeListener { _, checked ->
                 onToggle(item.packageName, checked)
             }
             holder.row.setOnClickListener {
-                holder.cb.isChecked = !holder.cb.isChecked
+                holder.sw.isChecked = !holder.sw.isChecked
             }
         }
     }

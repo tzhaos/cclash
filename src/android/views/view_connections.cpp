@@ -32,29 +32,6 @@ using namespace cgui;
 using namespace ui_widgets;
 using cclash::i18n::tr;
 
-[[nodiscard]] std::string strip_host_port(std::string_view raw) {
-    const std::string_view sv = domain::trim_sv(raw);
-    if (sv.empty()) return {};
-    if (sv.front() == '[') {
-        if (const auto rb = sv.find(']'); rb != std::string_view::npos) {
-            return std::string{sv.substr(1, rb - 1)};
-        }
-    }
-    if (const auto colon = sv.rfind(':'); colon != std::string_view::npos && sv.find(':') == colon) {
-        return std::string{sv.substr(0, colon)};
-    }
-    return std::string{sv};
-}
-
-[[nodiscard]] std::pair<std::string, std::string> host_rule_target(std::string_view raw_host) {
-    const std::string host = strip_host_port(raw_host);
-    std::array<std::uint8_t, 4> ip4{};
-    if (domain::parse_ipv4(host, ip4)) return {"IP-CIDR", host + "/32"};
-    std::array<std::uint8_t, 16> ip6{};
-    if (domain::parse_ipv6(host, ip6)) return {"IP-CIDR6", host + "/128"};
-    return {"DOMAIN-SUFFIX", host};
-}
-
 [[nodiscard]] AnyElement conn_flag(std::string_view code, const ui::UiPalette& p) {
     const std::string_view svg = ui::flag_svg(code);
     if (svg.empty()) return into_any_element(div().w(px(0.0f)).h(px(0.0f)));
@@ -97,7 +74,6 @@ AnyElement render_connections_subpage(
     std::uint32_t tcp_cnt = 0, udp_cnt = 0;
     std::vector<const ui::UiConnectionRow*> filtered;
     filtered.reserve(vm.connections.size());
-    const ui::UiConnectionRow* selected_row = nullptr;
     const std::string& cur_sel_id = !ctx.selected_conn_id.empty()
         ? ctx.selected_conn_id
         : vm.selected_connection_id;
@@ -106,7 +82,6 @@ AnyElement render_connections_subpage(
         if (domain::icontains(c.inspector_meta, "UDP")) ++udp_cnt;
         else ++tcp_cnt;
 
-        if (!cur_sel_id.empty() && c.id == cur_sel_id) selected_row = &c;
         if (!vm.connections_search.empty()) {
             const auto& badge = ctx.icons.resolve(c.process);
             const bool hit = domain::icontains(c.process, vm.connections_search) ||
@@ -177,44 +152,57 @@ AnyElement render_connections_subpage(
                 ? tr("未知应用", "Unknown App")
                 : badge.display_name();
 
-            auto card = card_box(p, 12.0f, 10.0f, 13.0f).id("conn_card", static_cast<std::uint64_t>(i));
+            auto card = card_box(p, 13.0f, 11.0f, 14.0f).id("conn_card", static_cast<std::uint64_t>(i));
             card.gap(px(6.0f))
-                .on_click([cid = conn.id, is_sel, cb = cbs.on_select_connection, &ctx](const ClickEvent&, Window&, App&) {
-                    ctx.selected_conn_id = is_sel ? std::string{} : cid;
-                    if (cb) cb(ctx.selected_conn_id);
+                .active([&p](StyleRefinement& s) { s.bg(p.subtle); })
+                .on_click([cid = conn.id, proc = conn.process, lbl = std::string{app_label},
+                           host = conn.host, cb = cbs.on_select_connection, &ctx](const ClickEvent&, Window&, App&) {
+                    ctx.selected_conn_id = cid;
+                    if (cb) cb(cid);
+                    ctx.router.open_sheet(ConnectionActionsSheet{cid, proc, lbl, host});
                     if (ctx.request_render) ctx.request_render();
                 });
             if (is_sel) card.border_color(p.accent_border).bg(p.accent_soft);
 
-            // Top row: Real Android app icon + localized app label + host + traffic
+            // Top row: Real Android app icon + localized app label + host + semantic route & traffic
             auto top = div().flex().flex_row().items_center().justify_between().gap(px(8.0f)).w_full();
             auto app_l = div().flex().flex_row().items_center().gap(px(8.0f)).flex_1().min_w_0();
             app_l.child(ctx.icons.make_icon_element(conn.process, 28.0f, p));
-            auto title_col = div().flex().flex_col().flex_1().min_w_0().gap(px(1.5f));
-            title_col.child(text(std::string{app_label}).size(px(12.5f)).weight(FontWeight::Bold).color(p.text).ellipsis());
+            auto title_col = div().flex().flex_col().flex_1().min_w_0().gap(px(2.0f));
+            title_col.child(text(std::string{app_label}).size(px(13.0f)).weight(FontWeight::Bold).color(p.text).ellipsis());
             title_col.child(text(conn.host).font_family(p.font_mono).size(px(11.0f)).color(p.text_secondary).ellipsis());
             app_l.child(std::move(title_col));
             top.child(std::move(app_l));
-            top.child(text(conn.traffic_text).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.text).no_wrap());
-            card.child(std::move(top));
 
-            // Middle row: rule badge + exit node with flag
-            auto mid = div().flex().flex_row().items_center().justify_between().gap(px(6.0f)).w_full();
-            if (!conn.rule_text.empty()) {
-                mid.child(status_badge(conn.rule_text, p.subtle, p.text_secondary, p.card_border));
-            }
-            auto exit_wrap = div().flex().flex_row().items_center().gap(px(5.0f)).min_w_0();
+            auto right_col = div().flex().flex_col().items_end().gap(px(3.0f)).flex_shrink_0();
+            auto exit_wrap = div().flex().flex_row().items_center().gap(px(5.0f));
             if (!conn.is_direct && !conn.region_code.empty()) {
                 exit_wrap.child(conn_flag(conn.region_code, p));
+            } else {
+                const ui::UiIcon route_ic = conn.is_direct
+                    ? ui::UiIcon::Direct
+                    : ui::resolve_group_icon(conn.exit_node, {});
+                exit_wrap.child(ui::render_icon(route_ic, conn.is_direct ? p.success : p.text_secondary, 13.0f));
             }
-            exit_wrap.child(text(conn.exit_node).size(px(11.0f)).weight(FontWeight::Medium)
-                                .color(conn.is_direct ? p.success : p.accent).ellipsis());
-            mid.child(std::move(exit_wrap));
-            card.child(std::move(mid));
+            const std::string exit_lbl = domain::normalize_china_display_name(conn.exit_node);
+            exit_wrap.child(text(exit_lbl).size(px(11.5f)).weight(FontWeight::Medium)
+                                .color(conn.is_direct ? p.success : p.text_secondary).no_wrap());
+            right_col.child(std::move(exit_wrap));
+            right_col.child(text(conn.traffic_text).size(px(11.5f)).weight(FontWeight::SemiBold)
+                                .color(p.success).no_wrap());
+            top.child(std::move(right_col));
+            card.child(std::move(top));
 
-            if (!conn.inspector_meta.empty()) {
-                card.child(text(conn.inspector_meta).font_family(p.font_mono).size(px(10.0f))
-                               .color(p.muted).ellipsis());
+            if (!conn.rule_text.empty() || !conn.inspector_meta.empty()) {
+                auto meta_row = div().flex().flex_row().items_center().justify_between().gap(px(6.0f)).w_full();
+                if (!conn.rule_text.empty()) {
+                    meta_row.child(text(conn.rule_text).size(px(10.5f)).color(p.muted).ellipsis());
+                }
+                if (!conn.inspector_meta.empty()) {
+                    meta_row.child(text(conn.inspector_meta).font_family(p.font_mono).size(px(10.0f))
+                                       .color(p.muted).ellipsis());
+                }
+                card.child(std::move(meta_row));
             }
             scroll.child(std::move(card));
         }
@@ -222,58 +210,11 @@ AnyElement render_connections_subpage(
     scroll_box.child(std::move(scroll));
     page.child(std::move(scroll_box));
 
-    // Bottom dock: quick actions for selected connection + search + refresh
-    auto dock = div().flex().flex_col().gap(px(6.0f)).w_full()
+    // Bottom search & refresh bar (tap any connection card for the 4-item action sheet)
+    auto dock = div().flex().flex_row().items_center().justify_between().gap(px(6.0f)).w_full()
                     .px(px(12.0f)).pt(px(8.0f)).pb(px(std::max(10.0f, ctx.safe_bottom + 6.0f)))
                     .bg(p.sidebar).border_t_1().border_color(p.divider).flex_shrink_0();
 
-    const bool has_sel = (selected_row != nullptr);
-    const std::string sel_id = has_sel ? selected_row->id : std::string{};
-    const std::string sel_host = has_sel ? selected_row->host : std::string{};
-    const std::string sel_proc = has_sel ? selected_row->process : std::string{};
-    auto notify_select = [&ctx]() {
-        if (ctx.host.show_toast) ctx.host.show_toast(tr("请先点击选中一条连接", "Select a connection first"));
-    };
-
-    auto q_row = div().flex().flex_row().items_center().gap(px(5.0f)).w_full();
-    q_row.child(pill_button(
-        "conn_act_direct", 0, tr("加直连"),
-        has_sel ? p.success_bg : p.subtle, has_sel ? p.success : p.muted, has_sel ? p.success_border : p.card_border,
-        [has_sel, sel_host, cb = cbs.on_quick_add_rule, notify_select]() {
-            if (!has_sel) { notify_select(); return; }
-            auto [rtype, payload] = host_rule_target(sel_host);
-            if (cb && !payload.empty()) cb(rtype, payload, "DIRECT");
-        },
-        std::nullopt, 31.0f));
-    q_row.child(pill_button(
-        "conn_act_proxy", 1, tr("加代理"),
-        has_sel ? p.accent_soft : p.subtle, has_sel ? p.accent : p.muted, has_sel ? p.accent_border : p.card_border,
-        [has_sel, sel_host, cb = cbs.on_quick_add_rule, notify_select]() {
-            if (!has_sel) { notify_select(); return; }
-            auto [rtype, payload] = host_rule_target(sel_host);
-            if (cb && !payload.empty()) cb(rtype, payload, "PROXY");
-        },
-        std::nullopt, 31.0f));
-    q_row.child(pill_button(
-        "conn_act_block", 2, tr("拦截应用"),
-        has_sel ? p.warn_bg : p.subtle, has_sel ? p.warn : p.muted, has_sel ? p.warning_border : p.card_border,
-        [has_sel, sel_proc, cb = cbs.on_quick_add_rule, notify_select]() {
-            if (!has_sel || sel_proc.empty()) { notify_select(); return; }
-            if (cb) cb("PROCESS-NAME", sel_proc, "REJECT");
-        },
-        std::nullopt, 31.0f));
-    q_row.child(pill_button(
-        "conn_act_close", 3, tr("断开"),
-        has_sel ? p.danger_bg : p.subtle, has_sel ? p.danger : p.muted, has_sel ? p.danger_border : p.card_border,
-        [has_sel, sel_id, cb = cbs.on_close_connection, &ctx, notify_select]() {
-            if (!has_sel) { notify_select(); return; }
-            ctx.selected_conn_id.clear();
-            if (cb) cb(sel_id);
-        },
-        std::nullopt, 31.0f));
-    dock.child(std::move(q_row));
-
-    auto util_row = div().flex().flex_row().items_center().justify_between().gap(px(6.0f)).w_full();
     auto srch_grp = div().flex().flex_row().items_center().gap(px(6.0f)).min_w_0();
     srch_grp.child(pill_button(
         "conn_search_btn", 0,
@@ -283,7 +224,7 @@ AnyElement render_connections_subpage(
         vm.connections_search.empty() ? p.card_border : p.accent_border,
         [cur = vm.connections_search, &ctx]() {
             if (ctx.open_prompt) {
-                ctx.open_prompt("connection_search", tr("搜索进程 / 域名 / IP / 规则..."), tr("搜索..."), cur);
+                ctx.open_prompt("connection_search", tr("搜索连接", "Search Connections"), tr("应用 / 域名 / IP"), cur);
             }
         },
         ui::UiIcon::Search, 34.0f));
@@ -293,15 +234,14 @@ AnyElement render_connections_subpage(
             [cb = cbs.on_connections_search_changed]() { if (cb) cb({}); },
             ui::UiIcon::Close, 34.0f));
     }
-    util_row.child(std::move(srch_grp));
-    util_row.child(pill_button(
+    dock.child(std::move(srch_grp));
+    dock.child(pill_button(
         "conn_refresh_btn", 2, tr("刷新"), p.accent, p.on_accent, p.accent,
         [&ctx]() {
             if (ctx.host.ui_action) ctx.host.ui_action("connections", 1);
             if (ctx.request_render) ctx.request_render();
         },
         ui::UiIcon::Refresh, 34.0f));
-    dock.child(std::move(util_row));
     page.child(std::move(dock));
 
     return into_any_element(std::move(page));

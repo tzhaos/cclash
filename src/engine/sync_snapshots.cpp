@@ -249,7 +249,7 @@ std::expected<domain::AppSettings, std::string> apply_sync_zip_bytes(
 
     domain::AppSettings merged = merge_selective_sync_settings(current_local_settings, *parsed_settings);
 
-    // Pre-validate active profile + merged settings with cproxy when available
+    // Pre-validate active profile + merged settings with Mihomo when available
     std::error_code ec;
     if (core_exe && !core_exe->empty()) {
         std::string active_yaml = generate_minimal_fallback_yaml();
@@ -275,7 +275,7 @@ std::expected<domain::AppSettings, std::string> apply_sync_zip_bytes(
         auto check = KernelSupervisor::test_config(*core_exe, data_dir, staged);
         std::filesystem::remove(staged, ec);
         if (!check) {
-            return std::unexpected(std::format("Sync archive failed cproxy config precheck: {}", check.error()));
+            return std::unexpected(std::format("Sync archive failed Mihomo config precheck: {}", check.error()));
         }
     }
 

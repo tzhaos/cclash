@@ -197,7 +197,8 @@ std::string resolve_preset_for_darkness(std::string_view current_preset, bool wa
 }
 
 std::string format_kernel_version(std::string_view ver) {
-    if (ver.empty()) return "cproxy 1.0.0";
+    if (ver.empty()) return "Mihomo v1.19.36";
+    if (ver.starts_with('v')) return std::format("Mihomo {}", ver);
     return std::string(ver);
 }
 
@@ -785,12 +786,13 @@ void project_groups(
 
     vm.groups.clear();
     for (const auto& g : snap.groups) {
-        if (g.hidden || g.name.starts_with("__cclash_")) continue;
+        if (g.hidden || g.name.starts_with("__cclash_") || g.name == "固定地区") continue;
         UiGroupItem ug;
         ug.name = g.name;
         ug.display_name = display_group_name(g.name, zh);
+        if (zh) ug.display_name = normalize_china_display_name(ug.display_name);
         ug.type = g.group_type.as_display_str();
-        ug.is_managed = (g.name == "固定地区" || g.name == "跨订阅自动" || g.name == "跨订阅容灾");
+        ug.is_managed = (g.name == "跨订阅自动" || g.name == "跨订阅容灾");
         ug.is_auto = (g.group_type.kind == ProxyGroupTypeKind::UrlTest ||
                       g.group_type.kind == ProxyGroupTypeKind::Fallback ||
                       g.group_type.kind == ProxyGroupTypeKind::LoadBalance);
@@ -799,7 +801,7 @@ void project_groups(
         const std::string resolved_now =
             (g.now == "__cclash_primary_lock__" && !primary_lock_now.empty()) ? primary_lock_now : g.now;
         const auto now_san = sanitize_display_name(resolved_now);
-        ug.now_node = now_san.display_name.empty() ? resolved_now : now_san.display_name;
+        ug.now_node = normalize_china_display_name(now_san.display_name.empty() ? resolved_now : now_san.display_name);
         ug.now_region_code = now_san.region_badge.empty() ? classify_region(resolved_now) : now_san.region_badge;
 
         // Resolve delay through nested groups so group cards/rails reflect the active leaf node
@@ -825,7 +827,7 @@ void project_groups(
             UiNodeCard card;
             card.name = member;
             const auto sn = sanitize_display_name(member);
-            card.display_name = sn.display_name.empty() ? member : sn.display_name;
+            card.display_name = normalize_china_display_name(sn.display_name.empty() ? member : sn.display_name);
             card.region_code = sn.region_badge.empty() ? classify_region(member) : sn.region_badge;
             card.selected = (member == resolved_now);
             card.is_backup_sub = backup_nodes.contains(member);
@@ -896,6 +898,11 @@ void project_groups(
         vm.exit_region_code = primary->now_region_code.empty() ? "--" : primary->now_region_code;
         vm.exit_node_name = primary->now_node.empty() ? "-" : primary->now_node;
         vm.exit_delay_ms = primary->now_delay_ms;
+    } else {
+        vm.selected_group.clear();
+        vm.exit_region_code = "--";
+        vm.exit_node_name = "-";
+        vm.exit_delay_ms = 0;
     }
 
     project_rule_packs_and_tun_scope(vm, settings, active_profile_yaml);
@@ -927,7 +934,7 @@ std::vector<UiConnectionRow> project_connections(
             row.region_code.clear();
         } else {
             const auto sn = sanitize_display_name(final_proxy);
-            row.exit_node = sn.display_name.empty() ? final_proxy : sn.display_name;
+            row.exit_node = normalize_china_display_name(sn.display_name.empty() ? final_proxy : sn.display_name);
             row.region_code = sn.region_badge.empty() ? classify_region(final_proxy) : sn.region_badge;
             row.is_direct = false;
         }

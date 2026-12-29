@@ -1,4 +1,4 @@
-# Builds and packages cclash for Windows (with built-in C++23 cproxy kernel and offline geodata):
+# Builds and packages cclash for Windows (with built-in Mihomo kernel and offline geodata):
 #   dist/release/cclash-setup-windows-x64.exe      (Self-extracting Direct-EXE Setup with CCSETUP2 overlay)
 #   dist/release/cclash-windows-x64-portable.zip   (cclash.exe + cclash-cli.exe + resources/core/* + portable.txt)
 #   dist/release/cclash-windows-x64.msi            (Enterprise MSI via WiX v4/v5)
@@ -17,10 +17,11 @@ param(
 $ErrorActionPreference = "Stop"
 $Workspace = Resolve-Path (Join-Path $PSScriptRoot "..")
 
-# Ensure offline GeoIP/GeoSite databases are staged in assets/core/
+# Stage Mihomo and offline GeoIP/GeoSite databases in assets/core/
+& (Join-Path $PSScriptRoot "build-mihomo.ps1") -Arch $Arch
 & (Join-Path $PSScriptRoot "stage-geodata.ps1")
 $CoreDir = Join-Path $Workspace "assets\core"
-$CoreAssets = @("geoip.metadb", "geosite.dat", "country.mmdb", "geoip.dat")
+$CoreAssets = @("mihomo.exe", "geoip.metadb", "geosite.dat", "country.mmdb", "geoip.dat")
 foreach ($ca in $CoreAssets) {
     $p = Join-Path $CoreDir $ca
     if (-not (Test-Path $p)) { throw "Missing bundled core asset: $p" }
@@ -110,7 +111,7 @@ foreach ($ca in $CoreAssets) {
 $ZipPath = Join-Path $DistDir "cclash-windows-$Arch-portable.zip"
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal
-Write-Host ">>> Portable ZIP (with built-in cproxy kernel + offline Geodata): $ZipPath"
+Write-Host ">>> Portable ZIP (with built-in Mihomo kernel + offline Geodata): $ZipPath"
 
 # 2. Self-Contained Direct-EXE Setup (embeds the complete compressed ZIP bundle into CCSETUP2 Overlay)
 $SetupExePath = Join-Path $DistDir "cclash-setup-windows-$Arch.exe"
@@ -121,7 +122,7 @@ $packProc = Start-Process -FilePath $SetupStubExe `
 if ($packProc.ExitCode -ne 0 -or -not (Test-Path $SetupExePath)) {
     throw "cclash-setup --pack-setup failed (exit code $($packProc.ExitCode))"
 }
-Write-Host ">>> Direct-EXE Setup (with built-in cproxy kernel + offline Geodata): $SetupExePath"
+Write-Host ">>> Direct-EXE Setup (with built-in Mihomo kernel + offline Geodata): $SetupExePath"
 
 # 3. Enterprise Windows Installer MSI via WiX v4/v5
 $BuiltArtifacts = @($SetupExePath, $ZipPath)
@@ -154,7 +155,7 @@ if ($null -ne $WixExePath) {
         -o $MsiPath
     if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
     if (Test-Path $WixPdbPath) { Remove-Item -Force $WixPdbPath }
-    Write-Host ">>> Enterprise Windows MSI (with built-in cproxy kernel + offline Geodata): $MsiPath"
+    Write-Host ">>> Enterprise Windows MSI (with built-in Mihomo kernel + offline Geodata): $MsiPath"
     $BuiltArtifacts += $MsiPath
 } elseif ($RequireMsi) {
     throw "WiX v4/v5 CLI ('wix') not found and -RequireMsi was specified."

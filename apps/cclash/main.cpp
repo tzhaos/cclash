@@ -305,6 +305,34 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         },
         [&session]() {
             if (auto cb = session->make_callbacks().on_nav_forward) cb();
+        },
+        [&app, &handle]() {
+            handle.update(app, [](WorkbenchView& view, cgui::Window& w, cgui::Context<WorkbenchView>& cx) {
+                toggle_command_palette(view.handles(), w);
+                cx.notify();
+                w.refresh();
+            });
+        },
+        [&app, &handle, &session]() -> bool {
+            bool handled = false;
+            handle.update(app, [&](WorkbenchView& view, cgui::Window& w, cgui::Context<WorkbenchView>& cx) {
+                if (is_command_palette_open(view.handles())) {
+                    set_command_palette_open(view.handles(), false, w);
+                    cx.notify();
+                    w.refresh();
+                    handled = true;
+                } else if (view.vm().context_menu.kind != UiContextMenuKind::None) {
+                    if (auto cb = session->make_callbacks().on_close_context_menu) cb();
+                    handled = true;
+                } else if (view.vm().modal.kind != UiModalKind::None) {
+                    if (view.vm().modal.kind == UiModalKind::LanQrTransfer) {
+                        if (auto cb = session->make_callbacks().on_stop_lan_qr_transfer) cb();
+                    }
+                    if (auto cb = session->make_callbacks().on_close_modal) cb();
+                    handled = true;
+                }
+            });
+            return handled;
         });
 
     if (!opts.isolated) {

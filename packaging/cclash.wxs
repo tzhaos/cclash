@@ -37,7 +37,7 @@
               Id="StartMenuShortcut"
               Directory="ProgramMenuFolder"
               Name="cclash"
-              Description="Native C++23 Proxy Client powered by cproxy"
+              Description="Native C++23 Proxy Client powered by Mihomo"
               WorkingDirectory="INSTALLFOLDER"
               Icon="CclashIcon.exe"
               IconIndex="0"
@@ -50,6 +50,7 @@
       </Component>
 
       <Component Id="BundledGeodata" Guid="6C91B3A4-2E7F-4D58-8A36-9B4C1E7F2D85" Directory="COREFOLDER">
+        <File Id="BundledMihomoExe" Source="$(var.CoreDir)\mihomo.exe" Name="mihomo.exe" />
         <File Id="BundledGeoipMetaDb" Source="$(var.CoreDir)\geoip.metadb" Name="geoip.metadb" KeyPath="yes" />
         <File Id="BundledGeositeDat" Source="$(var.CoreDir)\geosite.dat" Name="geosite.dat" />
         <File Id="BundledCountryMmdb" Source="$(var.CoreDir)\country.mmdb" Name="country.mmdb" />
@@ -67,7 +68,7 @@
         <Shortcut
             Id="CclashDesktopShortcut"
             Name="cclash"
-            Description="Native C++23 Proxy Client powered by cproxy"
+            Description="Native C++23 Proxy Client powered by Mihomo"
             Target="[INSTALLFOLDER]cclash.exe"
             WorkingDirectory="INSTALLFOLDER"
             Icon="CclashIcon.exe"

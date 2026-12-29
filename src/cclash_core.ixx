@@ -11,6 +11,7 @@ module;
 #include "cclash/engine/dns_prober.hpp"
 #include "cclash/engine/favicon_cache.hpp"
 #include "cclash/engine/kernel_engine.hpp"
+#include "cclash/engine/lan_qr_sync.hpp"
 #include "cclash/engine/kernel_rpc_client.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/profile_manager.hpp"
@@ -27,9 +28,6 @@ export module cclash.core;
 
 import std;
 export import cbase;
-#ifdef _WIN32
-export import cproxy;
-#endif
 
 export namespace cclash::domain {
 
@@ -186,6 +184,8 @@ using ::cclash::domain::format_quota;
 using ::cclash::domain::format_relative_time;
 using ::cclash::domain::truncate_utf8;
 using ::cclash::domain::classify_region;
+using ::cclash::domain::region_display_name;
+using ::cclash::domain::normalize_china_display_name;
 using ::cclash::domain::sanitize_display_name;
 using ::cclash::domain::is_junk_info_node_name;
 using ::cclash::domain::extract_root_domain;
@@ -314,6 +314,16 @@ using ::cclash::engine::select_healthy_backup_profile_id;
 
 // WebDAV sync & portable snapshots
 using ::cclash::engine::SyncSnapshotEntry;
+using ::cclash::engine::QrMatrix;
+using ::cclash::engine::encode_qr_matrix;
+using ::cclash::engine::base64url_encode;
+using ::cclash::engine::base64url_decode;
+using ::cclash::engine::random_transfer_key;
+using ::cclash::engine::random_transfer_token;
+using ::cclash::engine::encrypt_aes256_gcm;
+using ::cclash::engine::decrypt_aes256_gcm;
+using ::cclash::engine::LanQrTransferServer;
+
 using ::cclash::engine::merge_selective_sync_settings;
 using ::cclash::engine::build_portable_sync_zip_bytes;
 using ::cclash::engine::apply_sync_zip_bytes;
@@ -357,7 +367,7 @@ using ::cclash::engine::fetch_and_cache_favicon;
 using ::cclash::engine::fetch_favicons_batch;
 using ::cclash::engine::TrafficStatsEngine;
 
-// Pure C++23 cproxy direct engine binding
+// Mihomo supervised engine binding
 using ::cclash::engine::KernelStartRequest;
 using ::cclash::engine::KernelEngine;
 

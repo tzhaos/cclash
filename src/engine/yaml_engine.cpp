@@ -2148,6 +2148,7 @@ std::string synthesize_runtime_yaml(
     out += std::format("  mtu: {}\n", tun_mtu);
     out += "  dns-hijack:\n";
     out += "    - any:53\n";
+    out += "    - tcp://any:53\n";
     if (emit_whitelist_route_addr) {
         out += "  route-address:\n";
         for (const auto& cidr : tun_cidrs) {

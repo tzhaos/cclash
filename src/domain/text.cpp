@@ -246,6 +246,80 @@ std::string truncate_utf8(std::string_view text, size_t max_bytes) {
     return std::format("{}...", text.substr(0, last_valid));
 }
 
+namespace {
+
+struct Region {
+    std::string_view code, zh, en, aliases;
+};
+
+// Specific locations precede the country names they may contain.
+constexpr Region regions[] = {
+    {"HK", "中国香港", "Hong Kong", "香港|香港岛|九龍|九龙|HongKong|Kowloon"},
+    {"TW", "中国台湾", "Taiwan", "台湾|台灣|臺灣|台北|臺北|高雄|台中|臺中|Taipei|Kaohsiung|Taichung"},
+    {"MO", "中国澳门", "Macau", "澳门|澳門|Macao"},
+    {"CN", "中国大陆", "Mainland China", "中国|中國|大陆|大陸|北京|上海|广州|廣州|深圳|杭州|China|Beijing|Shanghai|Guangzhou|Shenzhen|Hangzhou"},
+    {"EU", "欧盟", "European Union", "歐盟|欧洲联盟|歐洲聯盟|欧洲|歐洲|Europe"},
+    {"US", "美国", "United States", "美國|洛杉矶|洛杉磯|硅谷|矽谷|西雅图|西雅圖|纽约|紐約|旧金山|舊金山|圣何塞|聖何塞|America|Los Angeles|Seattle|New York|San Francisco|San Jose|Dallas|Chicago|Silicon Valley"},
+    {"JP", "日本", "Japan", "东京|東京|大阪|横滨|橫濱|福冈|福岡|Tokyo|Osaka|Yokohama|Fukuoka"},
+    {"SG", "新加坡", "Singapore", "狮城|獅城|新加坡"},
+    {"KR", "韩国", "South Korea", "韓國|首尔|首爾|釜山|Korea|Seoul|Busan"},
+    {"UK", "英国", "United Kingdom", "英國|伦敦|倫敦|曼彻斯特|曼徹斯特|Britain|England|London|Manchester"},
+    {"DE", "德国", "Germany", "德國|法兰克福|法蘭克福|柏林|慕尼黑|Frankfurt|Berlin|Munich"},
+    {"FR", "法国", "France", "法國|巴黎|马赛|馬賽|Paris|Marseille"},
+    {"CA", "加拿大", "Canada", "多伦多|多倫多|温哥华|溫哥華|蒙特利尔|蒙特利爾|Toronto|Vancouver|Montreal"},
+    {"AU", "澳大利亚", "Australia", "澳大利亞|澳洲|悉尼|雪梨|墨尔本|墨爾本|Sydney|Melbourne|Brisbane"},
+    {"NL", "荷兰", "Netherlands", "荷蘭|阿姆斯特丹|鹿特丹|Holland|Amsterdam|Rotterdam"},
+    {"ID", "印度尼西亚", "Indonesia", "印度尼西亞|印尼|雅加达|雅加達|Jakarta"},
+    {"IN", "印度", "India", "孟买|孟買|新德里|班加罗尔|班加羅爾|Mumbai|Delhi|Bangalore|Bengaluru"},
+    {"BR", "巴西", "Brazil", "圣保罗|聖保羅|里约热内卢|里約熱內盧|Sao Paulo|São Paulo|Rio de Janeiro"},
+    {"AR", "阿根廷", "Argentina", "布宜诺斯艾利斯|布宜諾斯艾利斯|Buenos Aires"},
+    {"TR", "土耳其", "Turkey", "伊斯坦布尔|伊斯坦堡|伊斯坦布爾|安卡拉|Türkiye|Istanbul|Ankara"},
+    {"TH", "泰国", "Thailand", "泰國|曼谷|清迈|清邁|Bangkok|Chiang Mai"},
+    {"VN", "越南", "Vietnam", "河内|河內|胡志明|Hanoi|Ho Chi Minh|Saigon|Viet Nam"},
+    {"MY", "马来西亚", "Malaysia", "馬來西亞|大马|大馬|吉隆坡|柔佛|Kuala Lumpur|Johor"},
+    {"PH", "菲律宾", "Philippines", "菲律賓|马尼拉|馬尼拉|宿务|宿務|Manila|Cebu"},
+    {"RU", "俄罗斯", "Russia", "俄羅斯|莫斯科|圣彼得堡|聖彼得堡|Moscow|Petersburg"},
+    {"CH", "瑞士", "Switzerland", "苏黎世|蘇黎世|日内瓦|日內瓦|Zurich|Zürich|Geneva"},
+    {"SE", "瑞典", "Sweden", "斯德哥尔摩|斯德哥爾摩|Stockholm|Gothenburg"},
+    {"PL", "波兰", "Poland", "波蘭|华沙|華沙|Warsaw|Krakow"},
+    {"IT", "意大利", "Italy", "義大利|罗马|羅馬|米兰|米蘭|Rome|Milan"},
+    {"ES", "西班牙", "Spain", "马德里|馬德里|巴塞罗那|巴塞隆納|巴塞羅那|Madrid|Barcelona"},
+    {"AE", "阿联酋", "UAE", "阿聯酋|阿拉伯联合酋长国|阿拉伯聯合大公國|迪拜|杜拜|阿布扎比|阿布達比|United Arab Emirates|Dubai|Abu Dhabi"},
+};
+
+const Region* find_region(std::string_view code) noexcept {
+    if (iequals(code, "GB")) code = "UK";
+    for (const auto& region : regions) {
+        if (iequals(region.code, code)) return &region;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+std::string_view region_display_name(std::string_view code, bool is_zh) noexcept {
+    if (const auto* region = find_region(code)) return is_zh ? region->zh : region->en;
+    return {};
+}
+
+std::string normalize_china_display_name(std::string_view raw) {
+    std::string result;
+    result.reserve(raw.size());
+    for (size_t pos = 0; pos < raw.size();) {
+        const auto tail = raw.substr(pos);
+        if (tail.starts_with("香港") || tail.starts_with("台灣") || tail.starts_with("台湾") ||
+            tail.starts_with("澳門") || tail.starts_with("澳门") || tail.starts_with("大陆") || tail.starts_with("大陸")) {
+            const auto before = raw.substr(0, pos);
+            if (!before.ends_with("中国") && !before.ends_with("中國")) result += "中国";
+        }
+        const auto start = pos;
+        uint32_t cp{};
+        next_utf8_cp(raw, pos, cp);
+        result.append(raw.substr(start, pos - start));
+    }
+    return result;
+}
+
 std::string classify_region(std::string_view raw_name) {
     size_t pos = 0;
     uint32_t prev_ri = 0;
@@ -257,12 +331,7 @@ std::string classify_region(std::string_view raw_name) {
                 const char c1 = static_cast<char>('A' + (prev_ri - 0x1F1E6));
                 const char c2 = static_cast<char>('A' + (cp - 0x1F1E6));
                 const std::string code{c1, c2};
-                if (code == "HK" || code == "JP" || code == "SG" || code == "TW" ||
-                    code == "US" || code == "KR" || code == "DE" || code == "GB" ||
-                    code == "UK" || code == "FR" || code == "NL" || code == "CA" ||
-                    code == "AU") {
-                    return code == "GB" ? "UK" : code;
-                }
+                if (const auto* region = find_region(code)) return std::string(region->code);
                 prev_ri = 0;
             } else {
                 prev_ri = cp;
@@ -272,62 +341,21 @@ std::string classify_region(std::string_view raw_name) {
         }
     }
 
-    const std::string upper = to_upper_ascii(raw_name);
-    if (raw_name.find("香港") != std::string_view::npos ||
-        upper.find("HONG KONG") != std::string::npos ||
-        upper.find("HONGKONG") != std::string::npos ||
-        contains_word_token(upper, "HK")) {
-        return "HK";
-    }
-    if (raw_name.find("日本") != std::string_view::npos ||
-        raw_name.find("东京") != std::string_view::npos ||
-        raw_name.find("大阪") != std::string_view::npos ||
-        upper.find("JAPAN") != std::string::npos ||
-        upper.find("TOKYO") != std::string::npos ||
-        upper.find("OSAKA") != std::string::npos ||
-        contains_word_token(upper, "JP")) {
-        return "JP";
-    }
-    if (raw_name.find("新加坡") != std::string_view::npos ||
-        raw_name.find("狮城") != std::string_view::npos ||
-        upper.find("SINGAPORE") != std::string::npos ||
-        contains_word_token(upper, "SG")) {
-        return "SG";
-    }
-    if (raw_name.find("台湾") != std::string_view::npos ||
-        raw_name.find("台灣") != std::string_view::npos ||
-        raw_name.find("台北") != std::string_view::npos ||
-        upper.find("TAIWAN") != std::string::npos ||
-        upper.find("TAIPEI") != std::string::npos ||
-        contains_word_token(upper, "TW")) {
-        return "TW";
-    }
-    if (raw_name.find("美国") != std::string_view::npos ||
-        raw_name.find("美國") != std::string_view::npos ||
-        raw_name.find("洛杉矶") != std::string_view::npos ||
-        raw_name.find("硅谷") != std::string_view::npos ||
-        raw_name.find("西雅图") != std::string_view::npos ||
-        upper.find("UNITED STATES") != std::string::npos ||
-        upper.find("AMERICA") != std::string::npos ||
-        contains_word_token(upper, "US") ||
-        contains_word_token(upper, "USA")) {
-        return "US";
-    }
-    if (raw_name.find("韩国") != std::string_view::npos ||
-        raw_name.find("韓國") != std::string_view::npos ||
-        raw_name.find("首尔") != std::string_view::npos ||
-        upper.find("KOREA") != std::string::npos ||
-        upper.find("SEOUL") != std::string::npos ||
-        contains_word_token(upper, "KR")) {
-        return "KR";
-    }
-    if (raw_name.find("德国") != std::string_view::npos ||
-        raw_name.find("德國") != std::string_view::npos ||
-        raw_name.find("法兰克福") != std::string_view::npos ||
-        upper.find("GERMANY") != std::string::npos ||
-        upper.find("FRANKFURT") != std::string::npos ||
-        contains_word_token(upper, "DE")) {
-        return "DE";
+    const auto upper = to_upper_ascii(raw_name);
+    for (const auto& region : regions) {
+        if (raw_name.contains(region.zh) || icontains(raw_name, region.en) ||
+            contains_word_token(upper, region.code) ||
+            (region.code == "UK" && contains_word_token(upper, "GB")) ||
+            (region.code == "US" && contains_word_token(upper, "USA"))) {
+            return std::string(region.code);
+        }
+        auto aliases = region.aliases;
+        while (!aliases.empty()) {
+            const auto end = aliases.find('|');
+            if (icontains(raw_name, aliases.substr(0, end))) return std::string(region.code);
+            if (end == std::string_view::npos) break;
+            aliases.remove_prefix(end + 1);
+        }
     }
     return {};
 }

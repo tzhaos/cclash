@@ -339,8 +339,8 @@ struct UiSettingsState {
     std::string webdav_username;
 
     std::string geo_version = "2026-12";
-    std::string app_version = "cclash v0.2.3";
-    std::string kernel_version = "cproxy 1.0.0";
+    std::string app_version = "cclash v0.2.4";
+    std::string kernel_version = "Mihomo v1.19.36";
     domain::UpdateLifecycle update_state = domain::update_state::Idle{};
     std::optional<domain::ReleaseUpdateInfo> last_update_info;
     std::string global_yaml_override;
@@ -356,6 +356,7 @@ enum class UiModalKind : std::uint8_t {
     EditWebDav = 6,
     EditProxyBypass = 7,
     AppUpdate = 8,
+    LanQrTransfer = 9,
 };
 
 struct UiModalState {
@@ -397,6 +398,29 @@ struct UiToast {
     bool is_error = false;
 };
 
+struct UiRouteTestResult {
+    std::string query;
+    bool has_result = false;
+    std::string rule_type;
+    std::string rule_payload;
+    std::string display_rule;
+    std::string policy;
+    std::string display_policy;
+    bool is_direct = false;
+    std::int64_t elapsed_us = 0;
+};
+
+struct UiLanQrState {
+    bool active = false;
+    std::string uri;
+    std::string host_label;
+    int remaining_secs = 0;
+    int qr_size = 0;
+    std::vector<std::uint8_t> qr_modules;
+    bool consumed = false;
+    std::string error_text;
+};
+
 struct WorkbenchState {
     UiTab active_tab = UiTab::Overview;
     domain::SidebarMode sidebar_mode = domain::SidebarMode::Expanded;
@@ -416,7 +440,7 @@ struct WorkbenchState {
     bool tun_enabled = false;
     domain::TunScopeMode tun_scope_mode = domain::TunScopeMode::Global;
     domain::ProxyMode proxy_mode = domain::ProxyMode::Rule;
-    std::string kernel_version = "cproxy 1.0.0";
+    std::string kernel_version = "Mihomo v1.19.36";
     std::string last_kernel_error;
     std::uint16_t mixed_port = 7897;
     UiCheckStatus endpoint_status = UiCheckStatus::Ok;
@@ -514,6 +538,8 @@ struct WorkbenchState {
     UiSettingsState settings;
 
     // Transient UI Overlays
+    UiRouteTestResult route_test;
+    UiLanQrState lan_qr;
     UiModalState modal;
     UiContextMenuState context_menu;
     UiToast toast;
@@ -591,6 +617,13 @@ struct WorkbenchCallbacks {
     std::function<void()> on_close_all_connections;
     std::function<void(std::string)> on_select_connection;
     std::function<void(std::string)> on_close_connection;
+    std::function<void(std::string)> on_test_route;
+    std::function<void()> on_clear_route_test;
+    std::function<void(std::string)> on_direct_app_from_connection;
+    std::function<void(std::string)> on_direct_domain_from_connection;
+    std::function<void()> on_start_lan_qr_transfer;
+    std::function<void()> on_stop_lan_qr_transfer;
+    std::function<void(std::vector<std::uint8_t>)> on_import_lan_qr_zip_bytes;
     std::function<void(std::string, std::string, std::string)> on_quick_add_rule; // type, payload, policy
 
     // Rules (3-Stage Pipeline)

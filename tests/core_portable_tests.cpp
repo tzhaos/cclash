@@ -399,12 +399,13 @@ void test_kernel_engine_contract() {
 
     // 1. Concrete KernelEngine idle state semantics
     KernelEngine kernel;
-    check_impl(kernel.engine_name() == "cproxy 1.0.0", "engine_name == cproxy 1.0.0", __LINE__);
+    check_impl(kernel.engine_name() == "Mihomo v1.19.36", "engine_name == Mihomo v1.19.36", __LINE__);
     check_impl(!kernel.is_running(), "idle kernel not running", __LINE__);
     check_impl(!kernel.running_info().has_value(), "idle kernel has no running_info", __LINE__);
 
     // 2. Error handling when not running
-    check_impl(!kernel.set_mode(ProxyMode::Global).has_value(), "set_mode fails when stopped", __LINE__);
+    const auto stopped = kernel.set_mode(ProxyMode::Global);
+    check_impl(!stopped && stopped.error() == "Mihomo is not running", "set_mode stopped error", __LINE__);
     check_impl(!kernel.set_tun(true, TunStack::Mixed).has_value(), "set_tun fails when stopped", __LINE__);
     check_impl(!kernel.select_proxy("Proxy", "HK-01").has_value(), "select_proxy fails when stopped", __LINE__);
     check_impl(!kernel.test_node_delay("HK-01", "https://www.gstatic.com/generate_204", 1000).has_value(),
@@ -420,7 +421,7 @@ void test_kernel_engine_contract() {
 
     // 3. External lifecycle attach_running_info / clear_running_info (Android :vpn / Win TUN service)
     KernelRunningInfo ext_info;
-    ext_info.version = "cproxy 1.0.0";
+    ext_info.version = "Mihomo v1.19.36";
     ext_info.controller_addr = "127.0.0.1:19099";
     ext_info.secret = "contract-secret";
     ext_info.pid = 4242;
@@ -583,7 +584,7 @@ void test_project_static_state_active_profile_fallback_and_fault_error() {
     profiles.push_back(p2);
 
     WorkbenchState vm;
-    KernelLifecycle kstate = kernel_state::Fault{"cproxy failed: bad config"};
+    KernelLifecycle kstate = kernel_state::Fault{"Mihomo failed: bad config"};
     UpdateLifecycle ustate = update_state::Idle{};
 
     project_static_state(
@@ -607,7 +608,7 @@ void test_project_static_state_active_profile_fallback_and_fault_error() {
     check_impl(vm.active_profile_id == "prof-1", "fallback active_profile_id == prof-1", __LINE__);
     check_impl(vm.active_profile_name == "Airport Alpha", "fallback active_profile_name != '-'", __LINE__);
     check_impl(!vm.profiles.empty() && vm.profiles.front().active, "front profile marked active", __LINE__);
-    check_impl(vm.last_kernel_error == "cproxy failed: bad config", "Fault preserves last_kernel_error", __LINE__);
+    check_impl(vm.last_kernel_error == "Mihomo failed: bad config", "Fault preserves last_kernel_error", __LINE__);
 
     // Stopped preserves last_kernel_error
     kstate = kernel_state::Stopped{};
@@ -615,15 +616,126 @@ void test_project_static_state_active_profile_fallback_and_fault_error() {
         vm,
         StaticProjectionInput{
             settings, profiles, {}, kstate, ustate, "Fluent Light", false, 0, {}, nullptr, {}, nullptr});
-    check_impl(vm.last_kernel_error == "cproxy failed: bad config", "Stopped preserves last_kernel_error", __LINE__);
+    check_impl(vm.last_kernel_error == "Mihomo failed: bad config", "Stopped preserves last_kernel_error", __LINE__);
+
+    check_impl(format_kernel_version("") == "Mihomo v1.19.36", "default kernel version", __LINE__);
+    check_impl(format_kernel_version("v1.19.36") == "Mihomo v1.19.36", "raw kernel version", __LINE__);
 
     // Running clears last_kernel_error
-    kstate = kernel_state::Running{KernelRunningInfo{"cproxy 1.0.0", "127.0.0.1:9090", "sec", 1, {}}};
+    kstate = kernel_state::Running{KernelRunningInfo{"Mihomo v1.19.36", "127.0.0.1:9090", "sec", 1, {}}};
     project_static_state(
         vm,
         StaticProjectionInput{
             settings, profiles, {}, kstate, ustate, "Fluent Light", false, 0, {}, nullptr, {}, nullptr});
     check_impl(vm.last_kernel_error.empty(), "Running clears last_kernel_error", __LINE__);
+    check_impl(vm.settings.kernel_version == "Mihomo v1.19.36", "formatted kernel version", __LINE__);
+}
+
+void test_v024_31_regions_and_qr_aes_portable() {
+    using namespace cclash::domain;
+    using namespace cclash::engine;
+
+    struct RegionCase {
+        std::string_view code;
+        std::string_view sample;
+        std::string_view expected_zh;
+    };
+    constexpr std::array<RegionCase, 31> kRegions{{
+        {"CN", "北京 BGP 01", "中国大陆"},
+        {"HK", "香港 IEPL 01", "中国香港"},
+        {"TW", "台北 01", "中国台湾"},
+        {"MO", "澳门 01", "中国澳门"},
+        {"EU", "欧洲 EU-01", "欧盟"},
+        {"US", "Los Angeles US-01", "美国"},
+        {"JP", "东京 JP-01", "日本"},
+        {"SG", "新加坡 SG-01", "新加坡"},
+        {"KR", "首尔 KR-01", "韩国"},
+        {"UK", "伦敦 GB-01", "英国"},
+        {"DE", "法兰克福 DE-01", "德国"},
+        {"FR", "巴黎 FR-01", "法国"},
+        {"CA", "多伦多 CA-01", "加拿大"},
+        {"AU", "悉尼 AU-01", "澳大利亚"},
+        {"NL", "阿姆斯特丹 NL-01", "荷兰"},
+        {"ID", "雅加达 ID-01", "印度尼西亚"},
+        {"IN", "孟买 IN-01", "印度"},
+        {"BR", "圣保罗 BR-01", "巴西"},
+        {"AR", "布宜诺斯艾利斯 AR-01", "阿根廷"},
+        {"TR", "伊斯坦布尔 TR-01", "土耳其"},
+        {"TH", "曼谷 TH-01", "泰国"},
+        {"VN", "胡志明 VN-01", "越南"},
+        {"MY", "吉隆坡 MY-01", "马来西亚"},
+        {"PH", "马尼拉 PH-01", "菲律宾"},
+        {"RU", "莫斯科 RU-01", "俄罗斯"},
+        {"CH", "苏黎世 CH-01", "瑞士"},
+        {"SE", "斯德哥尔摩 SE-01", "瑞典"},
+        {"PL", "华沙 PL-01", "波兰"},
+        {"IT", "米兰 IT-01", "意大利"},
+        {"ES", "马德里 ES-01", "西班牙"},
+        {"AE", "迪拜 AE-01", "阿联酋"},
+    }};
+
+    for (const auto& rc : kRegions) {
+        check_impl(classify_region(rc.sample) == rc.code, "classify_region 31 regions", __LINE__);
+        check_impl(region_display_name(rc.code, true) == rc.expected_zh, "region_display_name zh", __LINE__);
+        check_impl(!region_display_name(rc.code, false).empty(), "region_display_name en non-empty", __LINE__);
+    }
+    check_impl(region_display_name("GB", true) == "英国", "GB aliases UK", __LINE__);
+
+    // normalize_china_display_name (no double prefix!)
+    check_impl(normalize_china_display_name("香港 01") == "中国香港 01", "HK prefix", __LINE__);
+    check_impl(normalize_china_display_name("中国香港 01") == "中国香港 01", "HK no double prefix", __LINE__);
+    check_impl(normalize_china_display_name("台湾 02") == "中国台湾 02", "TW prefix", __LINE__);
+    check_impl(normalize_china_display_name("中国台湾 02") == "中国台湾 02", "TW no double prefix", __LINE__);
+    check_impl(normalize_china_display_name("澳门 01") == "中国澳门 01", "MO prefix", __LINE__);
+    check_impl(normalize_china_display_name("中国澳门 01") == "中国澳门 01", "MO no double prefix", __LINE__);
+    check_impl(normalize_china_display_name("大陆直连") == "中国大陆直连", "CN prefix", __LINE__);
+    check_impl(normalize_china_display_name("中国大陆直连") == "中国大陆直连", "CN no double prefix", __LINE__);
+    check_impl(normalize_china_display_name("日本 01") == "日本 01", "JP unchanged", __LINE__);
+
+    // encode_qr_matrix size + finder patterns
+    const std::string payload = "cclash-sync://v1?host=192.168.1.8:54321&t=abcdef0123456789&k=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    auto qr = encode_qr_matrix(payload);
+    check_impl(qr.has_value(), "encode_qr_matrix ok", __LINE__);
+    check_impl(qr->size >= 21 && ((qr->size - 17) % 4 == 0), "qr valid version size", __LINE__);
+    check_impl(qr->modules.size() == static_cast<std::size_t>(qr->size) * static_cast<std::size_t>(qr->size),
+               "qr modules size == n*n", __LINE__);
+
+    auto verify_finder = [&](int ox, int oy) {
+        for (int dy = 0; dy < 7; ++dy) {
+            for (int dx = 0; dx < 7; ++dx) {
+                const bool outer = (dx == 0 || dx == 6 || dy == 0 || dy == 6);
+                const bool center = (dx >= 2 && dx <= 4 && dy >= 2 && dy <= 4);
+                const std::uint8_t expect = (outer || center) ? 1u : 0u;
+                const std::uint8_t actual =
+                    qr->modules[static_cast<std::size_t>(oy + dy) * static_cast<std::size_t>(qr->size) +
+                                static_cast<std::size_t>(ox + dx)];
+                check_impl(actual == expect, "qr 7x7 finder pattern", __LINE__);
+            }
+        }
+    };
+    verify_finder(0, 0);
+    verify_finder(qr->size - 7, 0);
+    verify_finder(0, qr->size - 7);
+
+    // AES-256-GCM round-trip + tamper rejection
+    auto key = random_transfer_key();
+    check_impl(key.has_value(), "random_transfer_key ok", __LINE__);
+    const std::string secret_msg = "cclash v0.2.4 portable lan transfer payload";
+    const std::span<const std::uint8_t> pt(
+        reinterpret_cast<const std::uint8_t*>(secret_msg.data()), secret_msg.size());
+    auto env = encrypt_aes256_gcm(pt, *key);
+    check_impl(env.has_value() && env->size() == pt.size() + 28u, "encrypt_aes256_gcm ok", __LINE__);
+    auto dec = decrypt_aes256_gcm(*env, *key);
+    check_impl(dec.has_value(), "decrypt_aes256_gcm ok", __LINE__);
+    check_impl(std::string(reinterpret_cast<const char*>(dec->data()), dec->size()) == secret_msg,
+               "aes256-gcm roundtrip exact", __LINE__);
+
+    auto tampered = *env;
+    tampered.back() ^= 0x01u;
+    check_impl(!decrypt_aes256_gcm(tampered, *key).has_value(), "aes256-gcm rejects tamper", __LINE__);
+    auto wrong_key = *key;
+    wrong_key[0] ^= 0xFFu;
+    check_impl(!decrypt_aes256_gcm(*env, wrong_key).has_value(), "aes256-gcm rejects wrong key", __LINE__);
 }
 
 } // namespace
@@ -638,6 +750,7 @@ int main() {
     run_test("airport_yaml_sanitization_and_group_synthesis", test_airport_yaml_sanitization_and_group_synthesis);
     run_test("project_static_state_active_profile_fallback_and_fault_error",
              test_project_static_state_active_profile_fallback_and_fault_error);
+    run_test("v024_31_regions_and_qr_aes_portable", test_v024_31_regions_and_qr_aes_portable);
 
     std::println("cclash_core Portable Summary: {}/{} passed, {} failed",
                  g_passed, g_passed + g_failed, g_failed);

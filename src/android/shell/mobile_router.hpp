@@ -49,6 +49,15 @@ struct NodesFilterSheet {
     domain::SortMode sort_mode = domain::SortMode::Latency;
     bool hide_timeout = false;
     std::string locked_region;
+    bool lock_region_enabled = false;
+    bool strict_block = true;
+};
+
+struct ConnectionActionsSheet {
+    std::string conn_id;
+    std::string process;
+    std::string app_label;
+    std::string host;
 };
 
 struct RegionLockSheet {
@@ -86,6 +95,7 @@ using ActiveSheet = std::variant<
     NoSheet,
     ImportProfileSheet,
     NodesFilterSheet,
+    ConnectionActionsSheet,
     RegionLockSheet,
     ProfileActionsSheet,
     RulePolicySheet,

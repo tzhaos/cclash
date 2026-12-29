@@ -6,4 +6,7 @@
     <string name="vpn_action_pause">暂停</string>
     <string name="per_app_title">分应用代理</string>
     <string name="per_app_search_hint">搜索应用或包名</string>
+    <string name="widget_label">cclash</string>
+    <string name="widget_description">快速切换代理并查看当前节点</string>
+    <string name="qr_scan_title">扫码导入</string>
 </resources>

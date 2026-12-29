@@ -38,7 +38,16 @@ void configure_window_chrome(
     std::function<void()> on_cycle_sidebar,
     std::function<bool()> on_should_close = {},
     std::function<void()> on_nav_back = {},
-    std::function<void()> on_nav_forward = {});
+    std::function<void()> on_nav_forward = {},
+    std::function<void()> on_toggle_command_palette = {},
+    std::function<bool()> on_escape = {});
+
+void toggle_command_palette(WorkbenchUiHandles& handles, cgui::Window& window);
+void set_command_palette_open(WorkbenchUiHandles& handles, bool open, cgui::Window& window);
+[[nodiscard]] bool is_command_palette_open(const WorkbenchUiHandles& handles) noexcept;
+void set_settings_section(WorkbenchUiHandles& handles, std::uint8_t section);
+void set_region_lock_popover_open(WorkbenchUiHandles& handles, bool open);
+void set_region_lock_dropdown_open(WorkbenchUiHandles& handles, bool open);
 
 } // extern "C++"
 
@@ -50,6 +59,7 @@ public:
     WorkbenchState& vm() noexcept { return vm_; }
     const WorkbenchState& vm() const noexcept { return vm_; }
     WorkbenchCallbacks& callbacks() noexcept { return callbacks_; }
+    WorkbenchUiHandles& handles() noexcept { return handles_; }
 
     void set_vm(WorkbenchState next) { vm_ = std::move(next); }
 

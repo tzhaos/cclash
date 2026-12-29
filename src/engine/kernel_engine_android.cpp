@@ -11,7 +11,7 @@ namespace cclash::engine {
 KernelEngine::KernelEngine() = default;
 KernelEngine::~KernelEngine() = default;
 
-std::string_view KernelEngine::engine_name() const noexcept { return "cproxy 1.0.0"; }
+std::string_view KernelEngine::engine_name() const noexcept { return "Mihomo v1.19.36"; }
 
 const std::optional<domain::KernelRunningInfo>& KernelEngine::running_info() const noexcept {
     return cached_running_info_;
@@ -23,7 +23,7 @@ std::expected<KernelRpcClient, std::string> KernelEngine::create_rpc_client() co
     {
         std::lock_guard lock(state_mu_);
         if (!cached_running_info_ || cached_running_info_->controller_addr.empty()) {
-            return std::unexpected(std::string("cproxy is not running"));
+            return std::unexpected(std::string("Mihomo is not running"));
         }
         addr = cached_running_info_->controller_addr;
         secret = cached_running_info_->secret;

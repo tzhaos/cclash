@@ -54,6 +54,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import dev.cclash.android.ui.FluentColors
 import dev.cclash.android.ui.PerAppPickerSheet
+import dev.cclash.android.ui.QrScanActivity
 import dev.cclash.android.vpn.CClashVpnService
 import dev.cclash.android.work.CClashJobService
 import java.io.File
@@ -197,9 +198,23 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
     private val scanLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode != RESULT_OK || !NativeBridge.loaded) return@registerForActivityResult
-            val url = result.data?.getStringExtra("SCAN_RESULT")?.trim().orEmpty()
-            if (url.isNotBlank()) nativeBridge.nativeOnTextPromptResult("scan_url", url)
-            else showToast("未识别到订阅链接")
+            val data = result.data
+            when (data?.getStringExtra(QrScanActivity.EXTRA_RESULT_TYPE)) {
+                QrScanActivity.RESULT_TYPE_SYNC_ZIP -> {
+                    val zipBytes = QrScanActivity.consumePendingSyncZip()
+                    if (zipBytes != null && zipBytes.isNotEmpty()) {
+                        nativeBridge.nativeApplySyncZip(zipBytes)
+                    } else {
+                        showToast("传输数据无效")
+                    }
+                }
+                else -> {
+                    val url = data?.getStringExtra(QrScanActivity.EXTRA_SCAN_URL)?.trim()
+                        ?: data?.getStringExtra("SCAN_RESULT")?.trim().orEmpty()
+                    if (url.isNotBlank()) nativeBridge.nativeOnTextPromptResult("scan_url", url)
+                    else showToast("未识别到有效二维码")
+                }
+            }
         }
 
     // DownloadManager exposes this application's own downloads only.
@@ -258,11 +273,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
             "node_options" -> preferences.edit()
                 .putBoolean("sort", (value and 1) != 0)
                 .putBoolean("hide", (value and 2) != 0).apply()
-            "scan" -> runCatching {
-                scanLauncher.launch(Intent("com.google.zxing.client.android.SCAN").putExtra("SCAN_MODE", "QR_CODE_MODE"))
-            }.onFailure {
-                showToast("未找到扫码应用，请粘贴链接")
-                openTextPrompt("scan_url", "导入订阅", "粘贴订阅链接", "")
+            "scan" -> {
+                val intent = QrScanActivity.newIntent(this, activeDark, accent)
+                scanLauncher.launch(intent)
             }
             "battery" -> runCatching {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))

@@ -3,6 +3,7 @@ module;
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "host/android_host_actions.hpp"
 
@@ -86,6 +87,7 @@ public:
     void on_text_prompt_result(std::string prompt_id, std::string value);
     void on_local_yaml_imported(std::string name, std::string yaml_content);
     void on_backup_zip_picked(std::string zip_path);
+    void on_lan_qr_zip_received(std::vector<std::uint8_t> zip_bytes);
     void on_background_tick(std::int32_t task_mask);
     void on_deep_link(std::string url);
     void select_tab(int tab_index);

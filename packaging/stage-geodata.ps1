@@ -1,5 +1,5 @@
 # Stages offline GeoIP / GeoSite databases into assets/core/ so cclash starts
-# 100% offline out-of-the-box with its built-in C++23 cproxy kernel.
+# 100% offline out-of-the-box with its bundled Mihomo kernel.
 
 param(
     [switch]$Force,

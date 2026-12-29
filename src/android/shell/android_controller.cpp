@@ -487,6 +487,15 @@ void AndroidAppController::on_local_yaml_imported(std::string name, std::string 
 void AndroidAppController::on_backup_zip_picked(std::string zip) {
     if (impl_->session && !zip.empty()) impl_->session->on_backup_zip_picked(cbase::path_from_utf8(zip));
 }
+void AndroidAppController::on_lan_qr_zip_received(std::vector<std::uint8_t> zip_bytes) {
+    auto& d = *impl_;
+    if (zip_bytes.empty()) return;
+    if (d.cbs.on_import_lan_qr_zip_bytes) {
+        d.cbs.on_import_lan_qr_zip_bytes(std::move(zip_bytes));
+        d.router.close_sheet();
+        d.refresh_ui();
+    }
+}
 void AndroidAppController::on_background_tick(std::int32_t mask) {
     if (impl_->session) impl_->session->on_background_tick(mask);
 }

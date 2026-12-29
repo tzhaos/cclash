@@ -27,6 +27,7 @@ target("cclash_core")
         path.join(cclash_root, "src/engine/quota_monitor.cpp"),
         path.join(cclash_root, "src/engine/profile_manager.cpp"),
         path.join(cclash_root, "src/engine/sync_snapshots.cpp"),
+        path.join(cclash_root, "src/engine/lan_qr_sync.cpp"),
         path.join(cclash_root, "src/engine/webdav_sync.cpp"),
         path.join(cclash_root, "src/engine/control_ops.cpp"),
         path.join(cclash_root, "src/engine/dns_prober.cpp"),
@@ -35,7 +36,6 @@ target("cclash_core")
         path.join(cclash_root, "src/engine/traffic_stats.cpp")
     )
     if is_plat("windows") then
-        add_deps("cproxy", {public = true})
         add_files(
             path.join(cclash_root, "src/infra/os_win32.cpp"),
             path.join(cclash_root, "src/engine/kernel_engine.cpp"),
@@ -49,6 +49,7 @@ target("cclash_core")
             "wininet",
             "ws2_32",
             "bcrypt",
+            "iphlpapi",
             "advapi32",
             "shell32",
             "user32",

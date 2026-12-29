@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "cclash/domain/i18n.hpp"
+#include "cclash/domain/text.hpp"
 #include "cclash/ui/workbench_state.hpp"
 #include "host/android_host_actions.hpp"
 
@@ -76,7 +77,8 @@ AnyElement build_node_card(
     const MobileUiContext& ctx,
     std::function<void(std::string, std::string)> on_select_node,
     std::function<void(std::string)> on_test_single) {
-    const std::string title = node.display_name.empty() ? node.name : node.display_name;
+    const std::string title = domain::normalize_china_display_name(
+        node.display_name.empty() ? node.name : node.display_name);
     const std::uint64_t nid = ui_widgets::stable_id_hash(node.name);
 
     const Hsla target_bg = node.selected ? p.accent_soft : p.card;
@@ -297,13 +299,16 @@ AnyElement render_nodes_tab(
                           .bg(p.card).border_1().border_color(filter_active ? p.accent_border : p.card_border)
                           .flex_shrink_0()
                           .active([&p](StyleRefinement& s) { s.bg(p.subtle); })
-                          .on_click([&ctx, &vm, locked_reg](const ClickEvent&, Window&, App&) {
+                          .on_click([&ctx, &vm, locked_reg, lock_on](const ClickEvent&, Window&, App&) {
                               NodesFilterSheet sheet;
                               sheet.search = vm.nodes_search;
                               sheet.region = vm.region_filter;
                               sheet.sort_mode = vm.sort_mode;
                               sheet.hide_timeout = vm.hide_timeout_nodes;
                               sheet.locked_region = locked_reg;
+                              sheet.lock_region_enabled = lock_on;
+                              sheet.strict_block =
+                                  (vm.settings.region_lock_exhausted == domain::RegionLockExhaustedPolicy::StrictBlock);
                               ctx.router.open_sheet(std::move(sheet));
                               if (ctx.request_render) ctx.request_render();
                           });
@@ -332,8 +337,8 @@ AnyElement render_nodes_tab(
             const bool act = (active_grp && g.name == active_grp->name);
             const std::string lbl = g.display_name.empty() ? g.name : g.display_name;
             auto chip = div().id("nodes_grp_chip", static_cast<std::uint64_t>(i))
-                            .flex().items_center().justify_center()
-                            .h(px(34.0f)).px(px(15.0f)).rounded(px(17.0f))
+                            .flex().flex_row().items_center().justify_center().gap(px(6.0f))
+                            .h(px(34.0f)).px(px(14.0f)).rounded(px(17.0f))
                             .bg(act ? p.accent : p.card)
                             .border_1().border_color(act ? p.accent : p.card_border)
                             .flex_shrink_0()
@@ -341,6 +346,9 @@ AnyElement render_nodes_tab(
                             .on_click([nm = g.name, cb = cbs.on_select_group](const ClickEvent&, Window&, App&) {
                                 if (cb) cb(nm);
                             });
+            chip.child(ui::render_icon(
+                ui::resolve_group_icon(g.name, g.type),
+                act ? p.on_accent : p.text_secondary, 14.0f));
             chip.child(text(lbl).size(px(13.0f))
                            .weight(act ? FontWeight::Bold : FontWeight::Medium)
                            .color(act ? p.on_accent : p.text_secondary).no_wrap());

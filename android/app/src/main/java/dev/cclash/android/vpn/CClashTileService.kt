@@ -9,6 +9,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import dev.cclash.android.MainActivity
+import dev.cclash.android.widget.CClashWidgetProvider
 
 class CClashTileService : TileService() {
     companion object {
@@ -57,7 +58,8 @@ class CClashTileService : TileService() {
                 tile.label = "cclash"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val savedNode = CClashVpnService.loadLastTunnelParams(this)?.activeNode.orEmpty()
-                    tile.subtitle = CClashVpnService.activeNodeInProcess.ifBlank { savedNode.ifBlank { "运行中" } }
+                    val rawNode = CClashVpnService.activeNodeInProcess.ifBlank { savedNode }
+                    tile.subtitle = CClashWidgetProvider.normalizeChinaDisplayName(rawNode).ifBlank { "运行中" }
                 }
                 tile.updateTile()
             }
@@ -89,7 +91,7 @@ class CClashTileService : TileService() {
         tile.label = "cclash"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = if (active) {
-                CClashVpnService.activeNodeInProcess.ifBlank { "运行中" }
+                CClashWidgetProvider.normalizeChinaDisplayName(CClashVpnService.activeNodeInProcess).ifBlank { "运行中" }
             } else {
                 "待机"
             }

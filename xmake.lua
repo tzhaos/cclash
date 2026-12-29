@@ -1,5 +1,5 @@
 set_project("cclash")
-set_version("0.2.3")
+set_version("0.2.4")
 set_xmakever("3.0.0")
 
 add_rules("mode.debug", "mode.release", "mode.releasedbg")
@@ -16,7 +16,6 @@ if is_plat("windows") then
 end
 
 includes("../cbase/xmake/cbase_target.lua")
-includes("../cproxy/xmake/cproxy_target.lua")
 includes("xmake/cclash_core_target.lua")
 
 if is_plat("windows") then
@@ -30,7 +29,7 @@ if is_plat("windows") then
         local src_dir = path.join(os.projectdir(), "assets", "core")
         local dst_dir = path.join(target:targetdir(), "resources", "core")
         os.mkdir(dst_dir)
-        for _, fname in ipairs({"geoip.metadb", "geosite.dat", "country.mmdb", "geoip.dat"}) do
+        for _, fname in ipairs({"mihomo.exe", "geoip.metadb", "geosite.dat", "country.mmdb", "geoip.dat"}) do
             local src = path.join(src_dir, fname)
             if os.isfile(src) then
                 os.cp(src, path.join(dst_dir, fname))
@@ -90,23 +89,6 @@ if is_plat("windows") then
         )
         add_defines("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN")
         add_cxxflags("/W4", "/permissive-", "/Zc:__cplusplus", {tools = {"cl"}})
-        after_build(stage_core_assets)
-
-    target("kernel_regression_tests")
-        set_kind("binary")
-        cstd_setup_cxx23_modules()
-        add_deps("cclash_core")
-        add_includedirs("include")
-        add_files(
-            "tests/kernel_regression_main.cpp",
-            "tests/kernel_regression_rules.cpp",
-            "tests/kernel_regression_yamls.cpp",
-            "tests/kernel_regression_soak.cpp",
-            "tests/kernel_regression_bench.cpp"
-        )
-        add_defines("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN")
-        add_cxxflags("/W4", "/permissive-", "/Zc:__cplusplus", {tools = {"cl"}})
-        add_syslinks("psapi", "ws2_32")
         after_build(stage_core_assets)
 end
 

@@ -34,12 +34,6 @@ jobs:
           repository: tzhaos/cgui_kit
           path: cgui_kit
 
-      - name: Checkout cproxy
-        uses: actions/checkout@v4
-        with:
-          repository: tzhaos/cproxy
-          path: cproxy
-
       - name: Checkout cclash
         uses: actions/checkout@v4
         with:
@@ -63,20 +57,16 @@ jobs:
           }
           ninja --version
 
-      - name: Cache cproxy BoringSSL & QUIC prebuilts
-        uses: actions/cache@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
         with:
-          path: |
-            cproxy/third_party/boringssl/include
-            cproxy/third_party/prebuilt
-          key: cproxy-win-x64-${{ hashFiles('cproxy/scripts/build-boringssl.ps1', 'cproxy/scripts/patches/boringssl-reality.patch', 'cproxy/scripts/build-quic.ps1') }}
+          go-version: '1.27'
+          cache: false
 
-      - name: Build cproxy BoringSSL & QUIC (windows-x64)
-        working-directory: cproxy
+      - name: Build Mihomo
+        working-directory: cclash
         shell: pwsh
-        run: |
-          ./scripts/build-boringssl.ps1 -Targets windows-x64 -Proxy ""
-          ./scripts/build-quic.ps1 -Targets windows-x64 -Proxy ""
+        run: ./packaging/build-mihomo.ps1
 
       - name: Stage offline geodata
         working-directory: cclash
@@ -93,12 +83,10 @@ jobs:
           xmake build cclash-setup
           xmake build cclash_core_portable_tests
           xmake build cclash_tests
-          xmake build kernel_regression_tests
 
-      - name: Run unit, headless UI & cproxy regression tests
+      - name: Run unit, headless UI & Mihomo integration tests
         working-directory: cclash
         shell: pwsh
         run: |
           ./build/windows/x64/release/cclash_core_portable_tests.exe
           ./build/windows/x64/release/cclash_tests.exe
-          ./build/windows/x64/release/kernel_regression_tests.exe

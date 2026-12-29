@@ -75,7 +75,7 @@ cclash::android::AndroidHostActions make_host_actions() {
             return std::unexpected(error);
         }
         return cclash::domain::KernelRunningInfo{
-            "cproxy 1.0.0", std::string{controller_addr}, std::string{secret}, 0, yaml_path};
+            "Mihomo v1.19.36", std::string{controller_addr}, std::string{secret}, 0, yaml_path};
     };
     actions.stop_vpn = []() {
         ScopedJni jni(g_jni.jvm);
@@ -515,6 +515,20 @@ JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeOnLocalYamlImp
 JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeOnBackupZipPicked(
     JNIEnv* env, jobject, jstring zip_path) {
     if (g_controller) g_controller->on_backup_zip_picked(from_jstring(env, zip_path));
+}
+
+JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeApplySyncZip(
+    JNIEnv* env, jobject, jbyteArray zip_bytes) {
+    if (!g_controller || !zip_bytes) return;
+    const jsize len = env->GetArrayLength(zip_bytes);
+    if (len <= 0) return;
+    std::vector<std::uint8_t> data(static_cast<std::size_t>(len));
+    env->GetByteArrayRegion(zip_bytes, 0, len, reinterpret_cast<jbyte*>(data.data()));
+    if (env->ExceptionCheck()) {
+        clear_jni_exception(env, "nativeApplySyncZip");
+        return;
+    }
+    g_controller->on_lan_qr_zip_received(std::move(data));
 }
 
 JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeOnBackgroundTick(JNIEnv*, jobject, jint task_mask) {

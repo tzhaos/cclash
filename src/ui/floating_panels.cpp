@@ -54,17 +54,20 @@ cgui::AnyElement render_floating_panel(
     const bool is_webdav = (m.kind == UiModalKind::EditWebDav);
     const bool is_bypass = (m.kind == UiModalKind::EditProxyBypass);
     const bool is_app_update = (m.kind == UiModalKind::AppUpdate);
+    const bool is_lan_qr = (m.kind == UiModalKind::LanQrTransfer);
 
     const float panel_w = is_yaml ? 540.0f
                         : (is_tun_scope ? 480.0f
                         : (is_import || is_bypass || is_app_update ? 460.0f
-                        : (is_webdav ? 420.0f : 400.0f)));
+                        : (is_webdav ? 420.0f
+                        : (is_lan_qr ? 344.0f : 400.0f))));
     const float est_h = is_yaml ? 360.0f
                       : (is_tun_scope ? 448.0f
+                      : (is_lan_qr ? 408.0f
                       : (is_app_update ? 344.0f
                       : (is_import ? 320.0f
                       : (is_bypass ? 316.0f
-                      : (is_webdav ? 302.0f : 232.0f)))));
+                      : (is_webdav ? 302.0f : 232.0f))))));
 
     if (handles.last_modal_kind != m.kind || handles.last_modal_id != m.editing_id) {
         handles.last_modal_kind = m.kind;
@@ -116,7 +119,8 @@ cgui::AnyElement render_floating_panel(
         handles.panel_pos_y = std::clamp(handles.panel_pos_y, min_y, max_y);
     }
 
-    auto close_panel = [cb = cbs.on_close_modal]() {
+    auto close_panel = [is_lan_qr, stop_qr = cbs.on_stop_lan_qr_transfer, cb = cbs.on_close_modal]() {
+        if (is_lan_qr && stop_qr) stop_qr();
         if (cb) cb();
     };
 
@@ -127,6 +131,7 @@ cgui::AnyElement render_floating_panel(
     else if (is_tun_scope) title = tr("TUN 范围");
     else if (is_webdav) title = tr("WebDAV 连接", "WebDAV Connection");
     else if (is_bypass) title = tr("绕过地址", "Proxy Bypass");
+    else if (is_lan_qr) title = tr("传到手机", "Send to Phone");
     else if (is_app_update) {
         if (std::holds_alternative<domain::update_state::Available>(vm.settings.update_state)) {
             title = tr("发现新版本", "Update Available");
@@ -208,7 +213,7 @@ cgui::AnyElement render_floating_panel(
     auto footer_left = div().flex().flex_row().items_center().gap(px(8.0f));
     auto footer_right = div().flex().flex_row().items_center().gap(px(10.0f));
 
-    if (!is_app_update) {
+    if (!is_app_update && !is_lan_qr) {
         footer_right.child(
             div()
                 .id("modal-btn-cancel")
@@ -635,7 +640,7 @@ cgui::AnyElement render_floating_panel(
                 .child(text(tr("保存")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
     } else if (is_yaml) {
         body.child(TextArea{"modal-yaml-area", handles.yaml_override_input}
-                       .placeholder("# cproxy YAML override...")
+                       .placeholder("# Mihomo YAML override...")
                        .area_height(px(240.0f)));
 
         footer_right.child(
@@ -1130,6 +1135,166 @@ cgui::AnyElement render_floating_panel(
                     if (on_save) on_save(url, user, pass);
                 })
                 .child(text(tr("保存")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
+    } else if (is_lan_qr) {
+        const auto& qr = vm.lan_qr;
+        const bool has_matrix =
+            qr.qr_size > 0 &&
+            qr.qr_modules.size() == static_cast<std::size_t>(qr.qr_size) * static_cast<std::size_t>(qr.qr_size);
+
+        auto plate =
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(244.0f))
+                .h(px(244.0f))
+                .p(px(14.0f))
+                .rounded(px(12.0f))
+                .bg(hex(0xFFFFFF))
+                .border_1()
+                .border_color(p.card_border);
+
+        if (!qr.error_text.empty()) {
+            plate.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0f))
+                    .child(render_icon(UiIcon::AlertCircle, p.danger, 28.0f))
+                    .child(text(qr.error_text).size(px(12.0f)).color(p.danger)));
+        } else if (qr.consumed) {
+            plate.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.0f))
+                    .child(render_icon(UiIcon::CheckCircle, p.success, 34.0f))
+                    .child(text(tr("传输已完成", "Transfer Complete"))
+                               .size(px(13.5f))
+                               .weight(FontWeight::SemiBold)
+                               .color(hex(0x181A1F))
+                               .no_wrap()));
+        } else if (has_matrix) {
+            const int n = qr.qr_size;
+            const auto modules = qr.qr_modules;
+            plate.child(
+                canvas([n, modules](PaintContext& paint) {
+                    const auto b = paint.bounds();
+                    const float side = std::min(b.size.width.value, b.size.height.value);
+                    if (side <= 8.0f || n <= 0) return;
+                    constexpr int kQuiet = 4;
+                    const int total = n + kQuiet * 2;
+                    const float cell = side / static_cast<float>(total);
+                    const float ox = b.origin.x.value + (b.size.width.value - cell * static_cast<float>(total)) * 0.5f;
+                    const float oy = b.origin.y.value + (b.size.height.value - cell * static_cast<float>(total)) * 0.5f;
+                    const Hsla dark_col = hex(0x111318);
+                    for (int r = 0; r < n; ++r) {
+                        for (int c = 0; c < n; ++c) {
+                            if (modules[static_cast<std::size_t>(r) * static_cast<std::size_t>(n) + static_cast<std::size_t>(c)] != 0u) {
+                                const float x0 = ox + static_cast<float>(c + kQuiet) * cell;
+                                const float y0 = oy + static_cast<float>(r + kQuiet) * cell;
+                                const float x1 = ox + static_cast<float>(c + kQuiet + 1) * cell;
+                                const float y1 = oy + static_cast<float>(r + kQuiet + 1) * cell;
+                                paint.fill_rect({{px(x0), px(y0)}, {px(x1 - x0 + 0.15f), px(y1 - y0 + 0.15f)}}, dark_col);
+                            }
+                        }
+                    }
+                })
+                    .size_full());
+        } else {
+            plate.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.0f))
+                    .child(cclash_spinner("lan-qr-spin", 22.0f, 2.2f, p.accent))
+                    .child(text(tr("正在生成...", "Generating..."))
+                               .size(px(12.0f))
+                               .color(hex(0x5A606D))
+                               .no_wrap()));
+        }
+
+        const int rem = std::max(0, qr.remaining_secs);
+        const std::string timer_txt = std::format("{:02}:{:02}", rem / 60, rem % 60);
+        const std::string_view scope_lbl = tr("同一局域网 · 仅限一次", "Same LAN · One-time");
+
+        auto qr_col =
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .w_full()
+                .gap(px(10.0f))
+                .child(std::move(plate))
+                .child(div()
+                           .flex()
+                           .flex_row()
+                           .items_center()
+                           .justify_between()
+                           .w(px(244.0f))
+                           .child(text(scope_lbl).size(px(12.0f)).color(p.text_secondary).no_wrap())
+                           .child(text(qr.consumed ? std::string(tr("已完成", "Done")) : timer_txt)
+                                      .font_family(p.font_mono)
+                                      .size(px(12.5f))
+                                      .weight(FontWeight::SemiBold)
+                                      .color(qr.consumed ? p.success : p.accent)
+                                      .no_wrap()));
+        if (!qr.host_label.empty()) {
+            qr_col.child(div()
+                             .flex()
+                             .flex_row()
+                             .items_center()
+                             .justify_start()
+                             .w(px(244.0f))
+                             .child(text(qr.host_label)
+                                        .font_family(p.font_mono)
+                                        .size(px(11.0f))
+                                        .color(p.muted)
+                                        .no_wrap()));
+        }
+        body.child(std::move(qr_col));
+
+        footer_left.child(
+            div()
+                .id("lan-qr-regen")
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(6.0f))
+                .h(px(32.0f))
+                .px(px(14.0f))
+                .rounded(px(7.0f))
+                .bg(p.subtle)
+                .border_1()
+                .border_color(p.card_border)
+                .cursor_pointer()
+                .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
+                .on_click([cb = cbs.on_start_lan_qr_transfer](const ClickEvent&, Window&, App&) {
+                    if (cb) cb();
+                })
+                .child(render_icon(UiIcon::Refresh, p.text_secondary, 13.5f))
+                .child(text(tr("重新生成", "Regenerate")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()));
+
+        footer_right.child(
+            div()
+                .id("lan-qr-close")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(32.0f))
+                .px(px(18.0f))
+                .rounded(px(7.0f))
+                .bg(p.accent)
+                .cursor_pointer()
+                .on_click([close_panel](const ClickEvent&, Window&, App&) { close_panel(); })
+                .child(text(tr("关闭", "Close")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
     } else if (is_app_update) {
         const auto& ust = vm.settings.update_state;
         const auto* avail_st = std::get_if<domain::update_state::Available>(&ust);

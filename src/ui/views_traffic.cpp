@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -108,7 +109,7 @@ std::optional<domain::LogLevel> seg_idx_to_log_filter(std::size_t idx) noexcept 
 } // namespace
 
 // ============================================================================
-// 4. Connections View (CCL-05 — Localized Terms & Bilingual Search)
+// 4. Connections View (ART-WIN-06 — Vector Flags + China Prefix + 3-Item Menu)
 // ============================================================================
 
 cgui::AnyElement render_connections_view(
@@ -123,8 +124,7 @@ cgui::AnyElement render_connections_view(
     using namespace cgui::kit;
 
     const bool loc = vm.settings.localize_terms && is_zh();
-    const std::string active_cnt_str = std::to_string(vm.active_connections_count) + " " + std::string{tr("活动")} + " ·";
-    const float conn_search_w = std::clamp(rl.content_w * 0.292f, 156.0f, 320.0f);
+    const float conn_search_w = std::clamp(rl.content_w * 0.28f, 164.0f, 280.0f);
 
     auto toolbar =
         div()
@@ -133,7 +133,7 @@ cgui::AnyElement render_connections_view(
             .items_center()
             .justify_between()
             .w_full()
-            .h(px(40.0f))
+            .h(px(42.0f))
             .px(px(24.0f))
             .flex_shrink_0()
             .bg(p.canvas)
@@ -144,35 +144,30 @@ cgui::AnyElement render_connections_view(
                        .flex_row()
                        .items_center()
                        .gap(px(12.0f))
-                       .child(div()
-                                  .w(px(conn_search_w))
-                                  .child(SearchField{"conn-search", handles.connections_search,
-                                                     std::string{tr("搜索进程 / 域名 / IP / 规则...")}}
-                                             .small()
-                                             .h(px(28.0f))))
-                       .child(div()
-                                  .flex()
-                                  .flex_row()
-                                  .items_center()
-                                  .gap(px(10.0f))
-                                  .child(text(active_cnt_str)
-                                             .size(px(11.5f))
-                                             .color(p.text_secondary)
-                                             .no_wrap())
-                                  .child(text("↓ " + vm.download_speed)
-                                             .size(px(11.5f))
-                                             .weight(FontWeight::SemiBold)
-                                             .color(p.accent)
-                                             .no_wrap())
-                                  .child(text("↑ " + vm.upload_speed)
-                                             .size(px(11.5f))
-                                             .color(p.text_secondary)
-                                             .no_wrap())))
+                       .child(text(std::to_string(vm.active_connections_count) + " " + std::string(tr("连接", "connections")))
+                                  .size(px(12.0f))
+                                  .color(p.text_secondary)
+                                  .no_wrap())
+                       .child(text("↓ " + vm.download_speed)
+                                  .size(px(12.0f))
+                                  .weight(FontWeight::SemiBold)
+                                  .color(p.accent)
+                                  .no_wrap())
+                       .child(text("↑ " + vm.upload_speed)
+                                  .size(px(12.0f))
+                                  .color(p.text_secondary)
+                                  .no_wrap()))
             .child(div()
                        .flex()
                        .flex_row()
                        .items_center()
                        .gap(px(8.0f))
+                       .child(div()
+                                  .w(px(conn_search_w))
+                                  .child(SearchField{"conn-search", handles.connections_search,
+                                                     std::string{tr("搜索进程或域名", "Search process or domain")}}
+                                             .small()
+                                             .h(px(30.0f))))
                        .child(div()
                                   .id("conn-btn-pause")
                                   .flex()
@@ -180,9 +175,9 @@ cgui::AnyElement render_connections_view(
                                   .items_center()
                                   .justify_center()
                                   .gap(px(6.0f))
-                                  .h(px(28.0f))
-                                  .px(px(10.0f))
-                                  .rounded(px(7.0f))
+                                  .h(px(30.0f))
+                                  .px(px(12.0f))
+                                  .rounded(px(8.0f))
                                   .bg(vm.connections_paused ? p.accent_soft : p.card)
                                   .border_1()
                                   .border_color(vm.connections_paused ? p.accent_border : p.card_border)
@@ -192,9 +187,9 @@ cgui::AnyElement render_connections_view(
                                       if (cb) cb(!paused);
                                   })
                                   .child(render_icon(vm.connections_paused ? UiIcon::Play : UiIcon::Pause,
-                                               vm.connections_paused ? p.accent : p.text_secondary, 13.0f))
-                                  .child(text(vm.connections_paused ? tr("继续") : tr("暂停"))
-                                             .size(px(11.5f))
+                                                     vm.connections_paused ? p.accent : p.text_secondary, 13.0f))
+                                  .child(text(vm.connections_paused ? tr("继续", "Resume") : tr("暂停", "Pause"))
+                                             .size(px(12.0f))
                                              .weight(FontWeight::Medium)
                                              .color(vm.connections_paused ? p.accent : p.text)
                                              .no_wrap()))
@@ -203,9 +198,9 @@ cgui::AnyElement render_connections_view(
                                   .flex()
                                   .items_center()
                                   .justify_center()
-                                  .h(px(28.0f))
+                                  .h(px(30.0f))
                                   .px(px(12.0f))
-                                  .rounded(px(7.0f))
+                                  .rounded(px(8.0f))
                                   .bg(p.danger_bg)
                                   .border_1()
                                   .border_color(p.danger_border)
@@ -213,7 +208,7 @@ cgui::AnyElement render_connections_view(
                                   .on_click([cb = cbs.on_close_all_connections](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(text(tr("全部断开"))
+                                  .child(text(tr("全部断开", "Close All"))
                                              .size(px(11.5f))
                                              .weight(FontWeight::SemiBold)
                                              .color(p.danger)
@@ -229,49 +224,51 @@ cgui::AnyElement render_connections_view(
     for (const auto& r : vm.connections) {
         if (!q.empty()) {
             const std::string direct_loc = domain::display_policy_name("DIRECT", loc);
+            const std::string exit_norm = domain::normalize_china_display_name(r.exit_node);
             const bool match =
                 domain::icontains(r.process, q) ||
                 domain::icontains(r.host, q) ||
                 domain::matches_bilingual_term(r.raw_rule_text, r.rule_text, q) ||
-                domain::matches_bilingual_term(r.is_direct ? "DIRECT" : r.exit_node, r.is_direct ? direct_loc : r.exit_node, q);
+                domain::matches_bilingual_term(r.is_direct ? "DIRECT" : r.exit_node,
+                                               r.is_direct ? direct_loc : exit_norm, q);
             if (!match) continue;
         }
         rows.push_back(r);
     }
 
-    const float proc_w = std::clamp(rl.content_w * 0.144f, 102.0f, 168.0f);
-    const float rule_w = std::clamp(rl.content_w * 0.256f, 156.0f, 340.0f);
-    const float exit_w = std::clamp(rl.content_w * 0.173f, 126.0f, 210.0f);
+    const float proc_w = std::clamp(rl.content_w * 0.16f, 112.0f, 176.0f);
+    const float rule_w = std::clamp(rl.content_w * 0.22f, 136.0f, 280.0f);
+    const float exit_w = std::clamp(rl.content_w * 0.20f, 140.0f, 224.0f);
     const std::size_t host_max_chars = static_cast<std::size_t>(
-        std::clamp(std::floor((rl.content_w - 490.0f) / 7.2f) + 17.0f, 20.0f, 90.0f));
+        std::clamp(std::floor((rl.content_w - 490.0f) / 7.2f) + 18.0f, 20.0f, 88.0f));
 
     auto header = div()
                       .flex()
                       .flex_row()
                       .items_center()
                       .w_full()
-                      .h(px(30.0f))
+                      .h(px(32.0f))
                       .px(px(24.0f))
                       .flex_shrink_0()
                       .bg(p.sidebar)
                       .border_b_1()
                       .border_color(p.divider)
                       .child(div().w(px(proc_w)).flex_shrink_0().child(
-                          text(tr("进程")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                          text(tr("进程", "Process")).size(px(11.5f)).weight(FontWeight::Medium).color(p.muted).no_wrap()))
                       .child(div().flex_1().min_w(px(120.0f)).pr(px(10.0f)).child(
-                          text(tr("目标地址")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                          text(tr("目标地址", "Host")).size(px(11.5f)).weight(FontWeight::Medium).color(p.muted).no_wrap()))
                       .child(div().w(px(rule_w)).flex_shrink_0().pr(px(10.0f)).child(
-                          text(tr("命中规则")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                          text(tr("命中规则", "Rule")).size(px(11.5f)).weight(FontWeight::Medium).color(p.muted).no_wrap()))
                       .child(div().w(px(exit_w)).flex_shrink_0().child(
-                          text(tr("出口节点")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                          text(tr("出口节点", "Exit Node")).size(px(11.5f)).weight(FontWeight::Medium).color(p.muted).no_wrap()))
                       .child(div().w(px(86.0f)).flex_shrink_0().flex().justify_end().child(
-                          text(tr("流量")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()));
+                          text(tr("流量", "Traffic")).size(px(11.5f)).weight(FontWeight::Medium).color(p.muted).no_wrap()));
 
     const std::string sel_id = vm.selected_connection_id;
     auto list =
         uniform_list(
             rows.size(),
-            px(38.0f),
+            px(44.0f),
             [rows, sel_id, p, loc, proc_w, rule_w, exit_w, host_max_chars,
              on_sel = cbs.on_select_connection, on_ctx = cbs.on_open_context_menu](
                 std::size_t first, std::size_t end) {
@@ -279,18 +276,22 @@ cgui::AnyElement render_connections_view(
                 out.reserve(end - first);
                 for (std::size_t i = first; i < end; ++i) {
                     const auto& r = rows[i];
-                    const bool sel = (!sel_id.empty() && r.id == sel_id) || (sel_id.empty() && i == 0);
+                    const bool sel = (!sel_id.empty() && r.id == sel_id);
 
-                    auto exit_cell = div().flex().flex_row().items_center().gap(px(6.0f)).w(px(exit_w)).flex_shrink_0().overflow_hidden();
+                    auto exit_cell = div().flex().flex_row().items_center().gap(px(7.0f)).w(px(exit_w)).flex_shrink_0().overflow_hidden();
                     if (r.is_direct || r.region_code.empty()) {
                         const std::string dir_lbl = domain::display_policy_name("DIRECT", loc);
-                        exit_cell.child(status_pill(dir_lbl, p.success_bg, p.success, p.success_border, p, !loc, 20.0f, 8.0f, 5.0f, 10.5f));
+                        exit_cell
+                            .child(render_icon(UiIcon::Direct, p.muted, 14.0f))
+                            .child(text(dir_lbl).size(px(12.0f)).color(p.text_secondary).no_wrap());
                     } else {
-                        exit_cell.child(region_badge(r.region_code, p, sel));
-                        exit_cell.child(text(std::string_view{r.exit_node})
-                                            .size(px(11.5f))
-                                            .color(sel ? p.text : p.text_secondary)
-                                            .ellipsis());
+                        const std::string norm_exit = domain::normalize_china_display_name(r.exit_node);
+                        exit_cell
+                            .child(region_flag(r.region_code, p, 18.0f, 13.0f))
+                            .child(text(norm_exit)
+                                       .size(px(12.0f))
+                                       .color(sel ? p.text : p.text_secondary)
+                                       .ellipsis());
                     }
 
                     const std::string display_host = compact_host_port(r.host, host_max_chars);
@@ -298,12 +299,11 @@ cgui::AnyElement render_connections_view(
                     auto row_el =
                         div()
                             .id(ElementId::indexed("conn-row", i))
-                            .relative()
                             .flex()
                             .flex_row()
                             .items_center()
                             .w_full()
-                            .h(px(38.0f))
+                            .h(px(44.0f))
                             .px(px(24.0f))
                             .bg(sel ? p.accent_soft : transparent_black())
                             .border_b_1()
@@ -326,29 +326,26 @@ cgui::AnyElement render_connections_view(
                             })
                             .child(div().w(px(proc_w)).flex_shrink_0().pr(px(8.0f)).overflow_hidden().child(
                                 text(r.process)
-                                    .size(px(11.5f))
+                                    .size(px(12.5f))
                                     .weight(sel ? FontWeight::SemiBold : FontWeight::Medium)
-                                    .color(sel ? p.text : p.text_secondary)
+                                    .color(p.text)
                                     .ellipsis()))
                             .child(div().flex_1().min_w(px(120.0f)).pr(px(10.0f)).overflow_hidden().child(
                                 text(display_host)
-                                    .size(px(11.5f))
-                                    .color(p.text)
+                                    .size(px(12.0f))
+                                    .color(p.text_secondary)
                                     .ellipsis()))
                             .child(div().w(px(rule_w)).flex_shrink_0().pr(px(10.0f)).overflow_hidden().child(
                                 text(r.rule_text)
-                                    .size(px(11.0f))
+                                    .size(px(12.0f))
                                     .color(p.muted)
                                     .ellipsis()))
                             .child(std::move(exit_cell))
                             .child(div().w(px(86.0f)).flex_shrink_0().flex().justify_end().child(
                                 text(r.traffic_text)
-                                    .size(px(11.5f))
-                                    .color(sel ? p.text : p.text_secondary)
+                                    .size(px(12.0f))
+                                    .color(p.text_secondary)
                                     .no_wrap()));
-                    if (sel) {
-                        row_el.child(div().absolute().left_0().top_0().bottom_0().w(px(3.0f)).bg(p.accent));
-                    }
                     out.push_back(into_any_element(std::move(row_el)));
                 }
                 return out;
@@ -359,94 +356,6 @@ cgui::AnyElement render_connections_view(
             .w_full()
             .min_h(px(0.0f));
 
-    // Bottom 36px Inspector Bar
-    const UiConnectionRow* inspected = nullptr;
-    for (const auto& r : rows) {
-        if (!sel_id.empty() && r.id == sel_id) {
-            inspected = &r;
-            break;
-        }
-    }
-    if (!inspected && !rows.empty()) inspected = &rows.front();
-
-    auto inspector = div()
-                         .flex()
-                         .flex_row()
-                         .items_center()
-                         .justify_between()
-                         .w_full()
-                         .h(px(36.0f))
-                         .px(px(24.0f))
-                         .flex_shrink_0()
-                         .bg(p.sidebar)
-                         .border_t_1()
-                         .border_color(p.divider);
-    if (inspected) {
-        inspector
-            .child(div()
-                       .flex()
-                       .flex_row()
-                       .items_center()
-                       .flex_1()
-                       .min_w(px(0.0f))
-                       .child(text(inspected->process)
-                                  .size(px(11.5f))
-                                  .weight(FontWeight::SemiBold)
-                                  .color(p.text)
-                                  .no_wrap())
-                       .child(text(inspected->inspector_meta.empty()
-                                       ? std::string{}
-                                       : (" · " + inspected->inspector_meta))
-                                  .size(px(11.5f))
-                                  .color(p.text_secondary)
-                                  .ellipsis()))
-            .child(div()
-                       .flex()
-                       .flex_row()
-                       .items_center()
-                       .gap(px(8.0f))
-                       .child(div()
-                                  .id("conn-ins-add-rule")
-                                  .flex()
-                                  .flex_row()
-                                  .items_center()
-                                  .justify_center()
-                                  .gap(px(4.0f))
-                                  .h(px(26.0f))
-                                  .px(px(10.0f))
-                                  .rounded(px(6.0f))
-                                  .bg(p.accent_soft)
-                                  .border_1()
-                                  .border_color(p.accent_border)
-                                  .cursor_pointer()
-                                  .on_click([id = inspected->id, host = inspected->host, proc = inspected->process,
-                                             on_ctx = cbs.on_open_context_menu](const ClickEvent& ev, Window&, App&) {
-                                      if (on_ctx) {
-                                          on_ctx(UiContextMenuState{
-                                              UiContextMenuKind::Connection, id, host, proc,
-                                              ev.position.x.value - 90.0f, ev.position.y.value - 180.0f});
-                                      }
-                                  })
-                                  .child(text(tr("加规则")).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap())
-                                  .child(render_icon(UiIcon::ChevronDown, p.accent, 13.0f)))
-                       .child(div()
-                                  .id("conn-ins-close")
-                                  .flex()
-                                  .items_center()
-                                  .justify_center()
-                                  .h(px(26.0f))
-                                  .px(px(12.0f))
-                                  .rounded(px(6.0f))
-                                  .bg(p.danger_bg)
-                                  .border_1()
-                                  .border_color(p.danger_border)
-                                  .cursor_pointer()
-                                  .on_click([id = inspected->id, cb = cbs.on_close_connection](const ClickEvent&, Window&, App&) {
-                                      if (cb) cb(id);
-                                  })
-                                  .child(text(tr("断开")).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.danger).no_wrap())));
-    }
-
     return into_any_element(
         div()
             .flex()
@@ -455,8 +364,7 @@ cgui::AnyElement render_connections_view(
             .bg(p.canvas)
             .child(std::move(toolbar))
             .child(std::move(header))
-            .child(std::move(list))
-            .child(std::move(inspector)));
+            .child(std::move(list)));
 }
 
 // ============================================================================
@@ -476,93 +384,48 @@ cgui::AnyElement render_rules_view(
 
     const bool loc = vm.settings.localize_terms && is_zh();
 
-    // Symmetrical 3-Stage Pipeline Bar: [自定义规则 (●) › 内置规则 (●) › 订阅规则 (●)]
-    auto make_stage_pill = [&](domain::RulesTab tab, std::string_view id, std::string_view label,
-                               bool stage_on, float stage_w, std::function<void(bool)> on_toggle) {
-        const bool is_act = (vm.rules_tab == tab);
-        const Hsla sw_track = stage_on ? p.accent : p.switch_off;
-        const float sw_op = stage_on ? (is_act ? 1.0f : 0.78f) : 1.0f;
-        const float kx = animate_float(
-            window,
-            "__rst_k:" + std::string(id),
-            stage_on ? 14.0f : 2.0f,
-            std::chrono::milliseconds{145});
+    const std::array<std::string_view, 3> tab_labels{
+        tr("自定义规则", "Custom"), tr("内置规则", "Built-in"), tr("订阅规则", "Subscription")};
+    bool stage_enabled = vm.custom_rules_enabled;
+    const auto* on_toggle_stage = &cbs.on_toggle_custom_rules_stage;
+    switch (vm.rules_tab) {
+    case domain::RulesTab::Custom:
+        break;
+    case domain::RulesTab::Builtin:
+        stage_enabled = vm.builtin_rules_enabled;
+        on_toggle_stage = &cbs.on_toggle_builtin_rules_stage;
+        break;
+    case domain::RulesTab::Subscription:
+        stage_enabled = vm.subscription_rules_enabled;
+        on_toggle_stage = &cbs.on_toggle_subscription_rules_stage;
+        break;
+    }
 
-        auto mini_sw =
-            div()
-                .id(std::string(id) + "-sw")
-                .relative()
-                .w(px(26.0f))
-                .h(px(14.0f))
-                .flex_shrink_0()
-                .rounded(px(7.0f))
-                .bg(sw_track)
-                .opacity(sw_op)
-                .cursor_pointer()
-                .on_click([stage_on, on_toggle = std::move(on_toggle)](const ClickEvent& ev, Window&, App&) {
-                    ev.stop_propagation();
-                    if (on_toggle) on_toggle(!stage_on);
-                })
-                .child(div()
-                           .absolute()
-                           .left(px(kx))
-                           .top(px(2.0f))
-                           .w(px(10.0f))
-                           .h(px(10.0f))
-                           .rounded_full()
-                           .bg(p.knob));
-
-        auto stage = div()
-                         .id(id)
-                         .flex()
-                         .flex_row()
-                         .items_center()
-                         .justify_between()
-                         .w(px(stage_w))
-                         .h(px(28.0f))
-                         .px(px(8.0f))
-                         .rounded(px(6.5f))
-                         .bg(is_act ? p.card : transparent_black())
-                         .cursor_pointer()
-                         .when(!is_act, [hv = p.card.with_alpha(0.45f)](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
-                         .on_click([tab, cb = cbs.on_set_rules_tab](const ClickEvent&, Window&, App&) {
-                             if (cb) cb(tab);
-                         })
-                         .child(text(label)
-                                    .size(px(11.5f))
-                                    .weight(is_act ? FontWeight::SemiBold : (stage_on ? FontWeight::Medium : FontWeight::Normal))
-                                    .color(is_act ? (stage_on ? p.text : p.text_secondary) : (stage_on ? p.text_secondary : p.muted))
-                                    .no_wrap())
-                         .child(std::move(mini_sw));
-        if (is_act) {
-            stage.border_1().border_color(p.accent);
-        }
-        return stage;
-    };
-
-    const float stg_w0 = is_zh() ? 118.0f : 128.0f;
-    const float stg_w1 = is_zh() ? 110.0f : 128.0f;
-    const float stg_w2 = is_zh() ? 110.0f : 128.0f;
-    auto pipeline_bar =
+    auto tb_left =
         div()
             .flex()
             .flex_row()
             .items_center()
-            .h(px(34.0f))
-            .p(px(3.0f))
+            .gap(px(12.0f))
             .flex_shrink_0()
-            .rounded(px(9.0f))
-            .bg(p.subtle)
-            .border_1()
-            .border_color(p.card_border)
-            .child(make_stage_pill(domain::RulesTab::Custom, "rules-stage-0", tr("自定义规则"),
-                                   vm.custom_rules_enabled, stg_w0, cbs.on_toggle_custom_rules_stage))
-            .child(div().flex().items_center().justify_center().w(px(12.0f)).child(render_icon(UiIcon::ChevronRight, p.muted, 13.0f)))
-            .child(make_stage_pill(domain::RulesTab::Builtin, "rules-stage-1", tr("内置规则"),
-                                   vm.builtin_rules_enabled, stg_w1, cbs.on_toggle_builtin_rules_stage))
-            .child(div().flex().items_center().justify_center().w(px(12.0f)).child(render_icon(UiIcon::ChevronRight, p.muted, 13.0f)))
-            .child(make_stage_pill(domain::RulesTab::Subscription, "rules-stage-2", tr("订阅规则"),
-                                   vm.subscription_rules_enabled, stg_w2, cbs.on_toggle_subscription_rules_stage));
+            .child(cclash_segmented(
+                window,
+                "rules-tab-seg",
+                tab_labels,
+                static_cast<std::size_t>(vm.rules_tab),
+                p,
+                30.0f,
+                is_zh() ? 84.0f : 94.0f,
+                [cb = cbs.on_set_rules_tab](std::size_t idx) {
+                    if (cb) cb(static_cast<domain::RulesTab>(idx));
+                }))
+            .child(div()
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .gap(px(6.0f))
+                       .child(text(tr("启用", "Enabled")).size(px(11.5f)).color(p.text_secondary).no_wrap())
+                       .child(cclash_toggle(window, "rules-stage-enabled", stage_enabled, p, p.accent, *on_toggle_stage)));
 
     auto tb_right = div().flex().flex_row().items_center().gap(px(8.0f));
     if (vm.rules_tab == domain::RulesTab::Builtin) {
@@ -696,11 +559,12 @@ cgui::AnyElement render_rules_view(
             .w_full()
             .h(px(46.0f))
             .px(px(24.0f))
+            .gap(px(12.0f))
             .flex_shrink_0()
             .bg(p.canvas)
             .border_b_1()
             .border_color(p.divider)
-            .child(std::move(pipeline_bar))
+            .child(std::move(tb_left))
             .child(std::move(tb_right));
 
     std::string q = vm.rules_search;
@@ -846,7 +710,7 @@ cgui::AnyElement render_rules_view(
                 .track_scroll(handles.rules_custom_scroll)
                 .child(std::move(card)));
     } else if (vm.rules_tab == domain::RulesTab::Builtin) {
-        // Stage 2: Built-in Rules (CCL-08 & CCL-11 — 128px 11-Category Rail + 4-Mode Grid/List)
+        // Stage 2: Built-in Rules (CCL-08 & CCL-11 — 132px 11-Category Rail + 4-Mode Grid/List)
         constexpr std::array<domain::RulePackCategory, 11> kCats{
             domain::RulePackCategory::All,
             domain::RulePackCategory::Lan,
@@ -894,7 +758,7 @@ cgui::AnyElement render_rules_view(
                            .rounded(px(7.0f))
                            .bg(animate_color(
                                window, ElementId::indexed("__rl_cat_bg", static_cast<std::size_t>(cat)),
-                               sel ? p.nav_active : transparent_black(), std::chrono::milliseconds{145}))
+                               sel ? p.nav_active : p.nav_active.with_alpha(0.0f), std::chrono::milliseconds{145}))
                            .cursor_pointer()
                            .when(!sel, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
                            .on_click([cat, cb = cbs.on_set_builtin_category](const ClickEvent&, Window&, App&) {
@@ -1394,7 +1258,7 @@ cgui::AnyElement render_rules_view(
 }
 
 // ============================================================================
-// 6. Logs View (CCL-09)
+// 6. Logs View
 // ============================================================================
 
 cgui::AnyElement render_logs_view(
@@ -1408,7 +1272,8 @@ cgui::AnyElement render_logs_view(
     using namespace cgui;
     using namespace cgui::kit;
 
-    const std::array<std::string_view, 4> lvl_labels{tr("全部"), tr("信息"), tr("警告"), tr("错误")};
+    const std::array<std::string_view, 4> lvl_labels{
+        tr("全部", "All"), tr("信息", "Info"), tr("警告", "Warn"), tr("错误", "Error")};
     const std::size_t active_lvl = log_filter_to_seg_idx(vm.log_filter);
     auto seg = cclash_segmented(
         window, "logs-lvl-seg", lvl_labels, active_lvl, p, 28.0f, is_zh() ? 46.0f : 56.0f,
@@ -1439,7 +1304,7 @@ cgui::AnyElement render_logs_view(
                        .gap(px(8.0f))
                        .child(div()
                                   .w(px(logs_search_w))
-                                  .child(SearchField{"logs-search", handles.logs_search, std::string{tr("搜索日志...")}}
+                                  .child(SearchField{"logs-search", handles.logs_search, std::string{tr("搜索日志...", "Search logs...")}}
                                              .small()
                                              .h(px(28.0f))))
                        .child(div()
@@ -1452,21 +1317,17 @@ cgui::AnyElement render_logs_view(
                                   .h(px(28.0f))
                                   .px(px(10.0f))
                                   .rounded(px(7.0f))
-                                  .bg(animate_color(
-                                      window, ElementId::from_string("__logs_pause_bg"),
-                                      vm.logs_paused ? p.accent_soft : p.card, std::chrono::milliseconds{145}))
+                                  .bg(vm.logs_paused ? p.accent_soft : p.card)
                                   .border_1()
-                                  .border_color(animate_color(
-                                      window, ElementId::from_string("__logs_pause_bd"),
-                                      vm.logs_paused ? p.accent_border : p.card_border, std::chrono::milliseconds{145}))
+                                  .border_color(vm.logs_paused ? p.accent_border : p.card_border)
                                   .cursor_pointer()
                                   .on_click([paused = vm.logs_paused, cb = cbs.on_toggle_logs_paused](
                                                 const ClickEvent&, Window&, App&) {
                                       if (cb) cb(!paused);
                                   })
                                   .child(render_icon(vm.logs_paused ? UiIcon::Play : UiIcon::Pause,
-                                               vm.logs_paused ? p.accent : p.text_secondary, 13.0f))
-                                  .child(text(vm.logs_paused ? tr("继续") : tr("暂停"))
+                                                     vm.logs_paused ? p.accent : p.text_secondary, 13.0f))
+                                  .child(text(vm.logs_paused ? tr("继续", "Resume") : tr("暂停", "Pause"))
                                              .size(px(11.5f))
                                              .weight(FontWeight::Medium)
                                              .color(vm.logs_paused ? p.accent : p.text)
@@ -1487,7 +1348,7 @@ cgui::AnyElement render_logs_view(
                                   .on_click([cb = cbs.on_clear_logs](const ClickEvent&, Window&, App&) {
                                       if (cb) cb();
                                   })
-                                  .child(text(tr("清空")).size(px(11.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())));
+                                  .child(text(tr("清空", "Clear")).size(px(11.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())));
 
     std::string q = vm.logs_search;
     if (q.empty() && handles.logs_search.valid()) {
