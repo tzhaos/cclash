@@ -10,6 +10,7 @@
 #include "cclash/ui/tray_host.hpp"
 #include "cclash/ui/workbench_state.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -37,6 +38,7 @@ int g_failures = 0;
     do {                                                                                  \
         if (!(expr)) {                                                                    \
             std::fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #expr);        \
+            std::fflush(stderr);                                                          \
             ++g_failures;                                                                 \
         }                                                                                 \
     } while (0)
@@ -47,6 +49,7 @@ int g_failures = 0;
         const auto _vb = (b);                                                             \
         if (!(_va == _vb)) {                                                              \
             std::fprintf(stderr, "[FAIL] %s:%d: %s != %s\n", __FILE__, __LINE__, #a, #b); \
+            std::fflush(stderr);                                                          \
             ++g_failures;                                                                 \
         }                                                                                 \
     } while (0)
@@ -223,8 +226,9 @@ std::unique_ptr<cclash::ui::WorkbenchState> make_base_fixture() {
     for (const auto& g : vm.groups) group_names.push_back(g.name);
     const auto metas = builtin_rule_packs();
     const auto defs = default_rule_pack_configs();
+    EXPECT_EQ(metas.size(), defs.size());
     vm.rule_packs.reserve(metas.size());
-    for (std::size_t i = 0; i < metas.size(); ++i) {
+    for (std::size_t i = 0; i < std::min(metas.size(), defs.size()); ++i) {
         const auto& meta = metas[i];
         const auto& cfg = defs[i];
         auto [d1, d2] = format_builtin_pack_detail_lines(meta.id, cfg.mode, true);
@@ -323,6 +327,7 @@ void render_one_scene(
     using namespace cgui::kit;
     using namespace cclash::ui;
 
+    std::printf("[UI] scene %s\n", filename);
     constexpr std::uint32_t kLogicalW = 1040u;
     constexpr std::uint32_t kLogicalH = 680u;
 
@@ -331,13 +336,13 @@ void render_one_scene(
     opts.size = size(px(static_cast<float>(kLogicalW)), px(static_cast<float>(kLogicalH)));
     opts.ui_scale = scale;
     opts.renderer = RendererBackend::Cpu;
+    WorkbenchCallbacks cbs{};
+    auto local_vm = std::make_unique<WorkbenchState>(vm);
+    WorkbenchUiHandles local_handles{};
     auto win = cgui::kit::create_headless_window(app, opts);
     EXPECT_TRUE(win != nullptr);
     if (!win) return;
 
-    WorkbenchCallbacks cbs{};
-    auto local_vm = std::make_unique<WorkbenchState>(vm);
-    WorkbenchUiHandles local_handles{};
     win->set_root_render([&](Window& w) -> AnyElement {
         return render_workbench(*local_vm, cbs, local_handles, w, app);
     });
@@ -354,9 +359,12 @@ void render_one_scene(
     const auto exp_w = static_cast<std::uint32_t>(std::lround(static_cast<float>(kLogicalW) * scale));
     const auto exp_h = static_cast<std::uint32_t>(std::lround(static_cast<float>(kLogicalH) * scale));
     EXPECT_TRUE(verify_png_dimensions(path, exp_w, exp_h));
+    win->set_root_render({});
+    win.reset();
 }
 
 void test_i18n_and_tray_types() {
+    std::printf("[UI] i18n_and_tray\n");
     using namespace cclash::domain;
     using namespace cclash::i18n;
     using namespace cclash::ui;
@@ -397,6 +405,7 @@ void test_i18n_and_tray_types() {
 }
 
 void test_v024_flags_and_group_icons() {
+    std::printf("[UI] flags_and_group_icons\n");
     using namespace cclash::ui;
 
     constexpr std::array<std::string_view, 32> kFlagCodes{
@@ -605,15 +614,17 @@ void test_stress_sidebar_and_theme_matrix(cgui::App& app) {
 
     // 1. 12,000-row Subscription Rules + Interactive Vertical Scrollbar Drag Stress Test
     {
+        std::printf("[UI] stress_12k\n");
         WindowOptions opts;
         opts.title = "cclash";
         opts.size = size(px(1040.0f), px(680.0f));
         opts.ui_scale = 1.0f;
         opts.renderer = RendererBackend::Cpu;
+        auto stress_vm = make_base_fixture();
+        WorkbenchUiHandles stress_handles{};
         auto win = cgui::kit::create_headless_window(app, opts);
         EXPECT_TRUE(win != nullptr);
         if (win) {
-            auto stress_vm = make_base_fixture();
             stress_vm->active_tab = UiTab::Rules;
             stress_vm->rules_tab = RulesTab::Subscription;
             auto big_rules = std::make_shared<std::vector<UiRuleRow>>();
@@ -629,7 +640,6 @@ void test_stress_sidebar_and_theme_matrix(cgui::App& app) {
             }
             stress_vm->subscription_rules = std::move(big_rules);
 
-            WorkbenchUiHandles stress_handles{};
             win->set_root_render([&](Window& w) -> AnyElement {
                 return render_workbench(*stress_vm, cbs, stress_handles, w, app);
             });
@@ -648,22 +658,25 @@ void test_stress_sidebar_and_theme_matrix(cgui::App& app) {
                                         std::chrono::steady_clock::now() - t0)
                                         .count();
             EXPECT_TRUE(elapsed_ms < 5000);
+            win->set_root_render({});
+            win.reset();
         }
     }
 
-    // 2. Strict 2-mode Sidebar Transition (Expanded 172px -> Rail 56px) + 12x4 Light/Dark Theme Matrix
+    // 2. Strict 2-mode Sidebar Transition (Expanded 172px -> Rail 56px) + 12x6 Light/Dark Theme Matrix
     {
+        std::printf("[UI] sidebar_spring\n");
         WindowOptions opts;
         opts.title = "cclash";
         opts.size = size(px(1040.0f), px(680.0f));
         opts.ui_scale = 1.0f;
         opts.renderer = RendererBackend::Cpu;
+        auto current_vm = make_base_fixture();
+        WorkbenchUiHandles handles{};
         auto win = cgui::kit::create_headless_window(app, opts);
         EXPECT_TRUE(win != nullptr);
         if (!win) return;
 
-        auto current_vm = make_base_fixture();
-        WorkbenchUiHandles handles{};
         win->set_root_render([&](Window& w) -> AnyElement {
             return render_workbench(*current_vm, cbs, handles, w, app);
         });
@@ -705,6 +718,7 @@ void test_stress_sidebar_and_theme_matrix(cgui::App& app) {
         if (win->animations_enabled()) EXPECT_TRUE(saw_intermediate);
         EXPECT_TRUE(std::abs(w_last - 56.0f) < 0.5f);
 
+        std::printf("[UI] theme_matrix_12x6\n");
         const std::array<UiTab, 6> check_tabs{
             UiTab::Overview, UiTab::Nodes, UiTab::Profiles, UiTab::Rules, UiTab::Connections, UiTab::Settings};
         for (const ThemePreset preset : kAllThemePresets) {
@@ -715,10 +729,13 @@ void test_stress_sidebar_and_theme_matrix(cgui::App& app) {
                 win->draw_frame();
             }
         }
+        win->set_root_render({});
+        win.reset();
     }
 }
 
 void test_hsla_transparent_mix() {
+    std::printf("[UI] hsla_transparent_mix\n");
     const auto fade_out = cgui::hex(0xE6E9EF).mix(cgui::transparent_black(), 0.5f);
     EXPECT_TRUE(fade_out.l >= 0.90f);
     EXPECT_TRUE(fade_out.a >= 0.49f && fade_out.a <= 0.51f);
@@ -758,6 +775,7 @@ int run_ui_headless_tests(const std::filesystem::path& renders_dir) {
 }
 #else
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::error_code ec;
     const auto out_dir = std::filesystem::temp_directory_path(ec) / "cclash_headless_renders";
     test_i18n_and_tray_types();

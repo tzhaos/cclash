@@ -49,6 +49,7 @@ if is_plat("windows") then
         add_defines("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN")
         add_cxxflags("/W4", "/permissive-", "/Zc:__cplusplus", {tools = {"cl"}})
         add_ldflags("/SUBSYSTEM:WINDOWS", {tools = "link"})
+        add_ldflags("/STACK:4194304", {tools = "link"})
         add_syslinks("shell32", "user32", "gdi32", "dwmapi", "advapi32", "ole32")
         after_build(stage_core_assets)
 
@@ -73,6 +74,7 @@ if is_plat("windows") then
         add_defines("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN")
         add_cxxflags("/W4", "/permissive-", "/Zc:__cplusplus", {tools = {"cl"}})
         add_ldflags("/SUBSYSTEM:WINDOWS", "/ENTRY:mainCRTStartup", {tools = "link", force = true})
+        add_ldflags("/STACK:4194304", {tools = "link"})
         add_syslinks("shell32", "ole32", "advapi32", "user32", "gdi32", "dwmapi")
 
     target("cclash_tests")
@@ -89,6 +91,7 @@ if is_plat("windows") then
         )
         add_defines("UNICODE", "_UNICODE", "NOMINMAX", "WIN32_LEAN_AND_MEAN")
         add_cxxflags("/W4", "/permissive-", "/Zc:__cplusplus", {tools = {"cl"}})
+        add_ldflags("/STACK:4194304", {tools = "link"})
         after_build(stage_core_assets)
 end
 

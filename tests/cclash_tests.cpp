@@ -1,7 +1,10 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -17,10 +20,47 @@
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/os.hpp"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 int run_core_tests();
 int run_ui_headless_tests(const std::filesystem::path& renders_dir);
 
 namespace {
+
+#ifdef _WIN32
+LONG WINAPI report_unhandled_exception(EXCEPTION_POINTERS* exception) {
+    const auto& record = *exception->ExceptionRecord;
+    const auto address = record.ExceptionAddress;
+    HMODULE module = nullptr;
+    char path[MAX_PATH]{};
+    unsigned long long offset = 0;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCSTR>(address), &module)) {
+        offset = reinterpret_cast<std::uintptr_t>(address) - reinterpret_cast<std::uintptr_t>(module);
+        GetModuleFileNameA(module, path, MAX_PATH);
+    }
+    std::fprintf(stderr, "[CRASH] Unhandled SEH exception code=0x%08lX addr=%p module=%s+0x%llX\n",
+                 record.ExceptionCode, address, path[0] ? path : "?", offset);
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
+int run_suite(const char* name, auto fn) {
+    std::printf("[STEP] %s\n", name);
+    try {
+        return fn();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "[FAIL] %s: %s\n", name, e.what());
+    } catch (...) {
+        std::fprintf(stderr, "[FAIL] %s: unknown exception\n", name);
+    }
+    std::fflush(stderr);
+    return 1;
+}
 
 int run_real_mihomo_lifecycle_test() {
     using namespace cclash::domain;
@@ -443,7 +483,17 @@ rules:
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+    std::set_terminate([] {
+        std::fprintf(stderr, "[FATAL] std::terminate called\n");
+        std::fflush(stderr);
+        std::_Exit(3);
+    });
+#ifdef _WIN32
+    SetUnhandledExceptionFilter(report_unhandled_exception);
+#endif
 
     std::error_code ec;
     std::filesystem::path renders_dir =
@@ -462,11 +512,11 @@ int main(int argc, char** argv) {
     }
 
     int rc = 0;
-    rc |= run_core_tests();
-    rc |= run_ui_headless_tests(renders_dir);
-    rc |= run_real_mihomo_lifecycle_test();
-    rc |= run_real_mihomo_rulepacks_and_tun_scope_test();
-    rc |= run_real_tun_service_ipc_handover_test();
+    rc |= run_suite("run_core_tests", run_core_tests);
+    rc |= run_suite("run_ui_headless_tests", [&] { return run_ui_headless_tests(renders_dir); });
+    rc |= run_suite("run_real_mihomo_lifecycle_test", run_real_mihomo_lifecycle_test);
+    rc |= run_suite("run_real_mihomo_rulepacks_and_tun_scope_test", run_real_mihomo_rulepacks_and_tun_scope_test);
+    rc |= run_suite("run_real_tun_service_ipc_handover_test", run_real_tun_service_ipc_handover_test);
 
     if (rc == 0) {
         std::cout << "[PASS] ALL cclash_tests suites passed (core + ui_headless + real_mihomo_lifecycle + real_mihomo_rulepacks_tun + real_tun_service_ipc_handover)\n";

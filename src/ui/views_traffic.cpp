@@ -371,6 +371,747 @@ cgui::AnyElement render_connections_view(
 // 5. Rules View — Symmetrical 3-Stage Routing Pipeline (CCL-08, 11, 12, 13)
 // ============================================================================
 
+namespace {
+
+#if defined(_MSC_VER)
+#define CCLASH_NOINLINE __declspec(noinline)
+#else
+#define CCLASH_NOINLINE __attribute__((noinline))
+#endif
+
+CCLASH_NOINLINE cgui::AnyElement render_rules_custom_stage(
+    const WorkbenchState& vm,
+    const WorkbenchCallbacks& cbs,
+    detail::HandlesState& handles,
+    const UiPalette& p,
+    const cgui::kit::ResponsiveLayout& rl,
+    cgui::Window& window,
+    const std::string& q, bool loc) {
+    using namespace cgui;
+    using namespace cgui::kit;
+
+    auto make_policy_pill = [&](const std::string& raw_pol, const std::string& disp_override, bool enabled) -> AnyElement {
+        const std::string shown = !disp_override.empty()
+                                      ? disp_override
+                                      : domain::display_policy_name(raw_pol, loc);
+        Hsla bg = p.accent_soft;
+        Hsla fg = p.accent;
+        Hsla bd = p.accent_border;
+        if (domain::iequals(raw_pol, "DIRECT")) {
+            bg = p.success_bg; fg = p.success; bd = p.success_border;
+        } else if (domain::iequals(raw_pol, "REJECT") || domain::iequals(raw_pol, "REJECT-DROP")) {
+            bg = p.danger_bg; fg = p.danger; bd = p.danger_border;
+        }
+        if (!enabled) {
+            bg = p.subtle; fg = p.muted; bd = p.card_border;
+        }
+        return status_pill(shown, bg, fg, bd, p, false, 22.0f, 9.0f, 6.0f, 11.0f);
+    };
+
+    // Stage 1: Custom Rules (CCL-12)
+    const float rtype_w = (rl.content_w < 700.0f) ? 128.0f : 164.0f;
+    const float rpol_w = (rl.content_w < 700.0f) ? 120.0f : 166.0f;
+
+    auto card = div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .flex_shrink_0()
+                    .rounded(px(12.0f))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.card_border)
+                    .overflow_hidden()
+                    .child(div()
+                               .flex()
+                               .flex_row()
+                               .items_center()
+                               .w_full()
+                               .h(px(34.0f))
+                               .bg(p.sidebar)
+                               .child(div().w(px(40.0f)).flex_shrink_0())
+                               .child(div().w(px(rtype_w)).flex_shrink_0().child(
+                                   text(tr("规则类型")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                               .child(div().flex_1().min_w(px(120.0f)).child(
+                                   text(tr("匹配内容")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                               .child(div().w(px(rpol_w)).flex_shrink_0().child(
+                                   text(tr("目标策略")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                               .child(div().w(px(114.0f)).flex_shrink_0().child(
+                                   text(tr("启用")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap())));
+
+    for (std::size_t i = 0; i < vm.custom_rules.size(); ++i) {
+        const auto& r = vm.custom_rules[i];
+        const std::string disp_type = !r.display_rule_type.empty()
+                                          ? r.display_rule_type
+                                          : std::string(domain::display_rule_type(r.rule_type, loc));
+        const std::string disp_payload = !r.display_payload.empty()
+                                             ? r.display_payload
+                                             : domain::display_rule_payload(r.rule_type, r.payload, loc);
+        const std::string disp_pol = !r.display_policy.empty()
+                                         ? r.display_policy
+                                         : domain::display_policy_name(r.policy, loc);
+        if (!q.empty()) {
+            const bool match =
+                domain::matches_bilingual_term(r.rule_type, disp_type, q) ||
+                domain::matches_bilingual_term(r.payload, disp_payload, q) ||
+                domain::matches_bilingual_term(r.policy, disp_pol, q);
+            if (!match) continue;
+        }
+        card.child(
+            div()
+                .id(ElementId::indexed("custom-rule-row", i))
+                .flex()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .h(px(48.0f))
+                .border_t_1()
+                .border_color(p.divider)
+                .child(div().w(px(40.0f)).flex().items_center().justify_center().flex_shrink_0().child(
+                    render_icon(UiIcon::Grip, p.muted, 15.0f)))
+                .child(div().w(px(rtype_w)).flex_shrink_0().pr(px(8.0f)).child(
+                    text(disp_type)
+                        .size(px(12.0f))
+                        .weight(FontWeight::SemiBold)
+                        .color(r.enabled ? p.text_secondary : p.muted)
+                        .no_wrap()))
+                .child(div().flex_1().min_w(px(120.0f)).pr(px(10.0f)).child(
+                    text(disp_payload)
+                        .size(px(12.0f))
+                        .weight(r.enabled ? FontWeight::Medium : FontWeight::Normal)
+                        .color(r.enabled ? p.text : p.muted)
+                        .ellipsis()))
+                .child(div().w(px(rpol_w)).flex().flex_row().items_center().flex_shrink_0().child(
+                    make_policy_pill(r.policy, disp_pol, r.enabled)))
+                .child(div().w(px(64.0f)).flex().items_center().flex_shrink_0().child(
+                    cclash_toggle(window, "rule-sw-" + r.id, r.enabled, p, p.accent,
+                                  [id = r.id, cb = cbs.on_toggle_custom_rule](bool next) {
+                                      if (cb) cb(id, next);
+                                  })))
+                .child(div().w(px(50.0f)).flex().items_center().justify_center().flex_shrink_0().child(
+                    div()
+                        .id(ElementId::indexed("rule-more", i))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(28.0f))
+                        .h(px(28.0f))
+                        .rounded(px(7.0f))
+                        .cursor_pointer()
+                        .hover([hv = p.subtle](auto& s) { s.bg(hv); })
+                        .on_click([id = r.id, pl = r.payload, open_ctx = cbs.on_open_context_menu](
+                                      const ClickEvent& ev, Window&, App&) {
+                            if (open_ctx) {
+                                open_ctx(UiContextMenuState{
+                                    UiContextMenuKind::Rule, id, pl, {},
+                                    ev.position.x.value - 130.0f, ev.position.y.value + 6.0f});
+                            }
+                        })
+                        .child(render_icon(UiIcon::MoreH, p.muted, 15.0f)))));
+    }
+
+    return into_any_element(
+        div()
+            .id("rules-custom-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0f))
+            .w_full()
+            .px(px(24.0f))
+            .py(px(16.0f))
+            .opacity(vm.custom_rules_enabled ? 1.0f : 0.55f)
+            .overflow_y_scroll()
+            .track_scroll(handles.rules_custom_scroll)
+            .child(std::move(card)));
+}
+
+std::pair<std::string, std::string> resolve_pack_details(const UiRulePackCard& pk, bool loc) {
+    if (!pk.detail_line_1.empty() || !pk.detail_line_2.empty()) {
+        return {pk.detail_line_1, pk.detail_line_2};
+    }
+    return domain::format_builtin_pack_detail_lines(pk.id, pk.mode, loc);
+}
+
+std::string resolve_pack_policy_label(const UiRulePackCard& pk, bool loc) {
+    if (pk.mode == domain::RulePackMode::Off) return std::string{tr("未启用")};
+    if (pk.mode == domain::RulePackMode::Direct) return domain::display_policy_name("DIRECT", loc);
+    if (!pk.display_policy.empty()) return pk.display_policy;
+    const std::string raw = pk.resolved_policy.empty() ? std::string{"PROXY"} : pk.resolved_policy;
+    return domain::display_policy_name(raw, loc);
+}
+
+CCLASH_NOINLINE cgui::AnyElement render_rules_builtin_cards(
+    const std::vector<const UiRulePackCard*>& visible_packs,
+    const WorkbenchCallbacks& cbs,
+    const UiPalette& p,
+    cgui::Window& window,
+    bool is_detailed, bool loc,
+    const cgui::kit::ResponsiveLayout& rl) {
+    using namespace cgui;
+    using namespace cgui::kit;
+
+    // Cards View (Compact = CCL-08, Detailed = Expanded White-Box Cards)
+    const float right_grid_w = std::max(260.0f, (rl.content_w + 48.0f) - 132.0f - 40.0f);
+    const std::size_t pack_cols = std::clamp<std::size_t>(
+        static_cast<std::size_t>((right_grid_w + 12.0f) / (336.0f + 12.0f)), 1u, 4u);
+    std::vector<AnyElement> cards;
+    cards.reserve(visible_packs.size());
+
+    for (const UiRulePackCard* pkp : visible_packs) {
+        const auto& pk = *pkp;
+        const bool is_dir = (pk.mode == domain::RulePackMode::Direct);
+        const bool is_prx = (pk.mode == domain::RulePackMode::Proxy);
+        const Hsla target_bd = is_prx ? p.accent_border : (is_dir ? p.success_border : p.card_border);
+        const Hsla card_bd = animate_color(
+            window, ElementId::from_string("__rp_cbd:" + pk.id), target_bd, std::chrono::milliseconds{155});
+        auto bot_row = div()
+                           .flex()
+                           .flex_row()
+                           .items_center()
+                           .justify_between()
+                           .gap(px(8.0f))
+                           .child(text(pk.subtitle).size(px(11.0f)).color(p.muted).ellipsis());
+        if (is_prx) {
+            const std::string pol_lbl = resolve_pack_policy_label(pk, loc);
+            bot_row.child(
+                div()
+                    .id("rp-pol-" + pk.id)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(3.0f))
+                    .rounded(px(4.0f))
+                    .px(px(3.0f))
+                    .py(px(1.0f))
+                    .cursor_pointer()
+                    .hover([hv = p.accent_soft](auto& s) { s.bg(hv); })
+                    .on_click([id = pk.id, ttl = pk.title, ov = pk.policy_override,
+                               open_ctx = cbs.on_open_context_menu](
+                                  const ClickEvent& ev, Window&, App&) {
+                        if (open_ctx) {
+                            open_ctx(UiContextMenuState{
+                                UiContextMenuKind::RulePackPolicy, id, ttl, ov,
+                                ev.position.x.value - 110.0f, ev.position.y.value + 8.0f});
+                        }
+                    })
+                    .child(render_icon(UiIcon::ArrowRightSm, p.accent, 11.0f))
+                    .child(text(pol_lbl)
+                               .size(px(10.5f))
+                               .weight(FontWeight::SemiBold)
+                               .color(p.accent)
+                               .no_wrap()));
+        }
+
+        auto card = div()
+                        .id(ElementId::from_string("rp-card-" + pk.id))
+                        .animate_bounds()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .w_full()
+                        .min_w(px(0.0f))
+                        .h(px(is_detailed ? 104.0f : 71.0f))
+                        .px(px(14.0f))
+                        .py(px(11.0f))
+                        .rounded(px(10.0f))
+                        .bg(p.card)
+                        .border_1()
+                        .border_color(card_bd)
+                        .child(div()
+                                   .flex()
+                                   .flex_row()
+                                   .items_center()
+                                   .justify_between()
+                                   .gap(px(8.0f))
+                                   .child(text(pk.title)
+                                              .size(px(13.0f))
+                                              .weight(FontWeight::SemiBold)
+                                              .color(pk.mode == domain::RulePackMode::Off ? p.text_secondary : p.text)
+                                              .ellipsis())
+                                   .child(three_state_pack_pill(
+                                       window, "rp-seg-" + pk.id, pk.mode, p,
+                                       [id = pk.id, cb = cbs.on_set_rule_pack_mode](domain::RulePackMode next) {
+                                           if (cb) cb(id, next);
+                                       })))
+                        .child(std::move(bot_row));
+
+        if (is_detailed) {
+            const auto [d1, d2] = resolve_pack_details(pk, loc);
+            card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0f))
+                    .pt(px(4.0f))
+                    .border_t_1()
+                    .border_color(p.divider)
+                    .child(text(d1).size(px(10.0f)).color(p.text_secondary).ellipsis())
+                    .child(text(d2).size(px(10.0f)).color(p.muted).ellipsis()));
+        }
+
+        if (is_prx || is_dir) {
+            card.child(div()
+                           .absolute()
+                           .left_0()
+                           .top(px(12.0f))
+                           .bottom(px(12.0f))
+                           .w(px(3.0f))
+                           .rounded(px(1.5f))
+                           .bg(is_prx ? p.accent : p.success));
+        }
+
+        cards.push_back(into_any_element(std::move(card)));
+    }
+
+    return into_any_element(responsive_grid(pack_cols, px(12.0f), std::move(cards)).flex_shrink_0());
+}
+
+CCLASH_NOINLINE cgui::AnyElement render_rules_builtin_list(
+    const std::vector<const UiRulePackCard*>& visible_packs,
+    const WorkbenchCallbacks& cbs,
+    const UiPalette& p,
+    cgui::Window& window,
+    bool is_detailed, bool loc) {
+    using namespace cgui;
+    using namespace cgui::kit;
+
+    // List View (Compact = 44px rows, Detailed = CCL-11 67px white-box rows)
+    auto tbl = div()
+                   .flex()
+                   .flex_col()
+                   .w_full()
+                   .flex_shrink_0()
+                   .rounded(px(12.0f))
+                   .bg(p.card)
+                   .border_1()
+                   .border_color(p.card_border)
+                   .overflow_hidden()
+                   .child(div()
+                              .flex()
+                              .flex_row()
+                              .items_center()
+                              .w_full()
+                              .h(px(32.0f))
+                              .px(px(16.0f))
+                              .bg(p.sidebar)
+                              .child(div().w(px(108.0f)).flex_shrink_0().child(
+                                  text(tr("名称")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                              .child(div().flex_1().min_w(px(160.0f)).pr(px(10.0f)).child(
+                                  text(is_detailed ? tr("规则明细") : tr("覆盖范围"))
+                                      .size(px(11.0f))
+                                      .weight(FontWeight::SemiBold)
+                                      .color(p.muted)
+                                      .no_wrap()))
+                              .child(div().w(px(100.0f)).flex_shrink_0().child(
+                                  text(tr("目标策略")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                              .child(div().w(px(100.0f)).flex_shrink_0().child(
+                                  text(tr("模式")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap())));
+
+    for (std::size_t idx = 0; idx < visible_packs.size(); ++idx) {
+        const auto& pk = *visible_packs[idx];
+        const bool is_dir = (pk.mode == domain::RulePackMode::Direct);
+        const bool is_prx = (pk.mode == domain::RulePackMode::Proxy);
+
+        AnyElement mid_cell;
+        if (is_detailed) {
+            const auto [d1, d2] = resolve_pack_details(pk, loc);
+            mid_cell = into_any_element(
+                div()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .flex_1()
+                    .min_w(px(160.0f))
+                    .pr(px(10.0f))
+                    .gap(px(4.0f))
+                    .child(text(d1).size(px(10.0f)).color(p.text_secondary).ellipsis())
+                    .child(text(d2).size(px(10.0f)).color(p.muted).ellipsis()));
+        } else {
+            mid_cell = into_any_element(
+                div()
+                    .flex_1()
+                    .min_w(px(160.0f))
+                    .pr(px(10.0f))
+                    .child(text(pk.subtitle).size(px(11.5f)).color(p.text_secondary).ellipsis()));
+        }
+
+        auto pol_cell = div()
+                            .id(ElementId::indexed("rpl-pol", idx))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .w(px(100.0f))
+                            .flex_shrink_0();
+        if (is_prx) {
+            const std::string pol_lbl = resolve_pack_policy_label(pk, loc);
+            pol_cell
+                .cursor_pointer()
+                .on_click([id = pk.id, ttl = pk.title, ov = pk.policy_override,
+                           open_ctx = cbs.on_open_context_menu](const ClickEvent& ev, Window&, App&) {
+                    if (open_ctx) {
+                        open_ctx(UiContextMenuState{
+                            UiContextMenuKind::RulePackPolicy, id, ttl, ov,
+                            ev.position.x.value - 110.0f, ev.position.y.value + 8.0f});
+                    }
+                })
+                .child(status_pill(pol_lbl, p.accent_soft, p.accent, p.accent_border, p, false, 22.0f, 8.0f, 6.0f, 10.5f));
+        } else {
+            pol_cell.child(text("—").size(px(11.5f)).color(p.muted).no_wrap());
+        }
+
+        auto row = div()
+                       .id(ElementId::indexed("rpl-row", idx))
+                       .relative()
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .w_full()
+                       .h(px(is_detailed ? 67.0f : 44.0f))
+                       .px(px(16.0f))
+                       .border_t_1()
+                       .border_color(p.divider)
+                       .child(div()
+                                  .flex()
+                                  .flex_col()
+                                  .justify_center()
+                                  .w(px(108.0f))
+                                  .flex_shrink_0()
+                                  .pr(px(8.0f))
+                                  .gap(px(2.0f))
+                                  .child(text(pk.title)
+                                             .size(px(12.5f))
+                                             .weight(FontWeight::SemiBold)
+                                             .color(pk.mode == domain::RulePackMode::Off ? p.text_secondary : p.text)
+                                             .ellipsis())
+                                  .child(text(domain::category_label(pk.category, is_zh()))
+                                             .size(px(10.0f))
+                                             .color(p.muted)
+                                             .no_wrap()))
+                       .child(std::move(mid_cell))
+                       .child(std::move(pol_cell))
+                       .child(div()
+                                  .flex()
+                                  .items_center()
+                                  .w(px(100.0f))
+                                  .flex_shrink_0()
+                                  .child(three_state_pack_pill(
+                                      window, "rpl-seg-" + pk.id, pk.mode, p,
+                                      [id = pk.id, cb = cbs.on_set_rule_pack_mode](domain::RulePackMode next) {
+                                          if (cb) cb(id, next);
+                                      })));
+        if (is_prx || is_dir) {
+            row.child(div()
+                          .absolute()
+                          .left_0()
+                          .top(px(10.0f))
+                          .bottom(px(10.0f))
+                          .w(px(3.0f))
+                          .rounded(px(1.5f))
+                          .bg(is_prx ? p.accent : p.success));
+        }
+        tbl.child(std::move(row));
+    }
+    return into_any_element(std::move(tbl));
+}
+
+CCLASH_NOINLINE cgui::AnyElement render_rules_builtin_stage(
+    const WorkbenchState& vm,
+    const WorkbenchCallbacks& cbs,
+    detail::HandlesState& handles,
+    const UiPalette& p,
+    const cgui::kit::ResponsiveLayout& rl,
+    cgui::Window& window,
+    const std::string& q, bool loc) {
+    using namespace cgui;
+    using namespace cgui::kit;
+
+    // Stage 2: Built-in Rules (CCL-08 & CCL-11 — 132px 11-Category Rail + 4-Mode Grid/List)
+    constexpr std::array<domain::RulePackCategory, 11> kCats{
+        domain::RulePackCategory::All,
+        domain::RulePackCategory::Lan,
+        domain::RulePackCategory::Office,
+        domain::RulePackCategory::System,
+        domain::RulePackCategory::Game,
+        domain::RulePackCategory::Scholar,
+        domain::RulePackCategory::Dev,
+        domain::RulePackCategory::Ai,
+        domain::RulePackCategory::Comm,
+        domain::RulePackCategory::Media,
+        domain::RulePackCategory::Download,
+    };
+
+    auto cat_rail = div()
+                        .id("rules-cat-rail")
+                        .flex()
+                        .flex_col()
+                        .w(px(132.0f))
+                        .h_full()
+                        .flex_shrink_0()
+                        .pl(px(12.0f))
+                        .pr(px(10.0f))
+                        .py(px(12.0f))
+                        .gap(px(3.0f))
+                        .bg(p.sidebar)
+                        .border_r_1()
+                        .border_color(p.divider)
+                        .overflow_y_scroll()
+                        .track_scroll(handles.rule_cat_rail_scroll);
+
+    for (std::size_t ci = 0; ci < kCats.size(); ++ci) {
+        const auto cat = kCats[ci];
+        const bool sel = (vm.builtin_category == cat);
+        auto row = div()
+                       .id(ElementId::indexed("rules-cat", ci))
+                       .relative()
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .w_full()
+                       .h(px(32.0f))
+                       .px(px(12.0f))
+                       .flex_shrink_0()
+                       .rounded(px(7.0f))
+                       .bg(animate_color(
+                           window, ElementId::indexed("__rl_cat_bg", static_cast<std::size_t>(cat)),
+                           sel ? p.nav_active : p.nav_active.with_alpha(0.0f), std::chrono::milliseconds{145}))
+                       .cursor_pointer()
+                       .when(!sel, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
+                       .on_click([cat, cb = cbs.on_set_builtin_category](const ClickEvent&, Window&, App&) {
+                           if (cb) cb(cat);
+                       })
+                       .child(text(domain::category_label(cat, is_zh()))
+                                  .size(px(12.0f))
+                                  .weight(sel ? FontWeight::SemiBold : FontWeight::Medium)
+                                  .color(sel ? p.text : p.text_secondary)
+                                  .no_wrap());
+        if (sel) {
+            row.child(div()
+                          .absolute()
+                          .left_0()
+                          .top(px(7.0f))
+                          .w(px(3.0f))
+                          .h(px(18.0f))
+                          .rounded(px(1.5f))
+                          .bg(p.accent));
+        }
+        cat_rail.child(std::move(row));
+    }
+
+    // Filter 28 atomic packs by category & bilingual search
+    std::vector<const UiRulePackCard*> visible_packs;
+    visible_packs.reserve(vm.rule_packs.size());
+    for (const auto& pk : vm.rule_packs) {
+        if (vm.builtin_category != domain::RulePackCategory::All && pk.category != vm.builtin_category) {
+            continue;
+        }
+        if (!q.empty()) {
+            const bool match =
+                domain::icontains(pk.title, q) ||
+                domain::icontains(pk.subtitle, q) ||
+                domain::icontains(pk.search_keywords, q) ||
+                domain::icontains(pk.detail_line_1, q) ||
+                domain::icontains(pk.detail_line_2, q) ||
+                domain::matches_bilingual_term(pk.resolved_policy, pk.display_policy, q);
+            if (!match) continue;
+        }
+        visible_packs.push_back(&pk);
+    }
+
+    const bool is_detailed = (vm.builtin_detail_level == domain::BuiltinDetailLevel::Detailed);
+    const bool is_list = (vm.builtin_view_mode == domain::BuiltinViewMode::List);
+
+    auto right_canvas = div()
+                            .id("rules-builtin-scroll")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.0f))
+                            .h_full()
+                            .pl(px(16.0f))
+                            .pr(px(24.0f))
+                            .py(px(14.0f))
+                            .opacity(vm.builtin_rules_enabled ? 1.0f : 0.55f)
+                            .overflow_y_scroll()
+                            .track_scroll(handles.rules_builtin_scroll);
+
+    if (!is_list) {
+        right_canvas.child(render_rules_builtin_cards(visible_packs, cbs, p, window, is_detailed, loc, rl));
+    } else {
+        right_canvas.child(render_rules_builtin_list(visible_packs, cbs, p, window, is_detailed, loc));
+    }
+
+    return into_any_element(
+        div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.0f))
+            .w_full()
+            .child(std::move(cat_rail))
+            .child(std::move(right_canvas)));
+}
+
+CCLASH_NOINLINE cgui::AnyElement render_rules_subscription_stage(
+    const WorkbenchState& vm,
+    detail::HandlesState& handles,
+    const UiPalette& p,
+    const std::string& q, bool loc) {
+    using namespace cgui;
+    using namespace cgui::kit;
+
+    // Stage 3: Subscription Rules (CCL-13 — O(1) shared_ptr render, zero per-frame O(N) copy)
+    static const auto kEmptyRules = std::make_shared<const std::vector<UiRuleRow>>();
+    const auto src_rules = vm.subscription_rules ? vm.subscription_rules : kEmptyRules;
+
+    std::shared_ptr<const std::vector<std::size_t>> filtered_indices;
+    if (!q.empty()) {
+        if (handles.sub_rules_cache_src != src_rules.get() ||
+            handles.sub_rules_cache_query != q ||
+            handles.sub_rules_cache_loc != loc ||
+            !handles.sub_rules_cache_indices) {
+            auto idx_vec = std::make_shared<std::vector<std::size_t>>();
+            idx_vec->reserve(std::min<std::size_t>(src_rules->size(), 256u));
+            for (std::size_t i = 0; i < src_rules->size(); ++i) {
+                const auto& r = (*src_rules)[i];
+                const std::string_view dt = !r.display_rule_type.empty()
+                                                ? std::string_view{r.display_rule_type}
+                                                : domain::display_rule_type(r.rule_type, loc);
+                const std::string dp = !r.display_payload.empty()
+                                           ? r.display_payload
+                                           : domain::display_rule_payload(r.rule_type, r.payload, loc);
+                const std::string dpol = !r.display_policy.empty()
+                                             ? r.display_policy
+                                             : domain::display_policy_name(r.policy, loc);
+                if (domain::matches_bilingual_term(r.rule_type, dt, q) ||
+                    domain::matches_bilingual_term(r.payload, dp, q) ||
+                    domain::matches_bilingual_term(r.policy, dpol, q)) {
+                    idx_vec->push_back(i);
+                }
+            }
+            handles.sub_rules_cache_src = src_rules.get();
+            handles.sub_rules_cache_query = q;
+            handles.sub_rules_cache_loc = loc;
+            handles.sub_rules_cache_indices = std::move(idx_vec);
+        }
+        filtered_indices = handles.sub_rules_cache_indices;
+    }
+
+    const std::size_t row_count = filtered_indices ? filtered_indices->size() : src_rules->size();
+
+    auto hdr = div()
+                   .flex()
+                   .flex_row()
+                   .items_center()
+                   .w_full()
+                   .h(px(34.0f))
+                   .px(px(18.0f))
+                   .flex_shrink_0()
+                   .bg(p.sidebar)
+                   .border_b_1()
+                   .border_color(p.divider)
+                   .child(div().w(px(66.0f)).flex_shrink_0().child(
+                       text("#").size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)))
+                   .child(div().w(px(148.0f)).flex_shrink_0().child(
+                       text(tr("规则类型")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)))
+                   .child(div().flex_1().min_w(px(160.0f)).child(
+                       text(tr("匹配内容")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)))
+                   .child(div().w(px(150.0f)).flex_shrink_0().child(
+                       text(tr("目标策略")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)));
+
+    auto vlist =
+        uniform_list(
+            row_count,
+            px(42.0f),
+            [src_rules, filtered_indices, p, loc](std::size_t first, std::size_t end) {
+                std::vector<AnyElement> out;
+                out.reserve(end - first);
+                for (std::size_t i = first; i < end; ++i) {
+                    const std::size_t row_idx = filtered_indices ? (*filtered_indices)[i] : i;
+                    if (row_idx >= src_rules->size()) continue;
+                    const auto& r = (*src_rules)[row_idx];
+                    const std::string disp_type = !r.display_rule_type.empty()
+                                                      ? r.display_rule_type
+                                                      : std::string(domain::display_rule_type(r.rule_type, loc));
+                    const std::string disp_payload = !r.display_payload.empty()
+                                                         ? r.display_payload
+                                                         : domain::display_rule_payload(r.rule_type, r.payload, loc);
+                    const std::string disp_pol = !r.display_policy.empty()
+                                                     ? r.display_policy
+                                                     : domain::display_policy_name(r.policy, loc);
+                    Hsla bg = p.accent_soft, fg = p.accent, bd = p.accent_border;
+                    if (domain::iequals(r.policy, "DIRECT")) {
+                        bg = p.success_bg; fg = p.success; bd = p.success_border;
+                    } else if (domain::iequals(r.policy, "REJECT") || domain::iequals(r.policy, "REJECT-DROP")) {
+                        bg = p.danger_bg; fg = p.danger; bd = p.danger_border;
+                    }
+                    const bool is_match = domain::iequals(r.rule_type, "MATCH");
+
+                    out.push_back(into_any_element(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .w_full()
+                            .h(px(42.0f))
+                            .px(px(18.0f))
+                            .border_b_1()
+                            .border_color(p.divider)
+                            .child(div().w(px(66.0f)).flex_shrink_0().child(
+                                text("#" + std::to_string(r.index))
+                                    .size(px(11.0f))
+                                    .color(p.muted)))
+                            .child(div().w(px(148.0f)).flex_shrink_0().child(
+                                text(disp_type)
+                                    .size(px(12.0f))
+                                    .weight(FontWeight::SemiBold)
+                                    .color(p.text_secondary)))
+                            .child(div().flex_1().min_w(px(160.0f)).pr(px(10.0f)).child(
+                                text(disp_payload)
+                                    .size(px(12.0f))
+                                    .color(is_match ? p.muted : p.text)
+                                    .ellipsis()))
+                            .child(div().w(px(150.0f)).flex().flex_row().items_center().flex_shrink_0().child(
+                                status_pill(disp_pol, bg, fg, bd, p, false, 22.0f, 9.0f, 6.0f, 11.0f)))));
+                }
+                return out;
+            })
+            .track_scroll(handles.rules_sub_scroll)
+            .scrollbar_color(p.muted.with_alpha(0.35f))
+            .flex_1()
+            .w_full()
+            .min_h(px(0.0f));
+
+    return into_any_element(
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(0.0f))
+            .w_full()
+            .px(px(24.0f))
+            .py(px(14.0f))
+            .opacity(vm.subscription_rules_enabled ? 1.0f : 0.55f)
+            .child(div()
+                       .flex()
+                       .flex_col()
+                       .flex_1()
+                       .min_h(px(0.0f))
+                       .w_full()
+                       .rounded(px(12.0f))
+                       .bg(p.card)
+                       .border_1()
+                       .border_color(p.card_border)
+                       .overflow_hidden()
+                       .child(std::move(hdr))
+                       .child(std::move(vlist))));
+}
+
+#undef CCLASH_NOINLINE
+
+} // namespace
+
 cgui::AnyElement render_rules_view(
     const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
@@ -572,679 +1313,13 @@ cgui::AnyElement render_rules_view(
         q = handles.rules_search.read(app).value();
     }
 
-    auto make_policy_pill = [&](const std::string& raw_pol, const std::string& disp_override, bool enabled) -> AnyElement {
-        const std::string shown = !disp_override.empty()
-                                      ? disp_override
-                                      : domain::display_policy_name(raw_pol, loc);
-        Hsla bg = p.accent_soft;
-        Hsla fg = p.accent;
-        Hsla bd = p.accent_border;
-        if (domain::iequals(raw_pol, "DIRECT")) {
-            bg = p.success_bg; fg = p.success; bd = p.success_border;
-        } else if (domain::iequals(raw_pol, "REJECT") || domain::iequals(raw_pol, "REJECT-DROP")) {
-            bg = p.danger_bg; fg = p.danger; bd = p.danger_border;
-        }
-        if (!enabled) {
-            bg = p.subtle; fg = p.muted; bd = p.card_border;
-        }
-        return status_pill(shown, bg, fg, bd, p, false, 22.0f, 9.0f, 6.0f, 11.0f);
-    };
-
     AnyElement body;
-
     if (vm.rules_tab == domain::RulesTab::Custom) {
-        // Stage 1: Custom Rules (CCL-12)
-        const float rtype_w = (rl.content_w < 700.0f) ? 128.0f : 164.0f;
-        const float rpol_w = (rl.content_w < 700.0f) ? 120.0f : 166.0f;
-
-        auto card = div()
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .flex_shrink_0()
-                        .rounded(px(12.0f))
-                        .bg(p.card)
-                        .border_1()
-                        .border_color(p.card_border)
-                        .overflow_hidden()
-                        .child(div()
-                                   .flex()
-                                   .flex_row()
-                                   .items_center()
-                                   .w_full()
-                                   .h(px(34.0f))
-                                   .bg(p.sidebar)
-                                   .child(div().w(px(40.0f)).flex_shrink_0())
-                                   .child(div().w(px(rtype_w)).flex_shrink_0().child(
-                                       text(tr("规则类型")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
-                                   .child(div().flex_1().min_w(px(120.0f)).child(
-                                       text(tr("匹配内容")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
-                                   .child(div().w(px(rpol_w)).flex_shrink_0().child(
-                                       text(tr("目标策略")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
-                                   .child(div().w(px(114.0f)).flex_shrink_0().child(
-                                       text(tr("启用")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap())));
-
-        for (std::size_t i = 0; i < vm.custom_rules.size(); ++i) {
-            const auto& r = vm.custom_rules[i];
-            const std::string disp_type = !r.display_rule_type.empty()
-                                              ? r.display_rule_type
-                                              : std::string(domain::display_rule_type(r.rule_type, loc));
-            const std::string disp_payload = !r.display_payload.empty()
-                                                 ? r.display_payload
-                                                 : domain::display_rule_payload(r.rule_type, r.payload, loc);
-            const std::string disp_pol = !r.display_policy.empty()
-                                             ? r.display_policy
-                                             : domain::display_policy_name(r.policy, loc);
-            if (!q.empty()) {
-                const bool match =
-                    domain::matches_bilingual_term(r.rule_type, disp_type, q) ||
-                    domain::matches_bilingual_term(r.payload, disp_payload, q) ||
-                    domain::matches_bilingual_term(r.policy, disp_pol, q);
-                if (!match) continue;
-            }
-            card.child(
-                div()
-                    .id(ElementId::indexed("custom-rule-row", i))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .w_full()
-                    .h(px(48.0f))
-                    .border_t_1()
-                    .border_color(p.divider)
-                    .child(div().w(px(40.0f)).flex().items_center().justify_center().flex_shrink_0().child(
-                        render_icon(UiIcon::Grip, p.muted, 15.0f)))
-                    .child(div().w(px(rtype_w)).flex_shrink_0().pr(px(8.0f)).child(
-                        text(disp_type)
-                            .size(px(12.0f))
-                            .weight(FontWeight::SemiBold)
-                            .color(r.enabled ? p.text_secondary : p.muted)
-                            .no_wrap()))
-                    .child(div().flex_1().min_w(px(120.0f)).pr(px(10.0f)).child(
-                        text(disp_payload)
-                            .size(px(12.0f))
-                            .weight(r.enabled ? FontWeight::Medium : FontWeight::Normal)
-                            .color(r.enabled ? p.text : p.muted)
-                            .ellipsis()))
-                    .child(div().w(px(rpol_w)).flex().flex_row().items_center().flex_shrink_0().child(
-                        make_policy_pill(r.policy, disp_pol, r.enabled)))
-                    .child(div().w(px(64.0f)).flex().items_center().flex_shrink_0().child(
-                        cclash_toggle(window, "rule-sw-" + r.id, r.enabled, p, p.accent,
-                                      [id = r.id, cb = cbs.on_toggle_custom_rule](bool next) {
-                                          if (cb) cb(id, next);
-                                      })))
-                    .child(div().w(px(50.0f)).flex().items_center().justify_center().flex_shrink_0().child(
-                        div()
-                            .id(ElementId::indexed("rule-more", i))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(28.0f))
-                            .h(px(28.0f))
-                            .rounded(px(7.0f))
-                            .cursor_pointer()
-                            .hover([hv = p.subtle](auto& s) { s.bg(hv); })
-                            .on_click([id = r.id, pl = r.payload, open_ctx = cbs.on_open_context_menu](
-                                          const ClickEvent& ev, Window&, App&) {
-                                if (open_ctx) {
-                                    open_ctx(UiContextMenuState{
-                                        UiContextMenuKind::Rule, id, pl, {},
-                                        ev.position.x.value - 130.0f, ev.position.y.value + 6.0f});
-                                }
-                            })
-                            .child(render_icon(UiIcon::MoreH, p.muted, 15.0f)))));
-        }
-
-        body = into_any_element(
-            div()
-                .id("rules-custom-scroll")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.0f))
-                .w_full()
-                .px(px(24.0f))
-                .py(px(16.0f))
-                .opacity(vm.custom_rules_enabled ? 1.0f : 0.55f)
-                .overflow_y_scroll()
-                .track_scroll(handles.rules_custom_scroll)
-                .child(std::move(card)));
+        body = render_rules_custom_stage(vm, cbs, handles, p, rl, window, q, loc);
     } else if (vm.rules_tab == domain::RulesTab::Builtin) {
-        // Stage 2: Built-in Rules (CCL-08 & CCL-11 — 132px 11-Category Rail + 4-Mode Grid/List)
-        constexpr std::array<domain::RulePackCategory, 11> kCats{
-            domain::RulePackCategory::All,
-            domain::RulePackCategory::Lan,
-            domain::RulePackCategory::Office,
-            domain::RulePackCategory::System,
-            domain::RulePackCategory::Game,
-            domain::RulePackCategory::Scholar,
-            domain::RulePackCategory::Dev,
-            domain::RulePackCategory::Ai,
-            domain::RulePackCategory::Comm,
-            domain::RulePackCategory::Media,
-            domain::RulePackCategory::Download,
-        };
-
-        auto cat_rail = div()
-                            .id("rules-cat-rail")
-                            .flex()
-                            .flex_col()
-                            .w(px(132.0f))
-                            .h_full()
-                            .flex_shrink_0()
-                            .pl(px(12.0f))
-                            .pr(px(10.0f))
-                            .py(px(12.0f))
-                            .gap(px(3.0f))
-                            .bg(p.sidebar)
-                            .border_r_1()
-                            .border_color(p.divider)
-                            .overflow_y_scroll()
-                            .track_scroll(handles.rule_cat_rail_scroll);
-
-        for (std::size_t ci = 0; ci < kCats.size(); ++ci) {
-            const auto cat = kCats[ci];
-            const bool sel = (vm.builtin_category == cat);
-            auto row = div()
-                           .id(ElementId::indexed("rules-cat", ci))
-                           .relative()
-                           .flex()
-                           .flex_row()
-                           .items_center()
-                           .w_full()
-                           .h(px(32.0f))
-                           .px(px(12.0f))
-                           .flex_shrink_0()
-                           .rounded(px(7.0f))
-                           .bg(animate_color(
-                               window, ElementId::indexed("__rl_cat_bg", static_cast<std::size_t>(cat)),
-                               sel ? p.nav_active : p.nav_active.with_alpha(0.0f), std::chrono::milliseconds{145}))
-                           .cursor_pointer()
-                           .when(!sel, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
-                           .on_click([cat, cb = cbs.on_set_builtin_category](const ClickEvent&, Window&, App&) {
-                               if (cb) cb(cat);
-                           })
-                           .child(text(domain::category_label(cat, is_zh()))
-                                      .size(px(12.0f))
-                                      .weight(sel ? FontWeight::SemiBold : FontWeight::Medium)
-                                      .color(sel ? p.text : p.text_secondary)
-                                      .no_wrap());
-            if (sel) {
-                row.child(div()
-                              .absolute()
-                              .left_0()
-                              .top(px(7.0f))
-                              .w(px(3.0f))
-                              .h(px(18.0f))
-                              .rounded(px(1.5f))
-                              .bg(p.accent));
-            }
-            cat_rail.child(std::move(row));
-        }
-
-        // Filter 28 atomic packs by category & bilingual search
-        std::vector<const UiRulePackCard*> visible_packs;
-        visible_packs.reserve(vm.rule_packs.size());
-        for (const auto& pk : vm.rule_packs) {
-            if (vm.builtin_category != domain::RulePackCategory::All && pk.category != vm.builtin_category) {
-                continue;
-            }
-            if (!q.empty()) {
-                const bool match =
-                    domain::icontains(pk.title, q) ||
-                    domain::icontains(pk.subtitle, q) ||
-                    domain::icontains(pk.search_keywords, q) ||
-                    domain::icontains(pk.detail_line_1, q) ||
-                    domain::icontains(pk.detail_line_2, q) ||
-                    domain::matches_bilingual_term(pk.resolved_policy, pk.display_policy, q);
-                if (!match) continue;
-            }
-            visible_packs.push_back(&pk);
-        }
-
-        const bool is_detailed = (vm.builtin_detail_level == domain::BuiltinDetailLevel::Detailed);
-        const bool is_list = (vm.builtin_view_mode == domain::BuiltinViewMode::List);
-
-        auto resolve_pack_details = [&](const UiRulePackCard& pk) -> std::pair<std::string, std::string> {
-            if (!pk.detail_line_1.empty() || !pk.detail_line_2.empty()) {
-                return {pk.detail_line_1, pk.detail_line_2};
-            }
-            return domain::format_builtin_pack_detail_lines(pk.id, pk.mode, loc);
-        };
-
-        auto resolve_pack_policy_label = [&](const UiRulePackCard& pk) -> std::string {
-            if (pk.mode == domain::RulePackMode::Off) return std::string{tr("未启用")};
-            if (pk.mode == domain::RulePackMode::Direct) return domain::display_policy_name("DIRECT", loc);
-            if (!pk.display_policy.empty()) return pk.display_policy;
-            const std::string raw = pk.resolved_policy.empty() ? std::string{"PROXY"} : pk.resolved_policy;
-            return domain::display_policy_name(raw, loc);
-        };
-
-        auto right_canvas = div()
-                                .id("rules-builtin-scroll")
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w(px(0.0f))
-                                .h_full()
-                                .pl(px(16.0f))
-                                .pr(px(24.0f))
-                                .py(px(14.0f))
-                                .opacity(vm.builtin_rules_enabled ? 1.0f : 0.55f)
-                                .overflow_y_scroll()
-                                .track_scroll(handles.rules_builtin_scroll);
-
-        if (!is_list) {
-            // Cards View (Compact = CCL-08, Detailed = Expanded White-Box Cards)
-            const float right_grid_w = std::max(260.0f, (rl.content_w + 48.0f) - 132.0f - 40.0f);
-            const std::size_t pack_cols = std::clamp<std::size_t>(
-                static_cast<std::size_t>((right_grid_w + 12.0f) / (336.0f + 12.0f)), 1u, 4u);
-            std::vector<AnyElement> cards;
-            cards.reserve(visible_packs.size());
-
-            for (const UiRulePackCard* pkp : visible_packs) {
-                const auto& pk = *pkp;
-                const bool is_dir = (pk.mode == domain::RulePackMode::Direct);
-                const bool is_prx = (pk.mode == domain::RulePackMode::Proxy);
-                const Hsla target_bd = is_prx ? p.accent_border : (is_dir ? p.success_border : p.card_border);
-                const Hsla card_bd = animate_color(
-                    window, ElementId::from_string("__rp_cbd:" + pk.id), target_bd, std::chrono::milliseconds{155});
-                auto bot_row = div()
-                                   .flex()
-                                   .flex_row()
-                                   .items_center()
-                                   .justify_between()
-                                   .gap(px(8.0f))
-                                   .child(text(pk.subtitle).size(px(11.0f)).color(p.muted).ellipsis());
-                if (is_prx) {
-                    const std::string pol_lbl = resolve_pack_policy_label(pk);
-                    bot_row.child(
-                        div()
-                            .id("rp-pol-" + pk.id)
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(3.0f))
-                            .rounded(px(4.0f))
-                            .px(px(3.0f))
-                            .py(px(1.0f))
-                            .cursor_pointer()
-                            .hover([hv = p.accent_soft](auto& s) { s.bg(hv); })
-                            .on_click([id = pk.id, ttl = pk.title, ov = pk.policy_override,
-                                       open_ctx = cbs.on_open_context_menu](
-                                          const ClickEvent& ev, Window&, App&) {
-                                if (open_ctx) {
-                                    open_ctx(UiContextMenuState{
-                                        UiContextMenuKind::RulePackPolicy, id, ttl, ov,
-                                        ev.position.x.value - 110.0f, ev.position.y.value + 8.0f});
-                                }
-                            })
-                            .child(render_icon(UiIcon::ArrowRightSm, p.accent, 11.0f))
-                            .child(text(pol_lbl)
-                                       .size(px(10.5f))
-                                       .weight(FontWeight::SemiBold)
-                                       .color(p.accent)
-                                       .no_wrap()));
-                }
-
-                auto card = div()
-                                .id(ElementId::from_string("rp-card-" + pk.id))
-                                .animate_bounds()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .justify_between()
-                                .w_full()
-                                .min_w(px(0.0f))
-                                .h(px(is_detailed ? 104.0f : 71.0f))
-                                .px(px(14.0f))
-                                .py(px(11.0f))
-                                .rounded(px(10.0f))
-                                .bg(p.card)
-                                .border_1()
-                                .border_color(card_bd)
-                                .child(div()
-                                           .flex()
-                                           .flex_row()
-                                           .items_center()
-                                           .justify_between()
-                                           .gap(px(8.0f))
-                                           .child(text(pk.title)
-                                                      .size(px(13.0f))
-                                                      .weight(FontWeight::SemiBold)
-                                                      .color(pk.mode == domain::RulePackMode::Off ? p.text_secondary : p.text)
-                                                      .ellipsis())
-                                           .child(three_state_pack_pill(
-                                               window, "rp-seg-" + pk.id, pk.mode, p,
-                                               [id = pk.id, cb = cbs.on_set_rule_pack_mode](domain::RulePackMode next) {
-                                                   if (cb) cb(id, next);
-                                               })))
-                                .child(std::move(bot_row));
-
-                if (is_detailed) {
-                    const auto [d1, d2] = resolve_pack_details(pk);
-                    card.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0f))
-                            .pt(px(4.0f))
-                            .border_t_1()
-                            .border_color(p.divider)
-                            .child(text(d1).size(px(10.0f)).color(p.text_secondary).ellipsis())
-                            .child(text(d2).size(px(10.0f)).color(p.muted).ellipsis()));
-                }
-
-                if (is_prx || is_dir) {
-                    card.child(div()
-                                   .absolute()
-                                   .left_0()
-                                   .top(px(12.0f))
-                                   .bottom(px(12.0f))
-                                   .w(px(3.0f))
-                                   .rounded(px(1.5f))
-                                   .bg(is_prx ? p.accent : p.success));
-                }
-
-                cards.push_back(into_any_element(std::move(card)));
-            }
-
-            right_canvas.child(responsive_grid(pack_cols, px(12.0f), std::move(cards)).flex_shrink_0());
-        } else {
-            // List View (Compact = 44px rows, Detailed = CCL-11 67px white-box rows)
-            auto tbl = div()
-                           .flex()
-                           .flex_col()
-                           .w_full()
-                           .flex_shrink_0()
-                           .rounded(px(12.0f))
-                           .bg(p.card)
-                           .border_1()
-                           .border_color(p.card_border)
-                           .overflow_hidden()
-                           .child(div()
-                                      .flex()
-                                      .flex_row()
-                                      .items_center()
-                                      .w_full()
-                                      .h(px(32.0f))
-                                      .px(px(16.0f))
-                                      .bg(p.sidebar)
-                                      .child(div().w(px(108.0f)).flex_shrink_0().child(
-                                          text(tr("名称")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
-                                      .child(div().flex_1().min_w(px(160.0f)).pr(px(10.0f)).child(
-                                          text(is_detailed ? tr("规则明细") : tr("覆盖范围"))
-                                              .size(px(11.0f))
-                                              .weight(FontWeight::SemiBold)
-                                              .color(p.muted)
-                                              .no_wrap()))
-                                      .child(div().w(px(100.0f)).flex_shrink_0().child(
-                                          text(tr("目标策略")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
-                                      .child(div().w(px(100.0f)).flex_shrink_0().child(
-                                          text(tr("模式")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap())));
-
-            for (std::size_t idx = 0; idx < visible_packs.size(); ++idx) {
-                const auto& pk = *visible_packs[idx];
-                const bool is_dir = (pk.mode == domain::RulePackMode::Direct);
-                const bool is_prx = (pk.mode == domain::RulePackMode::Proxy);
-
-                AnyElement mid_cell;
-                if (is_detailed) {
-                    const auto [d1, d2] = resolve_pack_details(pk);
-                    mid_cell = into_any_element(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .flex_1()
-                            .min_w(px(160.0f))
-                            .pr(px(10.0f))
-                            .gap(px(4.0f))
-                            .child(text(d1).size(px(10.0f)).color(p.text_secondary).ellipsis())
-                            .child(text(d2).size(px(10.0f)).color(p.muted).ellipsis()));
-                } else {
-                    mid_cell = into_any_element(
-                        div()
-                            .flex_1()
-                            .min_w(px(160.0f))
-                            .pr(px(10.0f))
-                            .child(text(pk.subtitle).size(px(11.5f)).color(p.text_secondary).ellipsis()));
-                }
-
-                auto pol_cell = div()
-                                    .id(ElementId::indexed("rpl-pol", idx))
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .w(px(100.0f))
-                                    .flex_shrink_0();
-                if (is_prx) {
-                    const std::string pol_lbl = resolve_pack_policy_label(pk);
-                    pol_cell
-                        .cursor_pointer()
-                        .on_click([id = pk.id, ttl = pk.title, ov = pk.policy_override,
-                                   open_ctx = cbs.on_open_context_menu](const ClickEvent& ev, Window&, App&) {
-                            if (open_ctx) {
-                                open_ctx(UiContextMenuState{
-                                    UiContextMenuKind::RulePackPolicy, id, ttl, ov,
-                                    ev.position.x.value - 110.0f, ev.position.y.value + 8.0f});
-                            }
-                        })
-                        .child(status_pill(pol_lbl, p.accent_soft, p.accent, p.accent_border, p, false, 22.0f, 8.0f, 6.0f, 10.5f));
-                } else {
-                    pol_cell.child(text("—").size(px(11.5f)).color(p.muted).no_wrap());
-                }
-
-                auto row = div()
-                               .id(ElementId::indexed("rpl-row", idx))
-                               .relative()
-                               .flex()
-                               .flex_row()
-                               .items_center()
-                               .w_full()
-                               .h(px(is_detailed ? 67.0f : 44.0f))
-                               .px(px(16.0f))
-                               .border_t_1()
-                               .border_color(p.divider)
-                               .child(div()
-                                          .flex()
-                                          .flex_col()
-                                          .justify_center()
-                                          .w(px(108.0f))
-                                          .flex_shrink_0()
-                                          .pr(px(8.0f))
-                                          .gap(px(2.0f))
-                                          .child(text(pk.title)
-                                                     .size(px(12.5f))
-                                                     .weight(FontWeight::SemiBold)
-                                                     .color(pk.mode == domain::RulePackMode::Off ? p.text_secondary : p.text)
-                                                     .ellipsis())
-                                          .child(text(domain::category_label(pk.category, is_zh()))
-                                                     .size(px(10.0f))
-                                                     .color(p.muted)
-                                                     .no_wrap()))
-                               .child(std::move(mid_cell))
-                               .child(std::move(pol_cell))
-                               .child(div()
-                                          .flex()
-                                          .items_center()
-                                          .w(px(100.0f))
-                                          .flex_shrink_0()
-                                          .child(three_state_pack_pill(
-                                              window, "rpl-seg-" + pk.id, pk.mode, p,
-                                              [id = pk.id, cb = cbs.on_set_rule_pack_mode](domain::RulePackMode next) {
-                                                  if (cb) cb(id, next);
-                                              })));
-                if (is_prx || is_dir) {
-                    row.child(div()
-                                  .absolute()
-                                  .left_0()
-                                  .top(px(10.0f))
-                                  .bottom(px(10.0f))
-                                  .w(px(3.0f))
-                                  .rounded(px(1.5f))
-                                  .bg(is_prx ? p.accent : p.success));
-                }
-                tbl.child(std::move(row));
-            }
-            right_canvas.child(std::move(tbl));
-        }
-
-        body = into_any_element(
-            div()
-                .flex()
-                .flex_row()
-                .flex_1()
-                .min_h(px(0.0f))
-                .w_full()
-                .child(std::move(cat_rail))
-                .child(std::move(right_canvas)));
+        body = render_rules_builtin_stage(vm, cbs, handles, p, rl, window, q, loc);
     } else {
-        // Stage 3: Subscription Rules (CCL-13 — O(1) shared_ptr render, zero per-frame O(N) copy)
-        static const auto kEmptyRules = std::make_shared<const std::vector<UiRuleRow>>();
-        const auto src_rules = vm.subscription_rules ? vm.subscription_rules : kEmptyRules;
-
-        std::shared_ptr<const std::vector<std::size_t>> filtered_indices;
-        if (!q.empty()) {
-            if (handles.sub_rules_cache_src != src_rules.get() ||
-                handles.sub_rules_cache_query != q ||
-                handles.sub_rules_cache_loc != loc ||
-                !handles.sub_rules_cache_indices) {
-                auto idx_vec = std::make_shared<std::vector<std::size_t>>();
-                idx_vec->reserve(std::min<std::size_t>(src_rules->size(), 256u));
-                for (std::size_t i = 0; i < src_rules->size(); ++i) {
-                    const auto& r = (*src_rules)[i];
-                    const std::string_view dt = !r.display_rule_type.empty()
-                                                    ? std::string_view{r.display_rule_type}
-                                                    : domain::display_rule_type(r.rule_type, loc);
-                    const std::string dp = !r.display_payload.empty()
-                                               ? r.display_payload
-                                               : domain::display_rule_payload(r.rule_type, r.payload, loc);
-                    const std::string dpol = !r.display_policy.empty()
-                                                 ? r.display_policy
-                                                 : domain::display_policy_name(r.policy, loc);
-                    if (domain::matches_bilingual_term(r.rule_type, dt, q) ||
-                        domain::matches_bilingual_term(r.payload, dp, q) ||
-                        domain::matches_bilingual_term(r.policy, dpol, q)) {
-                        idx_vec->push_back(i);
-                    }
-                }
-                handles.sub_rules_cache_src = src_rules.get();
-                handles.sub_rules_cache_query = q;
-                handles.sub_rules_cache_loc = loc;
-                handles.sub_rules_cache_indices = std::move(idx_vec);
-            }
-            filtered_indices = handles.sub_rules_cache_indices;
-        }
-
-        const std::size_t row_count = filtered_indices ? filtered_indices->size() : src_rules->size();
-
-        auto hdr = div()
-                       .flex()
-                       .flex_row()
-                       .items_center()
-                       .w_full()
-                       .h(px(34.0f))
-                       .px(px(18.0f))
-                       .flex_shrink_0()
-                       .bg(p.sidebar)
-                       .border_b_1()
-                       .border_color(p.divider)
-                       .child(div().w(px(66.0f)).flex_shrink_0().child(
-                           text("#").size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)))
-                       .child(div().w(px(148.0f)).flex_shrink_0().child(
-                           text(tr("规则类型")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)))
-                       .child(div().flex_1().min_w(px(160.0f)).child(
-                           text(tr("匹配内容")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)))
-                       .child(div().w(px(150.0f)).flex_shrink_0().child(
-                           text(tr("目标策略")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted)));
-
-        auto vlist =
-            uniform_list(
-                row_count,
-                px(42.0f),
-                [src_rules, filtered_indices, p, loc](std::size_t first, std::size_t end) {
-                    std::vector<AnyElement> out;
-                    out.reserve(end - first);
-                    for (std::size_t i = first; i < end; ++i) {
-                        const std::size_t row_idx = filtered_indices ? (*filtered_indices)[i] : i;
-                        if (row_idx >= src_rules->size()) continue;
-                        const auto& r = (*src_rules)[row_idx];
-                        const std::string disp_type = !r.display_rule_type.empty()
-                                                          ? r.display_rule_type
-                                                          : std::string(domain::display_rule_type(r.rule_type, loc));
-                        const std::string disp_payload = !r.display_payload.empty()
-                                                             ? r.display_payload
-                                                             : domain::display_rule_payload(r.rule_type, r.payload, loc);
-                        const std::string disp_pol = !r.display_policy.empty()
-                                                         ? r.display_policy
-                                                         : domain::display_policy_name(r.policy, loc);
-                        Hsla bg = p.accent_soft, fg = p.accent, bd = p.accent_border;
-                        if (domain::iequals(r.policy, "DIRECT")) {
-                            bg = p.success_bg; fg = p.success; bd = p.success_border;
-                        } else if (domain::iequals(r.policy, "REJECT") || domain::iequals(r.policy, "REJECT-DROP")) {
-                            bg = p.danger_bg; fg = p.danger; bd = p.danger_border;
-                        }
-                        const bool is_match = domain::iequals(r.rule_type, "MATCH");
-
-                        out.push_back(into_any_element(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .w_full()
-                                .h(px(42.0f))
-                                .px(px(18.0f))
-                                .border_b_1()
-                                .border_color(p.divider)
-                                .child(div().w(px(66.0f)).flex_shrink_0().child(
-                                    text("#" + std::to_string(r.index))
-                                        .size(px(11.0f))
-                                        .color(p.muted)))
-                                .child(div().w(px(148.0f)).flex_shrink_0().child(
-                                    text(disp_type)
-                                        .size(px(12.0f))
-                                        .weight(FontWeight::SemiBold)
-                                        .color(p.text_secondary)))
-                                .child(div().flex_1().min_w(px(160.0f)).pr(px(10.0f)).child(
-                                    text(disp_payload)
-                                        .size(px(12.0f))
-                                        .color(is_match ? p.muted : p.text)
-                                        .ellipsis()))
-                                .child(div().w(px(150.0f)).flex().flex_row().items_center().flex_shrink_0().child(
-                                    status_pill(disp_pol, bg, fg, bd, p, false, 22.0f, 9.0f, 6.0f, 11.0f)))));
-                    }
-                    return out;
-                })
-                .track_scroll(handles.rules_sub_scroll)
-                .scrollbar_color(p.muted.with_alpha(0.35f))
-                .flex_1()
-                .w_full()
-                .min_h(px(0.0f));
-
-        body = into_any_element(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.0f))
-                .w_full()
-                .px(px(24.0f))
-                .py(px(14.0f))
-                .opacity(vm.subscription_rules_enabled ? 1.0f : 0.55f)
-                .child(div()
-                           .flex()
-                           .flex_col()
-                           .flex_1()
-                           .min_h(px(0.0f))
-                           .w_full()
-                           .rounded(px(12.0f))
-                           .bg(p.card)
-                           .border_1()
-                           .border_color(p.card_border)
-                           .overflow_hidden()
-                           .child(std::move(hdr))
-                           .child(std::move(vlist))));
+        body = render_rules_subscription_stage(vm, handles, p, q, loc);
     }
 
     return into_any_element(
