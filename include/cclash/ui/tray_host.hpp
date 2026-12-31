@@ -16,21 +16,30 @@ struct TrayQuickNode {
     std::string node_name;
     std::string label;
     bool active = false;
+
+    bool operator==(const TrayQuickNode&) const = default;
 };
 
 struct TrayStateSnapshot {
     domain::TrayMode mode = domain::TrayMode::Idle;
     domain::ProxyMode proxy_mode = domain::ProxyMode::Rule;
+    bool core_running = false;
+    bool core_starting = false;
     bool system_proxy = false;
     bool tun_enabled = false;
     bool is_zh = true;
     std::string tooltip = "cclash";
     std::string active_group;
+    std::string active_node;
     std::vector<TrayQuickNode> quick_nodes;
+
+    bool operator==(const TrayStateSnapshot&) const = default;
 };
 
 struct TrayCallbacks {
     std::function<void()> on_show_main_window;
+    std::function<void()> on_open_settings;
+    std::function<void()> on_copy_proxy_env;
     std::function<void(bool)> on_toggle_system_proxy;
     std::function<void(bool)> on_toggle_tun;
     std::function<void(domain::ProxyMode)> on_set_proxy_mode;

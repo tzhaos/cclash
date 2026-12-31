@@ -1,17 +1,17 @@
 #include "cclash/engine/webdav_sync.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <format>
-#include <vector>
+#include <utility>
 
 #include "cbase/crypto.hpp"
 #include "cbase/os.hpp"
+#include "cbase/zip.hpp"
+#include "cclash/domain/i18n.hpp"
 #include "cclash/domain/text.hpp"
-#include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/engine/sync_snapshots.hpp"
-#include "cclash/engine/yaml_engine.hpp"
-#include "cclash/infra/json.hpp"
 #include "cclash/infra/net.hpp"
 
 namespace cclash::engine {
@@ -19,8 +19,8 @@ namespace cclash::engine {
 namespace {
 
 constexpr std::string_view kSyncBundleName = "cclash-sync-v1.zip";
-constexpr std::string_view kSyncMetaName = "cclash-sync-meta.json";
-constexpr uint32_t kWebDavTimeoutMs = 15000;
+constexpr size_t kMaxBundleBytes = 32 * 1024 * 1024;
+using Headers = std::vector<std::pair<std::string, std::string>>;
 
 int64_t current_unix_secs() noexcept {
     return std::chrono::duration_cast<std::chrono::seconds>(
@@ -28,318 +28,291 @@ int64_t current_unix_secs() noexcept {
         .count();
 }
 
-std::string normalize_webdav_base_url(std::string_view raw) {
-    std::string out = domain::trim_copy(raw);
-    while (!out.empty() && out.back() == '/') {
-        out.pop_back();
-    }
-    out.push_back('/');
-    return out;
+std::string webdav_url(const domain::WebDavConfig& cfg, std::string_view file = {}) {
+    auto base = domain::trim_sv(cfg.url);
+    while (base.ends_with('/')) base.remove_suffix(1);
+    return std::format("{}/{}", base, file);
 }
 
-std::expected<infra::HttpResponse, std::string> send_webdav_request(
-    std::string_view method,
-    std::string_view full_url,
-    std::string_view username,
-    std::string_view plaintext_password,
-    std::string_view body,
-    std::string_view content_type,
-    std::optional<std::string_view> depth_header,
-    std::optional<uint16_t> local_proxy_port) {
-    if (!infra::is_https_or_private_lan_url(full_url)) {
-        return std::unexpected(
-            "Refused plaintext http:// WebDAV URL on public network (HTTPS required outside private LAN)");
-    }
-
-    const std::string auth = infra::make_basic_auth_header(username, plaintext_password);
-
-    auto attempt = [&](infra::HttpProxyKind kind, std::string proxy_hp) {
-        infra::HttpRequest req;
-        req.method = std::string(method);
-        req.url = std::string(full_url);
-        req.body = std::string(body);
-        req.proxy_kind = kind;
-        req.proxy_host_port = std::move(proxy_hp);
-        req.timeout_ms = kWebDavTimeoutMs;
-        req.max_redirects = 3;
-        req.max_response_bytes = 32 * 1024 * 1024;
-        req.headers.emplace_back("Authorization", auth);
-        req.headers.emplace_back("User-Agent", "cclash-webdav/1.0");
-        if (!content_type.empty()) {
-            req.headers.emplace_back("Content-Type", std::string(content_type));
-        }
-        if (depth_header) {
-            req.headers.emplace_back("Depth", std::string(*depth_header));
-        }
-        return infra::http_request(req);
-    };
-
-    const bool domestic_or_lan = infra::is_domestic_or_private_host(full_url);
-    const bool has_proxy = local_proxy_port && *local_proxy_port > 0;
-
-    if (domestic_or_lan || !has_proxy) {
-        auto r1 = attempt(infra::HttpProxyKind::BypassProxy, {});
-        if (r1) return *r1;
-        if (has_proxy && !domain::icontains(full_url, "127.0.0.1") && !domain::icontains(full_url, "localhost")) {
-            auto r2 = attempt(infra::HttpProxyKind::NamedProxy, std::format("127.0.0.1:{}", *local_proxy_port));
-            if (r2) return *r2;
-        }
-        return std::unexpected(std::format("WebDAV {} failed: {}", method, r1.error().message));
-    }
-
-    auto r1 = attempt(infra::HttpProxyKind::NamedProxy, std::format("127.0.0.1:{}", *local_proxy_port));
-    if (r1) return *r1;
-    auto r2 = attempt(infra::HttpProxyKind::BypassProxy, {});
-    if (r2) return *r2;
-    return std::unexpected(std::format("WebDAV {} failed: {}", method, r2.error().message));
-}
-
-infra::json::Value meta_to_json(const WebDavRemoteMeta& meta) {
-    return infra::json::Value::object({
-        {"updated_at_unix", meta.updated_at_unix},
-        {"bundle_sha256", meta.bundle_sha256},
-        {"device_name", meta.device_name},
-        {"profile_count", static_cast<uint64_t>(meta.profile_count)},
+bool strong_etag(std::string_view tag) {
+    if (tag.size() < 2 || tag.front() != '"' || tag.back() != '"') return false;
+    return std::ranges::all_of(tag.substr(1, tag.size() - 2), [](unsigned char c) {
+        return c == 0x21 || (c >= 0x23 && c <= 0x7e);
     });
 }
 
-std::expected<WebDavRemoteMeta, std::string> meta_from_json_str(std::string_view raw) {
-    auto parsed = infra::json::parse(raw);
-    if (!parsed || !parsed->is_object()) {
-        return std::unexpected("Invalid WebDAV metadata JSON");
+std::expected<infra::HttpResponse, std::string> send_webdav_request(
+    std::string_view method, std::string url, const domain::WebDavConfig& cfg,
+    std::string_view password, std::optional<uint16_t> local_proxy_port,
+    Headers headers = {}, std::string body = {}) {
+    if (!infra::is_https_or_private_lan_url(url)) {
+        return std::unexpected("Public WebDAV endpoints require HTTPS");
     }
-    WebDavRemoteMeta meta;
-    meta.updated_at_unix = parsed->at_or_null("updated_at_unix").as_i64(0);
-    meta.bundle_sha256 = parsed->at_or_null("bundle_sha256").as_string();
-    meta.device_name = parsed->at_or_null("device_name").as_string();
-    meta.profile_count = static_cast<uint32_t>(parsed->at_or_null("profile_count").as_u64(0));
-    if (meta.bundle_sha256.size() != 64) {
-        return std::unexpected("WebDAV metadata missing valid SHA-256 digest");
+    infra::HttpRequest req;
+    req.method = method;
+    req.url = std::move(url);
+    req.body = std::move(body);
+    req.proxy_kind = infra::HttpProxyKind::BypassProxy;
+    if (local_proxy_port && *local_proxy_port && !infra::is_domestic_or_private_host(req.url)) {
+        req.proxy_kind = infra::HttpProxyKind::NamedProxy;
+        req.proxy_host_port = std::format("127.0.0.1:{}", *local_proxy_port);
     }
-    return meta;
+    req.timeout_ms = 15000;
+    req.max_redirects = 0;
+    req.max_response_bytes = kMaxBundleBytes;
+    req.headers = std::move(headers);
+    req.headers.emplace_back("Authorization", infra::make_basic_auth_header(cfg.username, password));
+    req.headers.emplace_back("User-Agent", "cclash-webdav/1.0");
+    if (method == "GET") req.headers.emplace_back("Cache-Control", "no-cache");
+    auto result = infra::http_request(req);
+    if (!result) return std::unexpected(std::format("WebDAV {} failed: {}", method, result.error().message));
+    return std::move(*result);
 }
 
 std::expected<std::string, std::string> decrypt_webdav_password(const domain::WebDavConfig& cfg) {
-    if (domain::trim_sv(cfg.password_encrypted).empty()) {
-        return std::string{};
-    }
+    if (domain::trim_sv(cfg.url).empty()) return std::unexpected("WebDAV URL is not configured");
+    if (cfg.password_encrypted.empty()) return std::string{};
     return cbase::unprotect_secret_from_base64(cfg.password_encrypted);
+}
+
+std::expected<void, std::string> create_collection(
+    const domain::WebDavConfig& cfg, std::string_view password, std::optional<uint16_t> port) {
+    auto result = send_webdav_request("MKCOL", webdav_url(cfg), cfg, password, port);
+    if (!result) return std::unexpected(result.error());
+    if (result->status_code != 405 && (result->status_code < 200 || result->status_code >= 300)) {
+        return std::unexpected(std::format("WebDAV MKCOL returned HTTP {}", result->status_code));
+    }
+    return {};
+}
+
+std::expected<WebDavRemoteMeta, std::string> read_manifest(
+    std::span<const uint8_t> bytes, const domain::WebDavConfig& cfg,
+    std::string_view password, std::optional<uint16_t> port) {
+    auto files = cbase::extract_zip_bytes_to_map(bytes);
+    if (!files) return std::unexpected(files.error());
+    auto sha = infra::sha256_hex(bytes);
+    if (!sha) return std::unexpected(sha.error());
+
+    const auto manifest = files->find(std::string(kSyncManifestName));
+    std::string raw;
+    if (manifest != files->end()) {
+        raw.assign(manifest->second.begin(), manifest->second.end());
+    } else {
+        // A pre-manifest ZIP is readable only together with its original matching sidecar.
+        auto sidecar = send_webdav_request("GET", webdav_url(cfg, kSyncManifestName), cfg, password, port);
+        if (!sidecar) return std::unexpected(sidecar.error());
+        if (sidecar->status_code != 200) {
+            return std::unexpected(std::format("WebDAV GET metadata returned HTTP {}", sidecar->status_code));
+        }
+        raw = std::move(sidecar->body);
+    }
+    auto doc = infra::json::parse(raw);
+    if (!doc || !doc->is_object()) return std::unexpected("Invalid WebDAV metadata JSON");
+    if (manifest != files->end()) {
+        const auto& digests = doc->at_or_null("files");
+        if (!digests.is_object() || digests.size() + 1 != files->size()) {
+            return std::unexpected("Invalid WebDAV archive manifest");
+        }
+        for (const auto& [name, data] : *files) {
+            if (name == kSyncManifestName) continue;
+            auto actual = infra::sha256_hex(data);
+            if (!actual) return std::unexpected(actual.error());
+            if (*actual != digests.at_or_null(name).as_string()) {
+                return std::unexpected("WebDAV file SHA-256 mismatch");
+            }
+        }
+    } else if (!domain::iequals(*sha, doc->at_or_null("bundle_sha256").as_string())) {
+        return std::unexpected("WebDAV bundle SHA-256 mismatch");
+    }
+
+    WebDavRemoteMeta meta;
+    const auto settings = files->find("portable_settings.json");
+    if (settings == files->end()) return std::unexpected("Missing WebDAV settings");
+    const auto& data = settings->second;
+    auto portable = infra::json::parse({reinterpret_cast<const char*>(data.data()), data.size()});
+    if (!portable || !portable->is_object()) return std::unexpected("Invalid WebDAV settings");
+    domain::AppSettings selection;
+    selection.webdav = cfg;
+    const auto required = selected_sync_settings(selection);
+    meta.includes_selected_items = (!cfg.sync_profiles || files->contains("profiles.json")) &&
+        std::ranges::all_of(*required.try_object(), [&](const auto& field) { return portable->contains(field.first); });
+    meta.updated_at_unix = doc->at_or_null("updated_at_unix").as_i64();
+    if (meta.updated_at_unix <= 0) return std::unexpected("Invalid WebDAV update time");
+    meta.device_name = doc->at_or_null("device_name").as_string();
+    meta.profile_count = static_cast<uint32_t>(doc->at_or_null("profile_count").as_u64());
+    meta.bundle_sha256 = std::move(*sha);
+    return meta;
 }
 
 } // namespace
 
-std::expected<void, std::string> webdav_test_connection(
-    const domain::WebDavConfig& cfg,
-    std::string_view plaintext_password,
-    std::optional<uint16_t> local_proxy_port) {
-    if (domain::trim_sv(cfg.url).empty()) {
-        return std::unexpected("WebDAV URL must not be empty");
-    }
-    const std::string base = normalize_webdav_base_url(cfg.url);
-    auto resp = send_webdav_request(
-        "PROPFIND", base, cfg.username, plaintext_password, {}, {}, "0", local_proxy_port);
-    if (!resp) return std::unexpected(resp.error());
+void WebDavRemoteMeta::set_baseline(domain::WebDavConfig& cfg, std::string local_sha256) const {
+    cfg.last_synced_unix = current_unix_secs();
+    cfg.last_synced_sha256 = bundle_sha256;
+    cfg.last_synced_etag = etag;
+    // Fields absent from a partial cloud backup have never been acknowledged by that device.
+    cfg.last_local_sha256 = includes_selected_items ? std::move(local_sha256) : std::string{};
+}
 
-    if (resp->status_code == 200 || resp->status_code == 207 || resp->status_code == 204) {
-        return {};
+std::expected<std::string, std::string> webdav_local_sha256(const ProfileChange& source) {
+    // Quota probes, revision filenames and ZIP timestamps do not represent user edits.
+    auto document = selected_sync_settings(source.settings);
+    if (!source.settings.webdav.sync_profiles) return infra::sha256_hex(document.dump());
+    auto profiles = infra::json::Value::array();
+    for (size_t i = 0; i < source.profiles.size(); ++i) {
+        auto entry = infra::json::to_json(source.profiles[i]);
+        for (auto key : {"file_name", "updated_at_unix", "health", "userinfo", "remote_error"}) entry.erase(key);
+        auto sha = infra::sha256_hex(source.yaml[i]);
+        if (!sha) return std::unexpected(sha.error());
+        entry["yaml_sha256"] = std::move(*sha);
+        profiles.push_back(std::move(entry));
     }
-    if (resp->status_code == 401 || resp->status_code == 403) {
-        return std::unexpected(std::format("WebDAV authentication failed (HTTP {})", resp->status_code));
-    }
-    if (resp->status_code == 404) {
-        auto mk = send_webdav_request(
-            "MKCOL", base, cfg.username, plaintext_password, {}, {}, std::nullopt, local_proxy_port);
-        if (!mk) return std::unexpected(mk.error());
-        if (mk->status_code == 201 || mk->status_code == 200 || mk->status_code == 204 || mk->status_code == 405) {
-            return {};
-        }
-        return std::unexpected(std::format("WebDAV MKCOL returned HTTP {}", mk->status_code));
-    }
+    document["profiles"] = std::move(profiles);
+    return infra::sha256_hex(document.dump());
+}
+
+std::expected<void, std::string> webdav_test_connection(
+    const domain::WebDavConfig& cfg, std::string_view plaintext_password,
+    std::optional<uint16_t> local_proxy_port) {
+    if (domain::trim_sv(cfg.url).empty()) return std::unexpected("WebDAV URL must not be empty");
+    auto resp = send_webdav_request("PROPFIND", webdav_url(cfg), cfg, plaintext_password,
+                                    local_proxy_port, {{"Depth", "0"}});
+    if (!resp) return std::unexpected(resp.error());
+    if (resp->status_code == 200 || resp->status_code == 207 || resp->status_code == 204) return {};
+    if (resp->status_code == 404) return create_collection(cfg, plaintext_password, local_proxy_port);
     return std::unexpected(std::format("WebDAV PROPFIND returned HTTP {}", resp->status_code));
 }
 
-std::expected<WebDavRemoteMeta, std::string> webdav_push(
-    const std::filesystem::path& data_dir,
-    const domain::AppSettings& settings,
-    std::optional<uint16_t> local_proxy_port) {
-    if (domain::trim_sv(settings.webdav.url).empty()) {
-        return std::unexpected("WebDAV URL is not configured");
-    }
-    auto password = decrypt_webdav_password(settings.webdav);
+std::expected<std::vector<uint8_t>, std::string> build_webdav_snapshot(
+    const ProfileChange& source, const WebDavRemoteMeta& meta, std::span<const uint8_t> downloaded) {
+    return build_profile_archive(source, false, CloudArchive{
+        CloudArchivePurpose::Snapshot, meta.updated_at_unix, meta.device_name,
+        meta.includes_selected_items ? std::span<const uint8_t>{} : downloaded});
+}
+
+std::expected<std::optional<WebDavArchive>, std::string> download_webdav_archive(
+    const domain::WebDavConfig& cfg, std::optional<uint16_t> local_proxy_port, bool check_for_updates) {
+    auto password = decrypt_webdav_password(cfg);
     if (!password) return std::unexpected(password.error());
-
-    const std::string base = normalize_webdav_base_url(settings.webdav.url);
-
-    // 1. Assemble portable archive in memory (ZERO credentials, ZERO machine-local fields)
-    uint32_t profile_count = 0;
-    auto zip_bytes = build_portable_sync_zip_bytes(data_dir, settings, &profile_count);
-    if (!zip_bytes) return std::unexpected(zip_bytes.error());
-
-    auto sha = infra::sha256_hex(*zip_bytes);
-    if (!sha) return std::unexpected(sha.error());
-
-    // 2. Ensure remote collection exists (MKCOL tolerates 201 / 405 / 200 / 204)
-    auto mk = send_webdav_request(
-        "MKCOL", base, settings.webdav.username, *password, {}, {}, std::nullopt, local_proxy_port);
-    if (!mk) return std::unexpected(mk.error());
-    if (mk->status_code == 401 || mk->status_code == 403) {
-        return std::unexpected(std::format("WebDAV authentication failed (HTTP {})", mk->status_code));
+    Headers headers;
+    const bool conditional = check_for_updates && strong_etag(cfg.last_synced_etag);
+    if (conditional) headers.emplace_back("If-None-Match", cfg.last_synced_etag);
+    auto resp = send_webdav_request("GET", webdav_url(cfg, kSyncBundleName), cfg, *password,
+                                    local_proxy_port, std::move(headers));
+    if (!resp) return std::unexpected(resp.error());
+    if (resp->status_code == 404) return std::nullopt;
+    if (conditional && resp->status_code == 304) {
+        WebDavArchive unchanged;
+        unchanged.meta.bundle_sha256 = cfg.last_synced_sha256;
+        unchanged.meta.etag = cfg.last_synced_etag;
+        return unchanged;
     }
+    if (resp->status_code != 200) {
+        return std::unexpected(std::format("WebDAV GET bundle returned HTTP {}", resp->status_code));
+    }
+    const std::span bytes(reinterpret_cast<const uint8_t*>(resp->body.data()), resp->body.size());
+    auto meta = read_manifest(bytes, cfg, *password, local_proxy_port);
+    if (!meta) return std::unexpected(meta.error());
+    if (auto etag = resp->get_header("ETag"); etag && strong_etag(*etag)) meta->etag = std::move(*etag);
+    return WebDavArchive{std::move(*meta), std::vector<uint8_t>(bytes.begin(), bytes.end())};
+}
 
-    // 3. Upload ZIP bundle first, then metadata JSON (atomic-commit ordering)
-    const std::string zip_body(reinterpret_cast<const char*>(zip_bytes->data()), zip_bytes->size());
-    auto put_zip = send_webdav_request(
-        "PUT",
-        base + std::string(kSyncBundleName),
-        settings.webdav.username,
-        *password,
-        zip_body,
-        "application/zip",
-        std::nullopt,
-        local_proxy_port);
-    if (!put_zip) return std::unexpected(put_zip.error());
-    if (put_zip->status_code < 200 || put_zip->status_code >= 300) {
-        return std::unexpected(std::format("WebDAV PUT bundle failed (HTTP {})", put_zip->status_code));
+std::expected<WebDavRemoteMeta, std::string> upload_webdav_archive(
+    const ProfileChange& source, const std::optional<WebDavArchive>& previous,
+    std::optional<uint16_t> local_proxy_port) {
+    const auto& cfg = source.settings.webdav;
+    auto password = decrypt_webdav_password(cfg);
+    if (!password) return std::unexpected(password.error());
+    Headers headers{{"Content-Type", "application/zip"}};
+    if (previous) {
+        if (!strong_etag(previous->meta.etag)) {
+            return std::unexpected(std::string(i18n::tr("WebDAV 未返回强 ETag，已停止覆盖云端备份",
+                "WebDAV did not return a strong ETag. The cloud backup was left unchanged.")));
+        }
+        if (previous->bytes.empty()) return std::unexpected("Missing WebDAV archive for scoped upload");
+        headers.emplace_back("If-Match", previous->meta.etag);
+    } else {
+        if (auto made = create_collection(cfg, *password, local_proxy_port); !made) return std::unexpected(made.error());
+        headers.emplace_back("If-None-Match", "*");
     }
 
     WebDavRemoteMeta meta;
     meta.updated_at_unix = current_unix_secs();
-    meta.bundle_sha256 = std::move(*sha);
     meta.device_name = cbase::current_device_name();
-    meta.profile_count = profile_count;
-
-    const std::string meta_body = meta_to_json(meta).dump(2);
-    auto put_meta = send_webdav_request(
-        "PUT",
-        base + std::string(kSyncMetaName),
-        settings.webdav.username,
-        *password,
-        meta_body,
-        "application/json",
-        std::nullopt,
-        local_proxy_port);
-    if (!put_meta) return std::unexpected(put_meta.error());
-    if (put_meta->status_code < 200 || put_meta->status_code >= 300) {
-        return std::unexpected(std::format("WebDAV PUT metadata failed (HTTP {})", put_meta->status_code));
+    meta.profile_count = cfg.sync_profiles ? static_cast<uint32_t>(source.profiles.size())
+                                           : previous ? previous->meta.profile_count : 0u;
+    auto bytes = build_profile_archive(source, false, CloudArchive{
+        CloudArchivePurpose::Publish, meta.updated_at_unix, meta.device_name,
+        previous ? std::span<const uint8_t>(previous->bytes) : std::span<const uint8_t>{}});
+    if (!bytes) return std::unexpected(bytes.error());
+    if (bytes->size() > kMaxBundleBytes) {
+        return std::unexpected(std::string(i18n::tr("WebDAV 备份超过 32 MiB", "WebDAV backup exceeds 32 MiB")));
     }
+    auto sha = infra::sha256_hex(*bytes);
+    if (!sha) return std::unexpected(sha.error());
+    meta.bundle_sha256 = std::move(*sha);
 
-    (void)record_sync_snapshot(
-        data_dir,
-        meta.device_name,
-        true,
-        settings,
-        profile_count,
-        *zip_bytes,
-        settings.localize_terms);
-
+    // Publishing the ZIP and its manifest is one conditional write. Never replay an ambiguous PUT.
+    auto resp = send_webdav_request("PUT", webdav_url(cfg, kSyncBundleName), cfg, *password, local_proxy_port,
+                                    std::move(headers), std::string(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
+    if (!resp) return std::unexpected(resp.error());
+    if (resp->status_code == 412) {
+        return std::unexpected(std::string(i18n::tr("上传期间云端备份已更改，请手动同步",
+            "WebDAV backup changed during upload. Sync manually.")));
+    }
+    if (resp->status_code != 200 && resp->status_code != 201 && resp->status_code != 204) {
+        return std::unexpected(std::format("WebDAV PUT bundle returned HTTP {}", resp->status_code));
+    }
+    if (auto etag = resp->get_header("ETag"); etag && strong_etag(*etag)) meta.etag = std::move(*etag);
     return meta;
 }
 
-std::expected<std::optional<WebDavRemoteMeta>, std::string> webdav_peek_remote_meta(
-    const domain::WebDavConfig& cfg,
+std::expected<WebDavRemoteMeta, std::string> webdav_push(
+    const std::filesystem::path& data_dir, const domain::AppSettings& settings,
     std::optional<uint16_t> local_proxy_port) {
-    if (domain::trim_sv(cfg.url).empty()) {
-        return std::unexpected("WebDAV URL is not configured");
+    auto source = ProfileStore(data_dir).snapshot(settings);
+    if (!source) return std::unexpected(source.error());
+    auto previous = download_webdav_archive(settings.webdav, local_proxy_port);
+    if (!previous) return std::unexpected(previous.error());
+    auto uploaded = upload_webdav_archive(*source, *previous, local_proxy_port);
+    if (!uploaded) return std::unexpected(uploaded.error());
+    if (auto snapshot = build_webdav_snapshot(*source, *uploaded)) {
+        (void)record_sync_snapshot(data_dir, uploaded->device_name, true, settings, uploaded->profile_count,
+                                   *snapshot, settings.localize_terms);
     }
-    auto password = decrypt_webdav_password(cfg);
-    if (!password) return std::unexpected(password.error());
+    return uploaded;
+}
 
-    const std::string base = normalize_webdav_base_url(cfg.url);
-    auto resp = send_webdav_request(
-        "GET",
-        base + std::string(kSyncMetaName),
-        cfg.username,
-        *password,
-        {},
-        {},
-        std::nullopt,
-        local_proxy_port);
-    if (!resp) return std::unexpected(resp.error());
-    if (resp->status_code == 404) return std::nullopt;
-    if (resp->status_code < 200 || resp->status_code >= 300) {
-        return std::unexpected(std::format("WebDAV GET metadata returned HTTP {}", resp->status_code));
-    }
-    auto meta = meta_from_json_str(resp->body);
-    if (!meta) return std::unexpected(meta.error());
-    return std::optional<WebDavRemoteMeta>(std::move(*meta));
+std::expected<std::optional<WebDavRemoteMeta>, std::string> webdav_peek_remote_meta(
+    const domain::WebDavConfig& cfg, std::optional<uint16_t> local_proxy_port) {
+    auto remote = download_webdav_archive(cfg, local_proxy_port);
+    if (!remote) return std::unexpected(remote.error());
+    if (!*remote) return std::nullopt;
+    return std::move((*remote)->meta);
 }
 
 std::expected<WebDavPullResult, std::string> webdav_pull(
-    const std::filesystem::path& data_dir,
-    const domain::AppSettings& current_local_settings,
-    const std::optional<std::filesystem::path>& core_exe,
-    std::optional<uint16_t> local_proxy_port) {
-    if (domain::trim_sv(current_local_settings.webdav.url).empty()) {
-        return std::unexpected("WebDAV URL is not configured");
+    const std::filesystem::path& data_dir, const domain::AppSettings& current_local_settings,
+    const std::optional<std::filesystem::path>& core_exe, std::optional<uint16_t> local_proxy_port) {
+    const auto previous = load_local_state(data_dir);
+    if (!previous) return std::unexpected(previous.error());
+    auto result = download_webdav_archive(current_local_settings.webdav, local_proxy_port);
+    if (!result) return std::unexpected(result.error());
+    if (!*result) return std::unexpected("No WebDAV backup found");
+    auto& archive = **result;
+    auto change = prepare_profile_archive(data_dir, archive.bytes, current_local_settings, ArchiveScope::Selective);
+    if (!change) return std::unexpected(change.error());
+    auto digest = webdav_local_sha256(*change);
+    if (!digest) return std::unexpected(digest.error());
+    archive.meta.set_baseline(change->settings.webdav, std::move(*digest));
+    auto backup = commit_profile_archive(data_dir, *change, *previous, core_exe);
+    if (!backup) return std::unexpected(backup.error());
+
+    if (auto zip = build_webdav_snapshot(*change, archive.meta, archive.bytes)) {
+        (void)record_sync_snapshot(data_dir, archive.meta.device_name.empty() ? "WebDAV" : archive.meta.device_name,
+            true, change->settings, archive.meta.profile_count, *zip, change->settings.localize_terms);
     }
-    auto password = decrypt_webdav_password(current_local_settings.webdav);
-    if (!password) return std::unexpected(password.error());
-
-    const std::string base = normalize_webdav_base_url(current_local_settings.webdav.url);
-
-    // 1. Download metadata JSON
-    auto meta_resp = send_webdav_request(
-        "GET",
-        base + std::string(kSyncMetaName),
-        current_local_settings.webdav.username,
-        *password,
-        {},
-        {},
-        std::nullopt,
-        local_proxy_port);
-    if (!meta_resp) return std::unexpected(meta_resp.error());
-    if (meta_resp->status_code < 200 || meta_resp->status_code >= 300) {
-        return std::unexpected(std::format("WebDAV GET metadata returned HTTP {}", meta_resp->status_code));
-    }
-    auto meta = meta_from_json_str(meta_resp->body);
-    if (!meta) return std::unexpected(meta.error());
-
-    // 2. Download sync ZIP bundle into memory & verify SHA-256 BEFORE touching any local file
-    auto zip_resp = send_webdav_request(
-        "GET",
-        base + std::string(kSyncBundleName),
-        current_local_settings.webdav.username,
-        *password,
-        {},
-        {},
-        std::nullopt,
-        local_proxy_port);
-    if (!zip_resp) return std::unexpected(zip_resp.error());
-    if (zip_resp->status_code < 200 || zip_resp->status_code >= 300) {
-        return std::unexpected(std::format("WebDAV GET bundle returned HTTP {}", zip_resp->status_code));
-    }
-
-    const auto zip_span = std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(zip_resp->body.data()), zip_resp->body.size());
-    auto actual_sha = infra::sha256_hex(zip_span);
-    if (!actual_sha) return std::unexpected(actual_sha.error());
-    if (!domain::iequals(*actual_sha, meta->bundle_sha256)) {
-        return std::unexpected("WebDAV bundle SHA-256 integrity mismatch (download corrupted or tampered)");
-    }
-
-    // 3. Apply archive selectively (honoring sync_profiles, sync_rules, sync_dns, sync_local_settings)
-    std::filesystem::path backup_zip;
-    auto merged_res = apply_sync_zip_bytes(
-        data_dir, zip_span, current_local_settings, core_exe, &backup_zip);
-    if (!merged_res) return std::unexpected(merged_res.error());
-
-    domain::AppSettings merged = std::move(*merged_res);
-    merged.webdav.last_synced_unix = meta->updated_at_unix;
-    merged.webdav.last_synced_sha256 = meta->bundle_sha256;
-    if (auto sv = save_settings(data_dir, merged); !sv) {
-        return std::unexpected(sv.error());
-    }
-
-    (void)record_sync_snapshot(
-        data_dir,
-        meta->device_name.empty() ? "WebDAV" : meta->device_name,
-        true,
-        merged,
-        meta->profile_count,
-        zip_span,
-        merged.localize_terms);
-
-    return WebDavPullResult{std::move(merged), std::move(*meta), std::move(backup_zip)};
+    return WebDavPullResult{std::move(change->settings), std::move(archive.meta), std::move(*backup)};
 }
 
 } // namespace cclash::engine

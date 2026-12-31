@@ -1,7 +1,5 @@
 #include "cclash/ui/tray_host.hpp"
-#include "cclash/domain/text.hpp"
 
-#include <algorithm>
 #include <array>
 #include <mutex>
 #include <utility>
@@ -18,10 +16,11 @@ constexpr uint32_t kCmdTun = 1003;
 constexpr uint32_t kCmdModeRule = 1010;
 constexpr uint32_t kCmdModeGlobal = 1011;
 constexpr uint32_t kCmdModeDirect = 1012;
+constexpr uint32_t kCmdCopyProxyEnv = 1020;
+constexpr uint32_t kCmdSettings = 1021;
 constexpr uint32_t kCmdQuit = 1099;
 constexpr uint32_t kCmdQuickNodeBase = 2000;
 constexpr uint32_t kRadioGroupMode = 1;
-constexpr std::size_t kMaxQuickNodes = 20;
 
 constexpr std::array<cbase::TrayIconSlot, 4> kTrayIconSlots = {{
     {static_cast<uint32_t>(domain::TrayMode::Idle), 2},
@@ -33,38 +32,45 @@ constexpr std::array<cbase::TrayIconSlot, 4> kTrayIconSlots = {{
 std::vector<cbase::TrayMenuItem> build_tray_menu(const TrayStateSnapshot& snap) {
     using Item = cbase::TrayMenuItem;
     const bool zh = snap.is_zh;
+    const bool ready = snap.core_running && !snap.core_starting;
     std::vector<Item> items;
-    items.reserve(12);
+    items.reserve(14);
 
-    items.push_back(Item::action(kCmdOpen, zh ? "打开 cclash" : "Open cclash", true));
+    const char* title = snap.core_starting ? (zh ? "cclash · 启动中" : "cclash · Starting")
+                      : ready ? (zh ? "cclash · 运行中" : "cclash · Running")
+                              : (zh ? "cclash · 已停止" : "cclash · Stopped");
+    items.push_back(Item::action(kCmdOpen, title, true));
     items.push_back(Item::separator());
-    items.push_back(Item::check(kCmdSysProxy, zh ? "系统代理" : "System Proxy", snap.system_proxy));
-    items.push_back(Item::check(kCmdTun, "TUN", snap.tun_enabled));
-    items.push_back(Item::separator());
     items.push_back(Item::radio(
-        kCmdModeRule, zh ? "规则" : "Rule", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Rule));
+        kCmdModeRule, zh ? "规则" : "Rule", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Rule, !snap.core_starting));
     items.push_back(Item::radio(
-        kCmdModeGlobal, zh ? "全局" : "Global", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Global));
+        kCmdModeGlobal, zh ? "全局" : "Global", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Global, !snap.core_starting));
     items.push_back(Item::radio(
-        kCmdModeDirect, zh ? "直连" : "Direct", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Direct));
+        kCmdModeDirect, zh ? "直连" : "Direct", kRadioGroupMode, snap.proxy_mode == domain::ProxyMode::Direct, !snap.core_starting));
 
     std::vector<Item> node_items;
-    const std::size_t count = std::min(snap.quick_nodes.size(), kMaxQuickNodes);
+    const std::size_t count = snap.quick_nodes.size();
     if (count == 0) {
         node_items.push_back(Item::action(0, zh ? "暂无节点" : "No Nodes", false, false));
     } else {
         node_items.reserve(count);
         for (std::size_t i = 0; i < count; ++i) {
             const auto& n = snap.quick_nodes[i];
-            const std::string raw_label = n.label.empty() ? n.node_name : n.label;
             node_items.push_back(Item::check(
                 kCmdQuickNodeBase + static_cast<uint32_t>(i),
-                domain::normalize_china_display_name(raw_label),
+                n.label.empty() ? n.node_name : n.label,
                 n.active));
         }
     }
     items.push_back(Item::separator());
-    items.push_back(Item::submenu(zh ? "快捷节点" : "Quick Nodes", std::move(node_items)));
+    items.push_back(Item::submenu(ready && !snap.active_node.empty()
+        ? snap.active_node : (zh ? "快捷节点" : "Quick Nodes"), std::move(node_items), ready));
+    items.push_back(Item::check(kCmdSysProxy, zh ? "系统代理" : "System Proxy", snap.system_proxy,
+                                !snap.core_starting && (ready || snap.system_proxy)));
+    items.push_back(Item::check(kCmdTun, "TUN", snap.tun_enabled, !snap.core_starting));
+    items.push_back(Item::separator());
+    items.push_back(Item::action(kCmdCopyProxyEnv, zh ? "复制终端代理" : "Copy Terminal Proxy"));
+    items.push_back(Item::action(kCmdSettings, zh ? "设置" : "Settings"));
     items.push_back(Item::separator());
     items.push_back(Item::action(kCmdQuit, zh ? "退出" : "Quit"));
     return items;
@@ -133,6 +139,10 @@ bool TrayHost::start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSnapshot
         if (cmd == kCmdOpen) {
             if (cbs.on_show_main_window) cbs.on_show_main_window();
             else cbase::show_and_focus_native_window(hwnd);
+        } else if (cmd == kCmdCopyProxyEnv && cbs.on_copy_proxy_env) {
+            cbs.on_copy_proxy_env();
+        } else if (cmd == kCmdSettings && cbs.on_open_settings) {
+            cbs.on_open_settings();
         } else if (cmd == kCmdSysProxy && cbs.on_toggle_system_proxy) {
             cbs.on_toggle_system_proxy(!snap.system_proxy);
         } else if (cmd == kCmdTun && cbs.on_toggle_tun) {
@@ -164,14 +174,10 @@ bool TrayHost::start(void* main_hwnd, TrayCallbacks callbacks, TrayStateSnapshot
 
 void TrayHost::update_state(TrayStateSnapshot state) {
     if (!impl_) return;
-    std::vector<cbase::TrayMenuItem> menu = build_tray_menu(state);
-    std::string tip = state.tooltip.empty() ? std::string("cclash") : state.tooltip;
-    const uint32_t slot = static_cast<uint32_t>(state.mode);
-    {
-        std::lock_guard lock(impl_->mu);
-        impl_->state = std::move(state);
-    }
-    impl_->host.update(slot, std::move(tip), std::move(menu));
+    std::lock_guard lock(impl_->mu);
+    if (impl_->state == state) return;
+    impl_->host.update(static_cast<uint32_t>(state.mode), state.tooltip, build_tray_menu(state));
+    impl_->state = std::move(state);
 }
 
 void TrayHost::notify_alert(std::string_view title, std::string_view message, bool is_error) {

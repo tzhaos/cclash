@@ -88,31 +88,7 @@ struct AndroidAppController::Impl {
         .router = router,
         .icons = icon_cache,
         .host = host_actions,
-        .window = nullptr,
-        .viewport_w = 360.0f,
-        .viewport_h = 760.0f,
-        .safe_top = 0.0f,
-        .safe_bottom = 0.0f,
-        .density = 1.0f,
-        .overscroll_y_dp = 0.0f,
-        .connected_duration_text = {},
-        .last_toast_message = {},
-        .last_toast_visible = false,
-        .toast_transition_key = 0,
-        .accent_hex = 0,
-        .update_download_percent = -1,
-        .battery_exempt = false,
-        .sort_nodes_by_delay = true,
-        .hide_timeout_nodes = false,
-        .active_diag_segment = 0,
-        .active_rules_stage = 1,
-        .rules_sub_page_idx = 0,
-        .rules_detail_mode = false,
-        .logs_paused = false,
-        .logs_filter = -1,
-        .conns_paused = false,
-        .selected_conn_id = {},
-        .onboarding_step = 0,
+        .callbacks = cbs,
         .request_render = [this]() { refresh_ui(); },
         .open_prompt = [this](std::string_view id, std::string_view title, std::string_view hint, std::string_view init) {
             if (const auto* pa = std::get_if<ProfileActionsSheet>(&router.active_sheet)) {
@@ -221,10 +197,6 @@ struct AndroidAppController::Impl {
         if (host_actions.notify_theme_changed) host_actions.notify_theme_changed(dark);
     }
 
-    void sync_page_monitors(SubPage prev, SubPage next) {
-        ctx.sync_page_monitors(prev, next);
-    }
-
     void attach_surface(void* nw, std::int32_t w_px, std::int32_t h_px, float dpr, float top, float bot, bool try_vulkan) {
         Window* w = window();
         if (!w || !nw) return;
@@ -241,7 +213,7 @@ struct AndroidAppController::Impl {
     void handle_prompt(std::string_view id, std::string_view value) {
         apply_mobile_prompt_result(
             id, value, latest_vm, cbs, router, host_actions,
-            ctx.selected_conn_id, ctx.rules_sub_page_idx, pending_profile_action_id);
+            ctx.rules_sub_page_idx, pending_profile_action_id);
         refresh_ui();
     }
 
@@ -296,13 +268,11 @@ void AndroidAppController::initialize(
 
     app::UiBridge bridge;
     bridge.post_to_ui = [&d](std::function<void()> fn) { d.post_ui(std::move(fn)); };
-    bridge.apply_vm = [&d](const ui::WorkbenchState& vm) {
-        d.latest_vm = vm;
+    bridge.apply_vm = [&d](ui::WorkbenchState&& next) {
+        d.latest_vm = std::move(next);
+        const auto& vm = d.latest_vm;
         i18n::set_ui_lang(vm.settings.language);
-        d.ctx.onboarding_step = static_cast<int>(vm.onboarding_step);
-        d.ctx.logs_paused = vm.logs_paused;
-        d.ctx.conns_paused = vm.connections_paused;
-        d.ctx.hide_timeout_nodes = vm.hide_timeout_nodes;
+        if (vm.onboarding_active) d.ctx.onboarding_step = static_cast<int>(vm.onboarding_step);
         d.update_connection_timer_state(vm.core_running);
         d.sync_host_theme();
         d.refresh_ui();
@@ -419,10 +389,7 @@ bool AndroidAppController::on_back_pressed() {
     auto& d = *impl_;
     d.scroller.cancel();
     if (d.scroller.is_touch_active()) on_touch(d.scroller.active_pointer(), 3, 0.0f, 0.0f, 0);
-    const SubPage prev = d.router.current_subpage();
-    const bool handled = d.router.pop_back();
-    if (handled) { d.sync_page_monitors(prev, d.router.current_subpage()); d.refresh_ui(); }
-    return handled;
+    return d.ctx.navigate_back();
 }
 void AndroidAppController::on_system_dark_changed(bool is_dark) {
     auto& d = *impl_;
@@ -432,25 +399,11 @@ void AndroidAppController::on_system_dark_changed(bool is_dark) {
     d.sync_host_theme(true);
     d.refresh_ui();
 }
-void AndroidAppController::set_mobile_preferences(int accent, bool sort_by_delay, bool hide_timeout, bool battery_exempt) {
+void AndroidAppController::set_mobile_preferences(int accent, bool battery_exempt) {
     auto& d = *impl_;
     d.ctx.accent_hex = static_cast<std::uint32_t>(accent);
-    d.ctx.sort_nodes_by_delay = sort_by_delay;
-    d.ctx.hide_timeout_nodes = hide_timeout;
     d.ctx.battery_exempt = battery_exempt;
     d.refresh_ui();
-}
-void AndroidAppController::refresh_connections() {
-    auto& d = *impl_;
-    if (d.surface_ready && d.router.current_subpage() == SubPage::Connections &&
-        !d.ctx.conns_paused && !d.scroller.is_touch_active() && !d.scroller.is_animating()) d.refresh_ui();
-}
-void AndroidAppController::on_update_progress(int percent) {
-    auto& d = *impl_;
-    if (d.ctx.update_download_percent == percent) return;
-    d.ctx.update_download_percent = percent;
-    const SubPage sp = d.router.current_subpage();
-    if (sp == SubPage::SystemIntegration || sp == SubPage::Appearance) d.refresh_ui();
 }
 
 void AndroidAppController::on_vpn_state_changed(bool run, std::string ctrl, std::string sec, std::string ver) {
@@ -459,10 +412,6 @@ void AndroidAppController::on_vpn_state_changed(bool run, std::string ctrl, std:
 void AndroidAppController::on_vpn_log(std::string lvl, std::string msg) {
     if (impl_->session) impl_->session->on_android_vpn_log(lvl, msg);
 }
-void AndroidAppController::on_traffic_tick(std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint32_t) {
-    impl_->refresh_ui();
-}
-
 void AndroidAppController::on_per_app_result(int mode_int, std::string packages_json) {
     if (!impl_->session) return;
     const TunScopeMode mode = mode_int == 1 ? TunScopeMode::Whitelist : (mode_int == 2 ? TunScopeMode::Blacklist : TunScopeMode::Global);
@@ -502,9 +451,7 @@ void AndroidAppController::on_background_tick(std::int32_t mask) {
 void AndroidAppController::on_deep_link(std::string url) {
     auto& d = *impl_;
     if (auto parsed = engine::parse_clash_deep_link(url)) {
-        const SubPage prev = d.router.current_subpage();
-        d.router.select_tab(MainTab::Home);
-        d.sync_page_monitors(prev, SubPage::None);
+        d.ctx.navigate_tab(MainTab::Home);
         d.router.open_sheet(ImportProfileSheet{std::move(parsed->second), parsed->first.value_or(std::string{})});
         d.refresh_ui();
         return;
@@ -512,17 +459,11 @@ void AndroidAppController::on_deep_link(std::string url) {
     if (d.session) d.session->on_deep_link(url);
 }
 void AndroidAppController::select_tab(int tab_index) {
-    auto& d = *impl_;
-    const SubPage prev = d.router.current_subpage();
     if (tab_index == 3) {
-        d.router.select_tab(MainTab::Settings);
-        d.router.push_subpage(SubPage::Rules);
-        d.sync_page_monitors(prev, SubPage::Rules);
+        impl_->ctx.navigate_tab(MainTab::Settings, SubPage::Rules);
     } else {
-        d.router.select_tab(static_cast<MainTab>(std::clamp(tab_index, 0, 2)));
-        d.sync_page_monitors(prev, SubPage::None);
+        impl_->ctx.navigate_tab(static_cast<MainTab>(std::clamp(tab_index, 0, 2)));
     }
-    d.refresh_ui();
 }
 std::string AndroidAppController::renderer_backend_name() const {
     if (const Window* w = impl_->window()) {
@@ -532,6 +473,4 @@ std::string AndroidAppController::renderer_backend_name() const {
     }
     return "None";
 }
-std::string AndroidAppController::active_node_display_name() const { return impl_->latest_vm.exit_node_name; }
-
 } // namespace cclash::android

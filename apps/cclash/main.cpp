@@ -49,15 +49,12 @@ int run_quiet_uninstall_cleanup() {
         (void)stop_and_uninstall_tun_service();
     }
     const auto data_dir = default_data_dir();
-    const auto st = load_settings(data_dir);
-    (void)clear_stale_loopback_proxy(st.mixed_port);
-    if (st.mixed_port != 7897) {
-        (void)clear_stale_loopback_proxy(7897);
-    }
-    (void)clear_runtime_state(data_dir);
+    const auto runtime = load_runtime_state(data_dir);
+    const auto restored = clear_stale_loopback_proxy(runtime ? runtime->mixed_port : load_settings(data_dir).mixed_port);
+    if (restored) (void)clear_runtime_state(data_dir);
     (void)set_autostart_enabled(false, {});
     (void)set_clash_scheme_registered(false, {});
-    return 0;
+    return restored ? 0 : 1;
 }
 
 std::vector<std::string> parse_cmdline_utf8() {
@@ -120,10 +117,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     try {
         cli_app.parse(static_cast<int>(argv_ptrs.size()), argv_ptrs.data());
-    } catch (const CLI::ParseError&) {
-        // Ignore unrecognized shell flags in GUI subsystem mode.
+    } catch (const CLI::ParseError& error) {
+        return error.get_exit_code();
     }
 
+    if (cli_app.count("--capture-png")) {
+        if (capture_png_str.empty()) return 1;
+        opts.isolated = true;
+        opts.capture_png = std::filesystem::path(utf8_to_wide(capture_png_str));
+    }
+    if (opts.isolated && (run_service || install_service || uninstall_service || uninstall_quiet)) {
+        return 1;
+    }
     if (run_service) {
         auto r = run_windows_service_dispatcher(&service_worker_entry);
         return r ? 0 : 1;
@@ -141,9 +146,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     opts.minimized = silent_flag;
-    if (!capture_png_str.empty()) {
-        opts.capture_png = std::filesystem::path(utf8_to_wide(capture_png_str));
-    }
     if (!post_update_from_str.empty()) {
         opts.post_update_from = post_update_from_str;
     }
@@ -162,9 +164,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
     }
 
-    // Single-instance check when not in --isolated sandbox
+    // Serialize the gap between probing the pipe and publishing our own server.
     SingleInstanceServer single_instance;
+    std::optional<RuntimeLock> startup_lock;
     if (!opts.isolated) {
+        auto lock = RuntimeLock::acquire();
+        if (!lock) return 1;
+        startup_lock.emplace(std::move(*lock));
         std::vector<std::string> forward;
         if (opts.deep_link) forward.push_back(*opts.deep_link);
         if (opts.enable_tun) forward.push_back("--enable-tun");
@@ -185,9 +191,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bridge.post_to_ui = [&app](std::function<void()> task) {
         app.platform().post_to_foreground(std::move(task));
     };
-    bridge.apply_vm = [&app, &handle](const WorkbenchState& next_vm) {
+    bridge.apply_vm = [&app, &handle](WorkbenchState&& next_vm) {
         handle.update(app, [&](WorkbenchView& view, cgui::Window& w, cgui::Context<WorkbenchView>& cx) {
-            view.set_vm(next_vm);
+            view.set_vm(std::move(next_vm));
             cx.notify();
             w.refresh();
         });
@@ -262,7 +268,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
     };
 
-    auto session = std::make_unique<SessionController>(opts, std::move(bridge));
+    auto session = std::make_unique<SessionController>(opts, std::move(bridge), make_win32_platform_host());
     WorkbenchState init_vm = session->initial_vm();
     WorkbenchCallbacks cbs = session->make_callbacks();
 
@@ -279,6 +285,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     win_opts.app_user_model_id = "cclash.desktop";
     win_opts.renderer = cgui::RendererBackend::Auto;
 
+    auto cycle_sidebar = cbs.on_cycle_sidebar;
+    auto nav_back = cbs.on_nav_back;
+    auto nav_forward = cbs.on_nav_forward;
     handle = app.open_window<WorkbenchView>(
         win_opts,
         [init_vm = std::move(init_vm), cbs = std::move(cbs)](cgui::Window&, cgui::Context<WorkbenchView>&) mutable {
@@ -294,18 +303,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     configure_window_chrome(
         *win_ptr,
-        [&session]() {
-            if (auto cb = session->make_callbacks().on_cycle_sidebar) cb();
-        },
+        std::move(cycle_sidebar),
         [&session]() -> bool {
             return session->should_close_window();
         },
-        [&session]() {
-            if (auto cb = session->make_callbacks().on_nav_back) cb();
-        },
-        [&session]() {
-            if (auto cb = session->make_callbacks().on_nav_forward) cb();
-        },
+        std::move(nav_back),
+        std::move(nav_forward),
         [&app, &handle]() {
             handle.update(app, [](WorkbenchView& view, cgui::Window& w, cgui::Context<WorkbenchView>& cx) {
                 toggle_command_palette(view.handles(), w);
@@ -313,7 +316,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 w.refresh();
             });
         },
-        [&app, &handle, &session]() -> bool {
+        [&app, &handle]() -> bool {
             bool handled = false;
             handle.update(app, [&](WorkbenchView& view, cgui::Window& w, cgui::Context<WorkbenchView>& cx) {
                 if (is_command_palette_open(view.handles())) {
@@ -322,13 +325,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     w.refresh();
                     handled = true;
                 } else if (view.vm().context_menu.kind != UiContextMenuKind::None) {
-                    if (auto cb = session->make_callbacks().on_close_context_menu) cb();
+                    view.callbacks().on_close_context_menu();
                     handled = true;
                 } else if (view.vm().modal.kind != UiModalKind::None) {
-                    if (view.vm().modal.kind == UiModalKind::LanQrTransfer) {
-                        if (auto cb = session->make_callbacks().on_stop_lan_qr_transfer) cb();
-                    }
-                    if (auto cb = session->make_callbacks().on_close_modal) cb();
+                    view.callbacks().on_close_modal();
                     handled = true;
                 }
             });
@@ -336,12 +336,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         });
 
     if (!opts.isolated) {
-        (void)single_instance.start([&session](const std::vector<std::string>& forwarded) {
+        auto listening = single_instance.start([&session](const std::vector<std::string>& forwarded) {
             session->handle_forwarded_args(forwarded);
         });
+        if (!listening) return 1;
     }
 
     session->start(hwnd_ptr);
+    startup_lock.reset();
 
     if (opts.capture_png) {
         const auto capture_path = *opts.capture_png;
@@ -365,7 +367,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     app.run();
 
-    single_instance.stop();
     session->shutdown();
+    single_instance.stop();
     return 0;
 }

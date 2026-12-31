@@ -19,7 +19,9 @@ import androidx.annotation.Keep
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -257,9 +259,18 @@ object PlatformHostBridge {
             val mediaType = (contentTypeHeader ?: "application/octet-stream").toMediaTypeOrNull()
             val reqBody = when (upper) {
                 "GET", "HEAD" -> null
-                "DELETE" -> if (bodyBytes != null && bodyBytes.isNotEmpty()) bodyBytes.toRequestBody(mediaType) else null
-                "POST", "PUT", "PATCH", "PROPPATCH", "REPORT" -> (bodyBytes ?: ByteArray(0)).toRequestBody(mediaType)
-                "PROPFIND", "MKCOL" -> if (bodyBytes != null && bodyBytes.isNotEmpty()) bodyBytes.toRequestBody(mediaType) else null
+                // A lost response does not mean a conditional WebDAV write failed.
+                // Leave the next revision check to the sync operation.
+                "PUT" -> object : RequestBody() {
+                    private val bytes = bodyBytes ?: ByteArray(0)
+                    override fun contentType() = mediaType
+                    override fun contentLength() = bytes.size.toLong()
+                    override fun isOneShot() = true
+                    override fun writeTo(sink: BufferedSink) {
+                        sink.write(bytes)
+                    }
+                }
+                "POST", "PATCH", "PROPPATCH", "REPORT" -> (bodyBytes ?: ByteArray(0)).toRequestBody(mediaType)
                 else -> if (bodyBytes != null && bodyBytes.isNotEmpty()) bodyBytes.toRequestBody(mediaType) else null
             }
             reqBuilder.method(upper, reqBody)

@@ -67,9 +67,7 @@ public:
     [[nodiscard]] bool on_back_pressed();
     void on_system_dark_changed(bool is_dark);
 
-    void set_mobile_preferences(int accent, bool sort_by_delay, bool hide_timeout, bool battery_exempt);
-    void refresh_connections();
-    void on_update_progress(int percent);
+    void set_mobile_preferences(int accent, bool battery_exempt);
 
     void on_vpn_state_changed(
         bool running,
@@ -77,12 +75,6 @@ public:
         std::string secret,
         std::string core_version);
     void on_vpn_log(std::string level_str, std::string message);
-    void on_traffic_tick(
-        std::uint64_t upload_bps,
-        std::uint64_t download_bps,
-        std::uint64_t total_dl,
-        std::uint64_t total_ul,
-        std::uint32_t conn_count);
     void on_per_app_result(int mode_int, std::string packages_json);
     void on_text_prompt_result(std::string prompt_id, std::string value);
     void on_local_yaml_imported(std::string name, std::string yaml_content);
@@ -93,7 +85,6 @@ public:
     void select_tab(int tab_index);
 
     [[nodiscard]] std::string renderer_backend_name() const;
-    [[nodiscard]] std::string active_node_display_name() const;
 
 private:
     struct Impl;

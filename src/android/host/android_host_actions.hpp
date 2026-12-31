@@ -22,20 +22,20 @@ struct AndroidAppBadge {
 
 struct AndroidHostActions {
     std::function<std::expected<domain::KernelRunningInfo, std::string>(
-        const std::filesystem::path& data_dir,
+        bool replacing,
+        bool force_reconnect,
         const std::filesystem::path& runtime_yaml_path,
         std::string_view controller_addr,
         std::string_view secret,
         const domain::AppSettings& settings)>
         start_vpn;
-    std::function<void()> stop_vpn;
-    std::function<std::expected<void, std::string>(const std::filesystem::path& runtime_yaml_path)> reload_vpn;
-    std::function<bool()> is_vpn_running;
+    std::function<std::expected<void, std::string>(std::string_view secret)> stop_vpn;
     std::function<void(
         std::uint64_t download_bps,
         std::uint64_t upload_bps,
         std::uint32_t conn_count,
-        std::string_view active_node)>
+        std::string_view active_node,
+        std::int32_t node_delay_ms)>
         update_vpn_notification;
     std::function<void(int mode, std::string_view packages_json)> open_per_app_picker;
     std::function<void(

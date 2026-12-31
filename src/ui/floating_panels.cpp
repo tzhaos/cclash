@@ -68,13 +68,12 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
     const auto& p = ctx.p;
     auto& window = ctx.window;
     const float panel_w = ctx.panel_w;
-    const auto& close_panel = ctx.close_panel;
     auto& body = ctx.body;
     auto& footer_left = ctx.footer_left;
     auto& footer_right = ctx.footer_right;
 
     const std::array<std::string_view, 2> tab_lbls{
-        tr("链接与本地", "URL & File"),
+        tr("链接或文件", "URL or File"),
         tr("其他 Clash 软件", "Other Clash Apps"),
     };
     const float tab_w = (panel_w - 40.0f - 8.0f) * 0.5f;
@@ -85,6 +84,7 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
         }));
 
     if (vm.import_tab == 0u) {
+        const bool has_url = !domain::trim_sv(handles.modal_primary.read(ctx.app).value()).empty();
         body.child(TextInput{"modal-url", handles.modal_primary}
                        .placeholder(std::string{tr("https://... · clash:// · Base64 节点串")})
                        .h(px(36.0f)));
@@ -106,8 +106,7 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
                 .border_1()
                 .border_color(p.card_border)
                 .cursor_pointer()
-                .on_click([cb = cbs.on_import_local_file, close_panel](const ClickEvent&, Window&, App&) {
-                    close_panel();
+                .on_click([cb = cbs.on_import_local_file](const ClickEvent&, Window&, App&) {
                     if (cb) cb();
                 })
                 .child(render_icon(UiIcon::Folder, p.text_secondary, 14.0f))
@@ -123,14 +122,12 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
                 .px(px(20.0f))
                 .rounded(px(7.0f))
                 .bg(p.accent)
-                .cursor_pointer()
-                .on_click([p_ent = handles.modal_primary, s_ent = handles.modal_secondary,
-                           on_imp = cbs.on_import_profile, close_panel](
-                              const ClickEvent&, Window&, App& a) {
-                    const std::string url = p_ent.valid() ? p_ent.read(a).value() : std::string{};
-                    const std::string nm = s_ent.valid() ? s_ent.read(a).value() : std::string{};
-                    close_panel();
-                    if (on_imp) on_imp(url, nm);
+                .opacity(has_url ? 1.0f : 0.5f)
+                .when(has_url, [&](auto& d) {
+                    d.cursor_pointer().on_click([url = handles.modal_primary, name = handles.modal_secondary,
+                                                  cb = cbs.on_import_profile](const ClickEvent&, Window&, App& a) {
+                        if (cb) cb(url.read(a).value(), name.read(a).value());
+                    });
                 })
                 .child(text(tr("导入")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
     } else {
@@ -232,9 +229,10 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
                                .no_wrap())
                     .child(div()
                                .id("modal-ext-rescan")
-                               .cursor_pointer()
-                               .on_click([cb = cbs.on_consent_scan_external_clash](const ClickEvent&, Window&, App&) {
-                                   if (cb) cb();
+                               .when(!vm.external_scan_busy, [&](auto& d) {
+                                   d.cursor_pointer().on_click([cb = cbs.on_consent_scan_external_clash](const ClickEvent&, Window&, App&) {
+                                       if (cb) cb();
+                                   });
                                })
                                .child(text(tr("重新查找", "Rescan"))
                                           .size(px(11.5f))
@@ -254,6 +252,7 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
                                 .border_color(p.card_border)
                                 .overflow_y_scroll()
                                 .track_scroll(handles.ext_import_scroll);
+            bool has_selection = false;
             if (vm.external_scan_busy) {
                 list_box.child(div()
                                    .flex()
@@ -275,6 +274,7 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
             } else {
                 for (std::size_t i = 0; i < vm.external_profiles.size(); ++i) {
                     const auto& item = vm.external_profiles[i];
+                    has_selection |= item.selected && !item.already_exists;
                     auto erow = div()
                                     .id(ElementId::indexed("modal-ext-row", i))
                                     .flex()
@@ -286,11 +286,13 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
                                     .px(px(12.0f))
                                     .gap(px(10.0f))
                                     .flex_shrink_0()
-                                    .cursor_pointer()
-                                    .hover([hv = p.subtle.with_alpha(0.5f)](auto& s) { s.bg(hv); })
-                                    .on_click([id = item.id, next = !item.selected, cb = cbs.on_toggle_external_profile_select](
-                                                  const ClickEvent&, Window&, App&) {
-                                        if (cb) cb(id, next);
+                                    .when(!item.already_exists, [&](auto& d) {
+                                        d.cursor_pointer()
+                                            .hover([hv = p.subtle.with_alpha(0.5f)](auto& s) { s.bg(hv); })
+                                            .on_click([id = item.id, next = !item.selected, cb = cbs.on_toggle_external_profile_select](
+                                                          const ClickEvent&, Window&, App&) {
+                                                if (cb) cb(id, next);
+                                            });
                                     });
                     if (i > 0) erow.border_t_1().border_color(p.divider);
                     erow.child(div()
@@ -356,10 +358,12 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
                            .bg(p.subtle)
                            .border_1()
                            .border_color(p.card_border)
-                           .cursor_pointer()
-                           .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
-                           .on_click([cb = cbs.on_pick_external_clash_dir](const ClickEvent&, Window&, App&) {
-                               if (cb) cb();
+                           .when(!vm.external_scan_busy, [&](auto& d) {
+                               d.cursor_pointer()
+                                   .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
+                                   .on_click([cb = cbs.on_pick_external_clash_dir](const ClickEvent&, Window&, App&) {
+                                       if (cb) cb();
+                                   });
                            })
                            .child(render_icon(UiIcon::Folder, p.text_secondary, 13.5f))
                            .child(text(tr("选择目录...", "Choose Folder...")).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()));
@@ -374,11 +378,11 @@ CCLASH_NOINLINE void build_import_panel(FloatingPanelCtx& ctx) {
                     .px(px(20.0f))
                     .rounded(px(7.0f))
                     .bg(p.accent)
-                    .cursor_pointer()
-                    .on_click([cb = cbs.on_confirm_import_external_profiles, close_panel](
-                                  const ClickEvent&, Window&, App&) {
-                        close_panel();
-                        if (cb) cb();
+                    .opacity(has_selection ? 1.0f : 0.5f)
+                    .when(has_selection, [&](auto& d) {
+                        d.cursor_pointer().on_click([cb = cbs.on_confirm_import_external_profiles](const ClickEvent&, Window&, App&) {
+                            if (cb) cb();
+                        });
                     })
                     .child(text(tr("导入")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
         }
@@ -514,7 +518,6 @@ CCLASH_NOINLINE void build_yaml_override_panel(FloatingPanelCtx& ctx) {
     const auto& cbs = ctx.cbs;
     auto& handles = ctx.handles;
     const auto& p = ctx.p;
-    const auto& close_panel = ctx.close_panel;
     auto& body = ctx.body;
     auto& footer_right = ctx.footer_right;
 
@@ -533,10 +536,9 @@ CCLASH_NOINLINE void build_yaml_override_panel(FloatingPanelCtx& ctx) {
             .rounded(px(7.0f))
             .bg(p.accent)
             .cursor_pointer()
-            .on_click([y_ent = handles.yaml_override_input, on_save = cbs.on_save_yaml_override, close_panel](
+            .on_click([y_ent = handles.yaml_override_input, on_save = cbs.on_save_yaml_override](
                           const ClickEvent&, Window&, App& a) {
                 const std::string val = y_ent.valid() ? y_ent.read(a).value() : std::string{};
-                close_panel();
                 if (on_save) on_save(val);
             })
             .child(text(tr("保存")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
@@ -963,7 +965,6 @@ CCLASH_NOINLINE void build_webdav_panel(FloatingPanelCtx& ctx) {
     auto& handles = ctx.handles;
     const auto& p = ctx.p;
     const auto& m = ctx.m;
-    const auto& close_panel = ctx.close_panel;
     auto& body = ctx.body;
     auto& footer_left = ctx.footer_left;
     auto& footer_right = ctx.footer_right;
@@ -1048,11 +1049,10 @@ CCLASH_NOINLINE void build_webdav_panel(FloatingPanelCtx& ctx) {
             .bg(p.accent)
             .cursor_pointer()
             .on_click([p_ent = handles.modal_primary, s_ent = handles.modal_secondary, t_ent = handles.modal_tertiary,
-                       on_save = cbs.on_save_webdav_config, close_panel](const ClickEvent&, Window&, App& a) {
+                       on_save = cbs.on_save_webdav_config](const ClickEvent&, Window&, App& a) {
                 const std::string url = p_ent.valid() ? p_ent.read(a).value() : std::string{};
                 const std::string user = s_ent.valid() ? s_ent.read(a).value() : std::string{};
                 const std::string pass = t_ent.valid() ? t_ent.read(a).value() : std::string{};
-                close_panel();
                 if (on_save) on_save(url, user, pass);
             })
             .child(text(tr("保存")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
@@ -1257,14 +1257,13 @@ CCLASH_NOINLINE void build_app_update_panel(FloatingPanelCtx& ctx) {
     else if (vm.settings.last_update_info.has_value()) info_ptr = &*vm.settings.last_update_info;
 
     const std::string cur_ver = std::format("v{}", engine::kAppVersion);
-    const std::string new_ver = (info_ptr && !info_ptr->version.empty())
-                                    ? std::format("v{}", info_ptr->version)
-                                    : cur_ver;
     std::string meta_str;
-    if (info_ptr && info_ptr->asset_size > 0) {
-        meta_str = domain::format_bytes(info_ptr->asset_size) + " · ";
+    if (info_ptr) {
+        if (info_ptr->asset_size > 0) {
+            meta_str = domain::format_bytes(info_ptr->asset_size) + " · ";
+        }
+        meta_str += ready_st ? tr("已校验", "Verified") : std::string_view{"SHA-256"};
     }
-    meta_str += ready_st ? std::string(tr("已校验", "Verified")) : std::string("SHA-256");
 
     // Version transition header row: v0.1.2 -> [v0.1.3]    36.1 MB · SHA-256
     body.child(
@@ -1280,8 +1279,11 @@ CCLASH_NOINLINE void build_app_update_panel(FloatingPanelCtx& ctx) {
                        .items_center()
                        .gap(px(8.0f))
                        .child(text(cur_ver).size(px(12.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())
-                       .child(render_icon(UiIcon::ArrowRight, p.muted, 13.0f))
-                       .child(status_pill(new_ver, p.accent_soft, p.accent, p.accent_border, p, false, 22.0f, 8.0f, 6.0f, 12.0f)))
+                       .when(info_ptr && !info_ptr->version.empty(), [&](auto& d) {
+                           d.child(render_icon(UiIcon::ArrowRight, p.muted, 13.0f))
+                            .child(status_pill(std::format("v{}", info_ptr->version), p.accent_soft, p.accent,
+                                               p.accent_border, p, false, 22.0f, 8.0f, 6.0f, 12.0f));
+                       }))
             .child(text(meta_str).size(px(11.5f)).color(p.muted).no_wrap()));
 
     // Scrollable Release Notes box
@@ -1301,7 +1303,7 @@ CCLASH_NOINLINE void build_app_update_panel(FloatingPanelCtx& ctx) {
                          .overflow_y_scroll()
                          .track_scroll(handles.update_notes_scroll);
 
-    std::vector<std::string> note_lines;
+    std::vector<std::string_view> note_lines;
     if (info_ptr && !info_ptr->notes.empty()) {
         std::string_view sv = info_ptr->notes;
         std::size_t pos = 0;
@@ -1326,9 +1328,9 @@ CCLASH_NOINLINE void build_app_update_panel(FloatingPanelCtx& ctx) {
         }
     }
     if (note_lines.empty()) {
-        note_lines.emplace_back(tr("包含性能优化与问题修复", "Includes performance improvements and bug fixes"));
+        notes_box.child(text(tr("暂无更新说明", "No release notes available")).size(px(12.0f)).color(p.muted));
     }
-    for (std::size_t i = 0; i < note_lines.size(); ++i) {
+    for (const auto line : note_lines) {
         notes_box.child(
             div()
                 .flex()
@@ -1343,7 +1345,7 @@ CCLASH_NOINLINE void build_app_update_panel(FloatingPanelCtx& ctx) {
                            .flex_shrink_0()
                            .rounded_full()
                            .bg(p.muted))
-                .child(text(note_lines[i]).size(px(12.0f)).color(p.text_secondary)));
+                .child(text(line).size(px(12.0f)).color(p.text_secondary)));
     }
     body.child(std::move(notes_box));
 
@@ -1688,8 +1690,7 @@ cgui::AnyElement render_floating_panel(
         handles.panel_pos_y = std::clamp(handles.panel_pos_y, min_y, max_y);
     }
 
-    auto close_panel = [is_lan_qr, stop_qr = cbs.on_stop_lan_qr_transfer, cb = cbs.on_close_modal]() {
-        if (is_lan_qr && stop_qr) stop_qr();
+    auto close_panel = [cb = cbs.on_close_modal]() {
         if (cb) cb();
     };
 

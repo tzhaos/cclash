@@ -257,7 +257,7 @@ void build_logs_segment(
 
     std::vector<const ui::UiLogRow*> visible;
     for (const auto& row : vm.logs) {
-        if (ctx.logs_filter >= 0 && static_cast<int>(row.level) != ctx.logs_filter) continue;
+        if (vm.log_filter && row.level != *vm.log_filter) continue;
         if (!vm.logs_search.empty() &&
             !domain::icontains(row.payload, vm.logs_search) && !domain::icontains(row.timestamp, vm.logs_search)) continue;
         visible.push_back(&row);
@@ -298,34 +298,26 @@ void build_logs_segment(
 
     dock.flex_col().gap(px(6.0f));
     auto flt_row = div().flex().flex_row().items_center().gap(px(5.0f)).w_full();
-    struct LvlOpt { int fval; std::optional<domain::LogLevel> lv; std::string_view lbl; };
+    struct LvlOpt { std::optional<domain::LogLevel> level; std::string_view label; };
     const std::array<LvlOpt, 4> opts{{
-        {-1, std::nullopt, tr("全部")}, {1, domain::LogLevel::Info, tr("信息")},
-        {2, domain::LogLevel::Warning, tr("警告")}, {3, domain::LogLevel::Error, tr("错误")},
+        {std::nullopt, tr("全部")}, {domain::LogLevel::Info, tr("信息")},
+        {domain::LogLevel::Warning, tr("警告")}, {domain::LogLevel::Error, tr("错误")},
     }};
     for (std::size_t i = 0; i < opts.size(); ++i) {
         flt_row.child(chip_pill(
-            "log_lvl", static_cast<std::uint64_t>(i), opts[i].lbl, ctx.logs_filter == opts[i].fval, p,
-            [fv = opts[i].fval, lv = opts[i].lv, cb = cbs.on_set_log_filter, &ctx]() {
-                ctx.logs_filter = fv;
-                if (cb) cb(lv);
-                if (ctx.request_render) ctx.request_render();
-            }));
+            "log_lvl", i, opts[i].label, vm.log_filter == opts[i].level, p,
+            [level = opts[i].level, cb = cbs.on_set_log_filter]() { cb(level); }));
     }
     dock.child(std::move(flt_row));
 
     auto act_row = div().flex().flex_row().items_center().justify_between().gap(px(6.0f)).w_full();
     auto act_l = div().flex().flex_row().items_center().gap(px(6.0f));
     act_l.child(pill_button(
-        "log_pause_btn", 0, ctx.logs_paused ? tr("继续") : tr("暂停"),
-        ctx.logs_paused ? p.warn_bg : p.subtle, ctx.logs_paused ? p.warn : p.text,
-        ctx.logs_paused ? p.warning_border : p.card_border,
-        [cb = cbs.on_toggle_logs_paused, &ctx]() {
-            ctx.logs_paused = !ctx.logs_paused;
-            if (cb) cb(ctx.logs_paused);
-            if (ctx.request_render) ctx.request_render();
-        },
-        ctx.logs_paused ? ui::UiIcon::Play : ui::UiIcon::Pause, 32.0f));
+        "log_pause_btn", 0, vm.logs_paused ? tr("继续") : tr("暂停"),
+        vm.logs_paused ? p.warn_bg : p.subtle, vm.logs_paused ? p.warn : p.text,
+        vm.logs_paused ? p.warning_border : p.card_border,
+        [cb = cbs.on_toggle_logs_paused, paused = vm.logs_paused]() { cb(!paused); },
+        vm.logs_paused ? ui::UiIcon::Play : ui::UiIcon::Pause, 32.0f));
     act_l.child(pill_button(
         "log_search_btn", 1, vm.logs_search.empty() ? tr("搜索...") : std::string_view{vm.logs_search},
         vm.logs_search.empty() ? p.subtle : p.accent_soft, vm.logs_search.empty() ? p.text_secondary : p.accent,
@@ -368,10 +360,11 @@ AnyElement render_diagnostics_subpage(
                        .flex().flex_1().items_center().justify_center().h(px(30.0f)).rounded(px(8.0f))
                        .bg(active ? p.card : hsla(0.0f, 0.0f, 0.0f, 0.0f))
                        .on_click([i, cb = cbs.on_diag_set_tab, &ctx](const ClickEvent&, Window&, App&) {
+                           const auto previous = ctx.workbench_tab();
                            ctx.active_diag_segment = i;
-                           if (cb && i < 2) cb(i == 1 ? domain::DiagnosticsTab::Websites : domain::DiagnosticsTab::Link);
+                           if (i < 2) cb(i == 1 ? domain::DiagnosticsTab::Websites : domain::DiagnosticsTab::Link);
                            ctx.router.reset_active_scroll();
-                           if (ctx.request_render) ctx.request_render();
+                           ctx.update_route(previous);
                        });
         if (active) btn.border_1().border_color(p.card_border);
         btn.child(text(std::string{seg_labels[static_cast<std::size_t>(i)]}).size(px(12.0f))

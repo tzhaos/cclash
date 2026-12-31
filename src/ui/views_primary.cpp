@@ -1,5 +1,6 @@
 #include "cclash/domain/text.hpp"
 #include "cclash/domain/i18n.hpp"
+#include "cclash/ui/node_list.hpp"
 #include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -27,8 +29,27 @@ using cclash::i18n::tr;
 
 namespace {
 
-bool is_hidden_group_name(std::string_view name) noexcept {
-    return name == "固定地区" || name.starts_with("__cclash_");
+cgui::AnyElement starting_indicator(const UiPalette& p) {
+    using namespace cgui;
+    return into_any_element(div()
+        .flex().flex_row().items_center().justify_center().gap(px(8.0f))
+        .w_full().h(px(72.0f)).rounded(px(14.0f)).bg(p.card).border_1().border_color(p.card_border)
+        .child(cclash_spinner("core-starting", 15.0f, 1.8f, p.accent))
+        .child(text(tr("内核启动中", "Starting core")).size(px(13.0f)).color(p.text)));
+}
+
+cgui::AnyElement start_core_button(const WorkbenchCallbacks& cbs, const UiPalette& p) {
+    using namespace cgui;
+    return into_any_element(div()
+        .id("ov-start-core")
+        .flex().items_center().justify_center()
+        .h(px(32.0f)).px(px(14.0f)).rounded(px(8.0f)).bg(p.accent)
+        .cursor_pointer()
+        .on_click([cb = cbs.on_start_core](const ClickEvent&, Window&, App&) {
+            if (cb) cb();
+        })
+        .child(text(tr("启动内核", "Start Core"))
+                   .size(px(12.0f)).weight(FontWeight::SemiBold).color(p.on_accent).no_wrap()));
 }
 
 std::string region_chip_label(std::string_view code) {
@@ -137,7 +158,9 @@ cgui::AnyElement render_overview_view(
     const bool is_quota_dead = vm.active_profile_health.is_quota_or_time_dead();
 
     AnyElement top_bar_card;
-    if (is_sub_alert) {
+    if (core_starting(vm)) {
+        top_bar_card = starting_indicator(p);
+    } else if (is_sub_alert) {
         std::string_view prefix = tr("流量已用尽", "Quota Exhausted");
         if (health_kind == domain::ProfileHealthKind::Expired) prefix = tr("订阅已到期", "Subscription Expired");
         else if (health_kind == domain::ProfileHealthKind::UrlInvalid) prefix = tr("订阅地址失效", "Subscription URL Invalid");
@@ -307,7 +330,6 @@ cgui::AnyElement render_overview_view(
                               [dot_col](auto& d, float alpha) { d.bg(dot_col.with_alpha(alpha)); }))
                 : into_any_element(std::move(status_badge_dot));
 
-        const std::string active_node_disp = domain::normalize_china_display_name(vm.exit_node_name);
         auto node_link =
             div()
                 .id("ov-active-node-jump")
@@ -321,7 +343,7 @@ cgui::AnyElement render_overview_view(
                     if (cb) cb(UiTab::Nodes);
                 })
                 .child(region_flag(vm.exit_region_code, p, 18.0f, 13.0f))
-                .child(text(active_node_disp)
+                .child(text(vm.exit_node_name)
                            .size(px(14.5f))
                            .weight(FontWeight::SemiBold)
                            .color(p.text)
@@ -341,27 +363,7 @@ cgui::AnyElement render_overview_view(
                 .items_center()
                 .gap(px(14.0f))
                 .flex_shrink_0();
-        if (!vm.core_running) {
-            right_controls.child(
-                div()
-                    .id("ov-start-core")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(32.0f))
-                    .px(px(14.0f))
-                    .rounded(px(8.0f))
-                    .bg(p.accent)
-                    .cursor_pointer()
-                    .on_click([cb = cbs.on_start_core](const ClickEvent&, Window&, App&) {
-                        if (cb) cb();
-                    })
-                    .child(text(tr("启动内核", "Start Core"))
-                               .size(px(12.0f))
-                               .weight(FontWeight::SemiBold)
-                               .color(p.on_accent)
-                               .no_wrap()));
-        }
+        if (!vm.core_running) right_controls.child(start_core_button(cbs, p));
         right_controls
             .child(div()
                        .id("ov-pill-sysproxy")
@@ -369,16 +371,19 @@ cgui::AnyElement render_overview_view(
                        .flex_row()
                        .items_center()
                        .gap(px(8.0f))
-                       .cursor_pointer()
-                       .on_click([on = vm.system_proxy, cb = cbs.on_toggle_system_proxy](const ClickEvent&, Window&, App&) {
-                           if (cb) cb(!on);
+                       .when(vm.core_running || vm.system_proxy, [&](auto& d) {
+                           d.cursor_pointer().on_click([on = vm.system_proxy, cb = cbs.on_toggle_system_proxy](
+                                                          const ClickEvent&, Window&, App&) {
+                               if (cb) cb(!on);
+                           });
                        })
                        .child(text(tr("系统代理", "System Proxy"))
                                   .size(px(12.5f))
                                   .weight(FontWeight::Medium)
                                   .color(p.text_secondary)
                                   .no_wrap())
-                       .child(cclash_toggle(window, "ov-sw-sys", vm.system_proxy, p, p.accent, cbs.on_toggle_system_proxy)))
+                       .child(cclash_toggle(window, "ov-sw-sys", vm.system_proxy, p, p.accent,
+                                            vm.core_running || vm.system_proxy ? cbs.on_toggle_system_proxy : nullptr)))
             .child(div()
                        .id("ov-pill-tun")
                        .flex()
@@ -426,7 +431,7 @@ cgui::AnyElement render_overview_view(
                                       .flex_col()
                                       .gap(px(3.0f))
                                       .min_w(px(0.0f))
-                                      .child(std::move(node_link))
+                                      .when(vm.core_running, [&](auto& d) { d.child(std::move(node_link)); })
                                       .child(text(takeover_status)
                                                  .size(px(12.0f))
                                                  .color(vm.core_running ? p.text_secondary : p.danger)
@@ -504,9 +509,9 @@ cgui::AnyElement render_overview_view(
                                              .color(p.text_secondary)
                                              .no_wrap())
                                   .child(render_icon(UiIcon::ChevronRight, p.muted, 13.0f))))
-            .child(render_sparkline(vm.traffic_history, vm.sparkline_peak_label, p, is_quota_dead));
+            .child(render_sparkline(vm.traffic_history, vm.sparkline_peak_label, p));
 
-    const float qfrac = is_quota_dead ? 1.0f : std::clamp(vm.active_profile_quota_fraction, 0.0f, 1.0f);
+    const float qfrac = std::clamp(vm.active_profile_quota_fraction, 0.0f, 1.0f);
     const float anim_qfrac = animate_float(window, "__ov_qfrac", qfrac, std::chrono::milliseconds{220});
     const bool is_warn_q = (health_kind == domain::ProfileHealthKind::Warning);
     const Hsla qbar_col = is_quota_dead ? p.danger : (is_warn_q ? p.warn : p.accent);
@@ -641,10 +646,13 @@ cgui::AnyElement render_overview_view(
                        .h(px(28.0f))
                        .px(px(10.0f))
                        .rounded(px(7.0f))
-                       .cursor_pointer()
-                       .hover([hv = p.subtle](auto& s) { s.bg(hv); })
-                       .on_click([cb = cbs.on_test_all_groups](const ClickEvent&, Window&, App&) {
-                           if (cb) cb();
+                       .opacity(core_ready(vm) && !vm.groups.empty() ? 1.0f : 0.45f)
+                       .when(core_ready(vm) && !vm.groups.empty() && !vm.speedtest_running, [&](auto& d) {
+                           d.cursor_pointer()
+                               .hover([hv = p.subtle](auto& s) { s.bg(hv); })
+                               .on_click([cb = cbs.on_test_all_groups](const ClickEvent&, Window&, App&) {
+                                   if (cb) cb();
+                               });
                        })
                        .child(vm.speedtest_running
                                   ? cclash_spinner("ov-spin-test", 13.0f, 1.8f, p.accent)
@@ -655,30 +663,20 @@ cgui::AnyElement render_overview_view(
                                   .color(vm.speedtest_running ? p.accent : p.text_secondary)
                                   .no_wrap()));
 
-    std::vector<const UiGroupItem*> visible_groups;
-    visible_groups.reserve(vm.groups.size());
-    for (const auto& g : vm.groups) {
-        if (!is_hidden_group_name(g.name)) visible_groups.push_back(&g);
-    }
-
     const std::size_t pg_cols = rl.columns(236.0f, 14.0f, 2, 4);
-    const std::size_t show_count = std::min<std::size_t>(visible_groups.size(), pg_cols * 2u);
+    const std::size_t show_count = core_ready(vm) ? std::min(vm.groups.size(), pg_cols * 2u) : 0u;
     std::vector<AnyElement> pg_cards;
     pg_cards.reserve(show_count);
-    for (std::size_t idx = 0; idx < show_count; ++idx) {
-        const auto& g = *visible_groups[idx];
+    for (const auto& g : vm.groups) {
+        if (pg_cards.size() == show_count) break;
         const std::string_view grp_disp = g.display_name.empty() ? std::string_view{g.name} : std::string_view{g.display_name};
-        const std::string now_disp = domain::normalize_china_display_name(g.now_node);
         const UiIcon grp_icon = resolve_group_icon(g.name, g.type);
 
-        const bool is_to = is_quota_dead || (g.now_delay_ms < 0);
-        auto delay_el = is_to
-                            ? text(tr("超时", "Timeout")).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.danger).no_wrap()
-                            : text(format_delay(g.now_delay_ms))
-                                  .size(px(12.0f))
-                                  .weight(FontWeight::SemiBold)
-                                  .color(latency_color(g.now_delay_ms, p))
-                                  .no_wrap();
+        auto delay_el = text(format_delay(g.now_delay_ms))
+                            .size(px(12.0f))
+                            .weight(FontWeight::SemiBold)
+                            .color(latency_color(g.now_delay_ms, p))
+                            .no_wrap();
 
         auto card =
             div()
@@ -731,7 +729,7 @@ cgui::AnyElement render_overview_view(
                                       .gap(px(7.0f))
                                       .min_w(px(0.0f))
                                       .child(region_flag(g.now_region_code, p, 18.0f, 13.0f))
-                                      .child(text(now_disp)
+                                      .child(text(g.now_node)
                                                  .size(px(12.5f))
                                                  .color(is_quota_dead ? p.muted : p.text_secondary)
                                                  .ellipsis()))
@@ -773,6 +771,12 @@ cgui::AnyElement render_nodes_view(
     using namespace cgui;
     using namespace cgui::kit;
 
+    if (core_starting(vm)) return starting_indicator(p);
+    if (!vm.core_running) {
+        if (!vm.has_profiles) return render_empty_profiles_state(cbs, p, 72.0f);
+        return into_any_element(div().flex().items_center().justify_center().size_full()
+                                    .child(start_core_button(cbs, p)));
+    }
     const Theme& t = cgui::kit::theme(app);
 
     const std::array<std::string_view, 3> mode_labels{
@@ -833,8 +837,8 @@ cgui::AnyElement render_nodes_view(
                                   .border_color(p.card_border)
                                   .cursor_pointer()
                                   .hover([hv = p.subtle](auto& s) { s.bg(hv); })
-                                  .on_click([cb = cbs.on_cycle_sort_mode](const ClickEvent&, Window&, App&) {
-                                      if (cb) cb();
+                                  .on_click([cb = cbs.on_set_sort_mode, mode = vm.sort_mode](const ClickEvent&, Window&, App&) {
+                                      if (cb) cb(next_sort_mode(mode));
                                   })
                                   .child(render_icon(UiIcon::SortUp, p.text_secondary, 13.5f))
                                   .child(text(sort_lbl).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap()))
@@ -866,12 +870,11 @@ cgui::AnyElement render_nodes_view(
                                   .px(px(14.0f))
                                   .rounded(px(8.0f))
                                   .bg(p.accent)
-                                  .cursor_pointer()
-                                  .on_click([grp = vm.selected_group, on_view = cbs.on_test_active_view,
-                                             on_grp = cbs.on_test_group_latency](
-                                                const ClickEvent&, Window&, App&) {
-                                      if (on_view) on_view();
-                                      else if (on_grp) on_grp(grp);
+                                  .opacity(vm.groups.empty() ? 0.45f : 1.0f)
+                                  .when(!vm.speedtest_running && !vm.groups.empty(), [&](auto& d) {
+                                      d.cursor_pointer().on_click([cb = cbs.on_test_active_view](const ClickEvent&, Window&, App&) {
+                                          if (cb) cb();
+                                      });
                                   })
                                   .child(vm.speedtest_running
                                              ? cclash_spinner("nodes-spin-btn", 12.5f, 1.8f, p.on_accent)
@@ -887,13 +890,6 @@ cgui::AnyElement render_nodes_view(
                                                   .color(p.on_accent)
                                                   .no_wrap());
                                   })));
-
-    // Real subscription groups only (NEVER display 固定地区 in group list)
-    std::vector<const UiGroupItem*> real_groups;
-    real_groups.reserve(vm.groups.size());
-    for (const auto& g : vm.groups) {
-        if (!is_hidden_group_name(g.name)) real_groups.push_back(&g);
-    }
 
     const float rail_w = std::clamp(rl.viewport_w * 0.175f, 160.0f, 196.0f);
     auto rail = div()
@@ -913,17 +909,11 @@ cgui::AnyElement render_nodes_view(
                     .overflow_y_scroll()
                     .track_scroll(handles.nodes_rail_scroll);
 
-    const UiGroupItem* active_grp = real_groups.empty() ? nullptr : real_groups.front();
-    for (const auto* gp : real_groups) {
-        if (gp->name == vm.selected_group) {
-            active_grp = gp;
-            break;
-        }
-    }
-
-    for (std::size_t i = 0; i < real_groups.size(); ++i) {
-        const auto& g = *real_groups[i];
-        const bool sel = (active_grp == &g);
+    std::span<const UiNodeCard> all_nodes;
+    for (std::size_t i = 0; i < vm.groups.size(); ++i) {
+        const auto& g = vm.groups[i];
+        const bool sel = g.name == vm.selected_group;
+        if (sel) all_nodes = g.nodes;
         const UiIcon gic = resolve_group_icon(g.name, g.type);
         const std::string_view gdisp = g.display_name.empty() ? std::string_view{g.name} : std::string_view{g.display_name};
         const Hsla rbg = animate_color(
@@ -955,14 +945,9 @@ cgui::AnyElement render_nodes_view(
                            .ellipsis()));
     }
 
-    std::vector<UiNodeCard> all_nodes = active_grp ? active_grp->nodes : std::vector<UiNodeCard>{};
-    std::vector<std::string> reg_order;
-    ankerl::unordered_dense::map<std::string, std::size_t> reg_counts;
+    ankerl::unordered_dense::set<std::string_view> regions;
     for (const auto& n : all_nodes) {
-        if (n.region_code.empty()) continue;
-        auto [it, inserted] = reg_counts.try_emplace(n.region_code, 0u);
-        if (inserted) reg_order.push_back(n.region_code);
-        ++it->second;
+        if (!n.region_code.empty()) regions.insert(n.region_code);
     }
 
     // Top filter chips (China-prefixed region_display_name) + Right Independent Region Lock Pill
@@ -1003,8 +988,9 @@ cgui::AnyElement render_nodes_view(
     };
 
     pills_left.child(make_flt_pill("nodes-flt-all", std::string(tr("全部", "All")), {}, vm.region_filter.empty()));
-    for (const auto& code : reg_order) {
-        pills_left.child(make_flt_pill("nodes-flt-" + code, region_chip_label(code), code, vm.region_filter == code));
+    for (const auto code : regions) {
+        pills_left.child(make_flt_pill("nodes-flt-" + std::string(code), region_chip_label(code),
+                                       std::string(code), vm.region_filter == code));
     }
 
     const bool lock_enabled = (vm.settings.region_lock_scope != domain::RegionLockScope::Off);
@@ -1058,52 +1044,19 @@ cgui::AnyElement render_nodes_view(
             .child(std::move(pills_left))
             .child(std::move(lock_pill));
 
-    // Filter + Sort nodes
-    std::string q = vm.nodes_search;
-    if (q.empty() && handles.nodes_search.valid()) {
-        q = handles.nodes_search.read(app).value();
-    }
+    const auto filtered = visible_nodes(all_nodes, vm, vm.nodes_search);
 
-    std::vector<UiNodeCard> filtered;
-    filtered.reserve(all_nodes.size());
-    for (const auto& n : all_nodes) {
-        if (!vm.region_filter.empty() && n.region_code != vm.region_filter) continue;
-        if (vm.hide_timeout_nodes && n.delay_ms < 0) continue;
-        if (!q.empty()) {
-            const std::string disp = domain::normalize_china_display_name(n.display_name.empty() ? n.name : n.display_name);
-            if (!domain::icontains(disp, q) &&
-                !domain::icontains(n.name, q) &&
-                !domain::icontains(n.protocol, q) &&
-                !domain::icontains(n.region_code, q)) {
-                continue;
-            }
-        }
-        filtered.push_back(n);
-    }
-
-    if (vm.sort_mode == domain::SortMode::Latency) {
-        std::stable_sort(filtered.begin(), filtered.end(), [](const UiNodeCard& a, const UiNodeCard& b) {
-            const auto rank = [](std::int32_t d) { return (d > 0) ? d : (d == 0 ? 90000 : 99999); };
-            return rank(a.delay_ms) < rank(b.delay_ms);
-        });
-    } else if (vm.sort_mode == domain::SortMode::Name) {
-        std::stable_sort(filtered.begin(), filtered.end(), [](const UiNodeCard& a, const UiNodeCard& b) {
-            return a.display_name < b.display_name;
-        });
-    }
-
-    const std::string gname = active_grp ? active_grp->name : vm.selected_group;
+    const auto& gname = vm.selected_group;
     const auto grid_rl = cgui::kit::measure_responsive_layout(window, anim_sb_w + rail_w, 76.0f, 40.0f);
     const std::size_t node_cols = grid_rl.columns(178.0f, 12.0f, 2, 4);
     std::vector<AnyElement> node_cards;
     node_cards.reserve(filtered.size());
 
-    for (std::size_t idx = 0; idx < filtered.size(); ++idx) {
-        const auto& n = filtered[idx];
+    for (const auto* node : filtered) {
+        const auto& n = *node;
         const bool is_to = (n.delay_ms < 0);
-        const std::string shown_name = domain::normalize_china_display_name(n.display_name.empty() ? n.name : n.display_name);
-        const bool is_testing =
-            std::find(vm.testing_nodes.begin(), vm.testing_nodes.end(), n.name) != vm.testing_nodes.end();
+        const auto& shown_name = n.display_name.empty() ? n.name : n.display_name;
+        const bool is_testing = vm.testing_nodes.contains(n.name);
 
         auto top_row =
             div()
@@ -1128,24 +1081,22 @@ cgui::AnyElement render_nodes_view(
             top_row.child(render_icon(UiIcon::Check, p.accent, 14.0f));
         }
 
-        AnyElement delay_el;
+        auto delay_el = div()
+            .id(ElementId::from_string("nd-ping-" + n.name))
+            .on_click([nname = n.name, on_test = cbs.on_test_single_node, busy = is_testing || vm.speedtest_running](
+                          const ClickEvent& ev, Window&, App&) {
+                ev.stop_propagation();
+                if (!busy && on_test) on_test(nname);
+            });
         if (is_testing) {
-            delay_el = into_any_element(cclash_spinner("nd-spin-" + n.name, 12.0f, 1.7f, p.accent));
+            delay_el.child(cclash_spinner("nd-spin-" + n.name, 12.0f, 1.7f, p.accent));
         } else {
-            delay_el = into_any_element(
-                div()
-                    .id(ElementId::from_string("nd-ping-" + n.name))
-                    .cursor_pointer()
-                    .on_click([nname = n.name, on_test = cbs.on_test_single_node](
-                                  const ClickEvent& ev, Window&, App&) {
-                        ev.stop_propagation();
-                        if (on_test) on_test(nname);
-                    })
-                    .child(text(format_delay(n.delay_ms))
+            if (!vm.speedtest_running) delay_el.cursor_pointer();
+            delay_el.child(text(format_delay(n.delay_ms))
                                .size(px(11.5f))
                                .weight(FontWeight::SemiBold)
                                .color(latency_color(n.delay_ms, p))
-                               .no_wrap()));
+                               .no_wrap());
         }
 
         const Hsla card_bg = animate_color(
@@ -1224,24 +1175,6 @@ cgui::AnyElement render_nodes_view(
 
     // Independent Region Lock Popover (ART-WIN-03 right side — Dropdown Select Box)
     if (handles.region_lock_popover_open) {
-        struct LockRegionOpt {
-            std::string code;
-            std::size_t count = 0;
-        };
-        std::vector<LockRegionOpt> lock_regions;
-        if (!vm.sticky_regions.empty()) {
-            lock_regions.reserve(vm.sticky_regions.size());
-            for (const auto& [code, cnt] : vm.sticky_regions) {
-                lock_regions.push_back(LockRegionOpt{code, cnt});
-            }
-        } else {
-            lock_regions.reserve(reg_order.size());
-            for (const auto& code : reg_order) {
-                const auto it = reg_counts.find(code);
-                lock_regions.push_back(LockRegionOpt{code, it != reg_counts.end() ? it->second : 0u});
-            }
-        }
-
         auto trigger_left = div().flex().flex_row().items_center().gap(px(8.0f)).min_w(px(0.0f));
         if (lock_active) {
             trigger_left
@@ -1315,9 +1248,9 @@ cgui::AnyElement render_nodes_view(
                     .bg(!lock_active ? p.accent_soft : p.subtle.with_alpha(0.0f))
                     .cursor_pointer()
                     .when(lock_active, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
-                    .on_click([&handles, cb_scope = cbs.on_set_region_lock_scope](const ClickEvent& ev, Window& w, App&) {
+                    .on_click([&handles, cb = cbs.on_apply_region_lock](const ClickEvent& ev, Window& w, App&) {
                         ev.stop_propagation();
-                        if (cb_scope) cb_scope(domain::RegionLockScope::Off);
+                        if (cb) cb({.scope = domain::RegionLockScope::Off});
                         handles.region_lock_dropdown_open = false;
                         w.refresh();
                     })
@@ -1331,11 +1264,11 @@ cgui::AnyElement render_nodes_view(
             }
             dd_list.child(std::move(off_row));
 
-            for (const auto& opt : lock_regions) {
-                const bool is_cur = lock_active && domain::iequals(locked_code, opt.code);
+            for (const auto& [code, count] : vm.sticky_regions) {
+                const bool is_cur = lock_active && domain::iequals(locked_code, code);
                 auto row_right = div().flex().flex_row().items_center().gap(px(8.0f)).flex_shrink_0();
-                if (opt.count > 0u) {
-                    row_right.child(text(std::to_string(opt.count)).size(px(11.5f)).color(p.muted).no_wrap());
+                if (count > 0u) {
+                    row_right.child(text(std::to_string(count)).size(px(11.5f)).color(p.muted).no_wrap());
                 }
                 if (is_cur) {
                     row_right.child(render_icon(UiIcon::Check, p.accent, 13.0f));
@@ -1343,7 +1276,7 @@ cgui::AnyElement render_nodes_view(
 
                 dd_list.child(
                     div()
-                        .id("rlock-dd-" + opt.code)
+                        .id("rlock-dd-" + code)
                         .flex()
                         .flex_row()
                         .items_center()
@@ -1357,14 +1290,10 @@ cgui::AnyElement render_nodes_view(
                         .bg(is_cur ? p.accent_soft : p.subtle.with_alpha(0.0f))
                         .cursor_pointer()
                         .when(!is_cur, [hv = p.subtle](auto& d) { d.hover([hv](auto& s) { s.bg(hv); }); })
-                        .on_click([&handles, code = opt.code, lock_enabled,
-                                   cb_scope = cbs.on_set_region_lock_scope,
-                                   cb_pri = cbs.on_toggle_primary_region_lock,
-                                   cb_stk = cbs.on_set_sticky_target_region](const ClickEvent& ev, Window& w, App&) {
+                        .on_click([&handles, code, cb = cbs.on_apply_region_lock](
+                                      const ClickEvent& ev, Window& w, App&) {
                             ev.stop_propagation();
-                            if (!lock_enabled && cb_scope) cb_scope(domain::RegionLockScope::CurrentSubscription);
-                            if (cb_stk) cb_stk(code);
-                            if (cb_pri) cb_pri(code);
+                            if (cb) cb({.region = code});
                             handles.region_lock_dropdown_open = false;
                             w.refresh();
                         })
@@ -1374,8 +1303,8 @@ cgui::AnyElement render_nodes_view(
                                    .items_center()
                                    .gap(px(8.0f))
                                    .min_w(px(0.0f))
-                                   .child(region_flag(opt.code, p, 18.0f, 12.0f))
-                                   .child(text(region_chip_label(opt.code))
+                                   .child(region_flag(code, p, 18.0f, 12.0f))
+                                   .child(text(region_chip_label(code))
                                               .size(px(12.5f))
                                               .weight(is_cur ? FontWeight::SemiBold : FontWeight::Normal)
                                               .color(is_cur ? p.text : p.text_secondary)
@@ -1386,7 +1315,7 @@ cgui::AnyElement render_nodes_view(
         }
 
         const bool strict_block = (vm.settings.region_lock_exhausted == domain::RegionLockExhaustedPolicy::StrictBlock);
-        const float popover_top = (reg_order.size() > 5u) ? 80.0f : 48.0f;
+        const float popover_top = (regions.size() > 5u) ? 80.0f : 48.0f;
         right_wrap.child(
             div()
                 .id("nodes-region-lock-popover")
@@ -1432,11 +1361,9 @@ cgui::AnyElement render_nodes_view(
                                strict_block,
                                p,
                                p.accent,
-                               [cb = cbs.on_set_region_lock_exhausted](bool on) {
-                                   if (cb) {
-                                       cb(on ? domain::RegionLockExhaustedPolicy::StrictBlock
-                                             : domain::RegionLockExhaustedPolicy::FallbackOther);
-                                   }
+                               [cb = cbs.on_apply_region_lock](bool on) {
+                                   if (cb) cb({.exhausted = on ? domain::RegionLockExhaustedPolicy::StrictBlock
+                                                              : domain::RegionLockExhaustedPolicy::FallbackOther});
                                }))));
     }
 
@@ -1449,7 +1376,7 @@ cgui::AnyElement render_nodes_view(
     if (vm.speedtest_running && vm.speedtest_total > 0) {
         const float progress_frac =
             static_cast<float>(vm.speedtest_completed) /
-            static_cast<float>(std::max<std::uint32_t>(1u, vm.speedtest_total));
+            static_cast<float>(vm.speedtest_total);
         nodes_root.child(cclash_progress_bar(
             window, "nodes-speedtest-bar", progress_frac, 3.0f, p.accent_soft, p.accent, 0.0f));
     }

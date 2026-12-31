@@ -134,12 +134,13 @@ void run_cclash_pre_uninstall_cleanup() {
         (void)cclash::infra::stop_and_uninstall_tun_service();
     }
     const auto data_dir = cclash::infra::default_data_dir();
-    const auto st = cclash::engine::load_settings(data_dir);
-    (void)cclash::infra::clear_stale_loopback_proxy(st.mixed_port);
-    if (st.mixed_port != 7897) {
-        (void)cclash::infra::clear_stale_loopback_proxy(7897);
+    const auto runtime = cclash::engine::load_runtime_state(data_dir);
+    const auto port = runtime ? runtime->mixed_port : cclash::engine::load_settings(data_dir).mixed_port;
+    if (auto restored = cclash::infra::clear_stale_loopback_proxy(port); restored) {
+        (void)cclash::engine::clear_runtime_state(data_dir);
+    } else {
+        std::cerr << restored.error() << "\n";
     }
-    (void)cclash::engine::clear_runtime_state(data_dir);
     (void)cbase::set_autostart_enabled("cclash", false, {});
     (void)cbase::set_uri_scheme_registered("clash", "cclash URL", false, {});
     (void)cbase::set_uri_scheme_registered("mihomo", "cclash Mihomo URL", false, {});

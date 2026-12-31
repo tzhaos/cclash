@@ -33,15 +33,11 @@ using namespace cclash::domain;
 using cclash::i18n::tr;
 namespace w = cclash::android::ui_widgets;
 
-constexpr std::array<std::string_view, 5> kFingerprints{
-    "chrome", "firefox", "safari", "ios", "random",
-};
-
 std::string next_fingerprint(std::string_view current) {
-    for (std::size_t i = 0; i < kFingerprints.size(); ++i) {
-        if (kFingerprints[i] == current) return std::string{kFingerprints[(i + 1u) % kFingerprints.size()]};
+    for (std::size_t i = 0; i < kClientFingerprints.size(); ++i) {
+        if (kClientFingerprints[i] == current) return std::string{kClientFingerprints[(i + 1u) % kClientFingerprints.size()]};
     }
-    return std::string{kFingerprints[0]};
+    return std::string{kClientFingerprints[0]};
 }
 
 LogLevel next_log_level(LogLevel cur) noexcept {
@@ -100,7 +96,7 @@ AnyElement render_advanced_network_subpage(
 
     root.child(w::subpage_header(
         tr("高级设置", "Advanced Settings"), p, ctx.safe_top, [&ctx]() { ctx.navigate_back(); },
-        w::status_badge(s.kernel_version.empty() ? std::string("Mihomo v1.19.36") : s.kernel_version,
+        w::status_badge(s.kernel_version,
                         p.subtle, p.text_secondary, p.card_border)));
 
     auto& scroll = ctx.router.scroll_for(MobileRouter::route_key_for_subpage(SubPage::AdvancedNetwork));
@@ -115,16 +111,15 @@ AnyElement render_advanced_network_subpage(
     inner.child(w::section_title(tr("解析与同步", "DNS & Sync"), p));
     auto dns_sync_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
 
-    const std::string dns_sub = std::string{
-        vm.dns_page.enhanced_mode == DnsEnhancedMode::FakeIp ? "Fake-IP" : "Redir-Host"} +
-        " · " + std::string{tr("DoH 加密解析", "Encrypted DoH")};
+    const std::string_view dns_sub =
+        vm.dns_page.enhanced_mode == DnsEnhancedMode::FakeIp ? "Fake-IP" : "Redir-Host";
     dns_sync_card.child(w::setting_row(
         "adv_entry_dns", 0, tr("智能 DNS", "Smart DNS"), dns_sub, p,
         value_chevron(vm.dns_page.takeover_enabled ? tr("已启用", "On") : tr("关闭", "Off"),
                       vm.dns_page.takeover_enabled ? p.accent : p.muted, p),
         [&ctx]() { ctx.navigate_subpage(SubPage::Dns); }, false));
 
-    const std::string_view sync_val = vm.sync_page.connected ? tr("已连接", "Connected")
+    const std::string_view sync_val = vm.sync_page.connected ? tr("已同步", "Synced")
                                       : (vm.sync_page.configured ? tr("已配置", "Configured") : tr("未配置", "Off"));
     dns_sync_card.child(w::setting_row(
         "adv_entry_sync", 1, tr("WebDAV 同步", "WebDAV Sync"),
@@ -132,20 +127,14 @@ AnyElement render_advanced_network_subpage(
         value_chevron(sync_val, vm.sync_page.connected ? p.success : p.text_secondary, p),
         [&ctx]() { ctx.navigate_subpage(SubPage::Sync); }, true));
 
-    const std::string locked = !s.primary_locked_region.empty() ? s.primary_locked_region : s.sticky_target_region;
+    const std::string locked = s.region_lock_scope == RegionLockScope::Off ? std::string{} : s.primary_locked_region;
     dns_sync_card.child(w::setting_row(
         "adv_entry_rl", 2, tr("固定出口地区", "Fixed Exit Region"),
         tr("锁定地区并支持异常自动切换", "Pin exit country with automatic failover"), p,
         value_chevron(locked.empty() ? tr("未启用", "Off") : region_label(locked),
                       locked.empty() ? p.text_secondary : p.accent, p),
         [&ctx, &vm, locked]() {
-            RegionLockSheet rl{
-                locked,
-                vm.settings.region_lock_switch == RegionLockSwitchMode::AutoFastest ? 1 : 0,
-                vm.settings.region_lock_exhausted == RegionLockExhaustedPolicy::FallbackOther ? 1 : 0,
-                ctx.sort_nodes_by_delay,
-                ctx.hide_timeout_nodes,
-            };
+            RegionLockSheet rl{locked, vm.settings.region_lock_switch, vm.settings.region_lock_exhausted};
             ctx.router.open_sheet(std::move(rl));
             if (ctx.request_render) ctx.request_render();
         }, true));
@@ -155,8 +144,8 @@ AnyElement render_advanced_network_subpage(
     inner.child(w::section_title(tr("连接保护", "Connection Protection"), p));
     auto prot_card = w::card_box(p, 14.0f, 2.0f, 16.0f);
     prot_card.child(w::setting_row(
-        "adv_canary", 0, tr("防断网保护", "Anti-Disconnect Guard"),
-        tr("隧道异常时自动维持基础连通", "Protect connectivity on failure"), p,
+        "adv_canary", 0, tr("配置检查", "Check Configuration"),
+        tr("应用新配置前检查 YAML 格式", "Check YAML syntax before applying changes"), p,
         w::switch_toggle("adv_canary_sw", 0, s.preflight_canary_enabled, p, [&cbs, on = s.preflight_canary_enabled]() {
             if (cbs.on_set_preflight_canary) cbs.on_set_preflight_canary(!on);
         }), {}, false));
@@ -232,9 +221,9 @@ AnyElement render_advanced_network_subpage(
         p, w::switch_toggle("adv_ud_sw", 6, s.unified_delay, p, [&cbs, on = s.unified_delay]() {
             if (cbs.on_set_unified_delay) cbs.on_set_unified_delay(!on);
         })));
-    const std::string fp_cur = s.global_client_fingerprint.empty() ? "chrome" : s.global_client_fingerprint;
+    const auto& fp_cur = s.global_client_fingerprint;
     port_card.child(w::setting_row(
-        "adv_fp", 7, tr("uTLS 指纹"), tr("点击切换客户端 TLS 指纹", "Tap to cycle uTLS fingerprint"),
+        "adv_fp", 7, tr("默认 TLS 指纹", "Default TLS fingerprint"), tr("保留节点单独设置的指纹", "Keep explicit node fingerprints"),
         p, w::pill_button("adv_fp_btn", 0, fp_cur, p.accent_soft, p.accent, p.accent_border, [&cbs, fp_cur]() {
             if (cbs.on_set_client_fingerprint) cbs.on_set_client_fingerprint(next_fingerprint(fp_cur));
         }, std::nullopt, 28.0f)));
@@ -280,7 +269,7 @@ AnyElement render_advanced_network_subpage(
                               if (cbs.on_set_core_log_level) cbs.on_set_core_log_level(next_log_level(cur));
                           }, std::nullopt, 28.0f)));
     tun_card.child(w::setting_row(
-        "adv_geo", 2, tr("分流数据库"), s.geo_version,
+        "adv_geo", 2, tr("分流数据库"), s.geodata_status,
         p, w::pill_button("adv_geo_btn", 0, tr("更新"), p.accent_soft, p.accent, p.accent_border, [&cbs]() {
             if (cbs.on_update_geodata) cbs.on_update_geodata();
         }, ui::UiIcon::Refresh, 28.0f)));
@@ -306,22 +295,15 @@ AnyElement render_advanced_network_subpage(
                     .px(px(16.0f)).pt(px(10.0f)).pb(px(std::max(14.0f, ctx.safe_bottom + 8.0f)))
                     .bg(p.canvas).border_t_1().border_color(p.divider).flex_shrink_0();
     foot.child(wide_action_btn("adv_reset", 0, tr("恢复默认"), p.subtle, p.text, p.card_border, [&cbs]() {
-        if (cbs.on_set_mixed_port) cbs.on_set_mixed_port(7897);
-        if (cbs.on_set_allow_lan) cbs.on_set_allow_lan(false);
-        if (cbs.on_set_socks_port_enabled) cbs.on_set_socks_port_enabled(false);
-        if (cbs.on_set_http_port_enabled) cbs.on_set_http_port_enabled(false);
-        if (cbs.on_set_ipv6_enabled) cbs.on_set_ipv6_enabled(false);
-        if (cbs.on_set_tcp_concurrent) cbs.on_set_tcp_concurrent(true);
-        if (cbs.on_set_unified_delay) cbs.on_set_unified_delay(true);
-        if (cbs.on_set_client_fingerprint) cbs.on_set_client_fingerprint("chrome");
-        if (cbs.on_set_tun_stack) cbs.on_set_tun_stack(TunStack::GVisor);
-        if (cbs.on_set_tun_mtu) cbs.on_set_tun_mtu(9000);
-        if (cbs.on_set_core_log_level) cbs.on_set_core_log_level(LogLevel::Info);
+        if (cbs.on_reset_network_settings) cbs.on_reset_network_settings();
     }));
-    foot.child(wide_action_btn("adv_apply", 1, tr("应用并重启内核"), p.accent, p.on_accent, p.accent, [&cbs]() {
-        if (cbs.on_start_core) cbs.on_start_core();
-        else if (cbs.on_toggle_vpn_core) cbs.on_toggle_vpn_core();
-    }, ui::UiIcon::Restart));
+    if (vm.endpoint_status != ui::UiCheckStatus::Running) {
+        foot.child(wide_action_btn("adv_connect", 1,
+            vm.core_running ? tr("重新连接", "Reconnect") : tr("连接 VPN", "Connect VPN"),
+            p.accent, p.on_accent, p.accent,
+            vm.core_running ? cbs.on_reconnect_vpn : cbs.on_start_core,
+            vm.core_running ? ui::UiIcon::Restart : ui::UiIcon::Power));
+    }
     root.child(std::move(foot));
     return into_any_element(std::move(root));
 }

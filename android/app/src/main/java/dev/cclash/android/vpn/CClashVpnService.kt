@@ -10,17 +10,17 @@ import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
+import android.os.HandlerThread
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.system.OsConstants
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -29,14 +29,8 @@ import dev.cclash.android.R
 import dev.cclash.android.widget.CClashWidgetProvider
 import java.io.File
 import java.io.IOException
-import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.InetSocketAddress
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
-import java.util.Properties
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class CClashVpnService : VpnService(), VpnHostCallbacks {
@@ -47,24 +41,28 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
 
         const val ACTION_START = "dev.cclash.android.vpn.START"
         const val ACTION_STOP = "dev.cclash.android.vpn.STOP"
-        const val ACTION_RELOAD = "dev.cclash.android.vpn.RELOAD"
-        const val ACTION_TOGGLE = "dev.cclash.android.vpn.TOGGLE"
+        const val ACTION_RESTORE = "dev.cclash.android.vpn.RESTORE"
         const val ACTION_OPEN_NODES = "dev.cclash.android.vpn.OPEN_NODES"
 
         const val EXTRA_YAML_PATH = "yaml_path"
+        const val KEY_REQUEST_ID = "request_id"
+        const val KEY_REVISION = "revision"
+        const val KEY_ERROR = "error"
+        const val KEY_CONFIG_BINDER = "config_binder"
+        const val KEY_OWNER = "owner"
+        const val KEY_REVISION_FILE = "revision_file"
         const val EXTRA_CONTROLLER_ADDR = "controller_addr"
         const val EXTRA_SECRET = "secret"
         const val EXTRA_SCOPE_MODE = "scope_mode"
         const val EXTRA_PACKAGES_CSV = "packages_csv"
         const val EXTRA_IPV6_ENABLED = "ipv6_enabled"
         const val EXTRA_TUN_MTU = "tun_mtu"
-        const val EXTRA_ACTIVE_NODE = "active_node"
+        const val EXTRA_RECONNECT = "reconnect"
         const val EXTRA_TAB = "extra_tab"
 
         // IPC message types (:app <-> :vpn)
         const val MSG_REGISTER_CLIENT = 1
         const val MSG_UNREGISTER_CLIENT = 2
-        const val MSG_QUERY_STATE = 3
         const val MSG_UPDATE_NOTIFICATION = 4
         const val MSG_STATE_CHANGED = 10
         const val MSG_LOG_LINE = 11
@@ -79,63 +77,24 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         const val KEY_UP_BPS = "up_bps"
         const val KEY_CONN_COUNT = "conn_count"
         const val KEY_ACTIVE_NODE = "active_node"
+        const val KEY_NODE_DELAY_MS = "node_delay_ms"
 
-        private const val LAST_PARAMS_FILE = "vpn_last_params.properties"
-        private const val FALLBACK_RUNTIME_YAML = "runtime.yaml"
-        private const val DEFAULT_CONTROLLER_ADDR = "127.0.0.1:9090"
+        // One queue also orders teardown against a new VpnService in this process.
+        private val worker by lazy { Handler(HandlerThread("vpn").apply { start() }.looper) }
 
-        private const val PROP_YAML_PATH = "yaml_path"
-        private const val PROP_CONTROLLER_ADDR = "controller_addr"
-        private const val PROP_SECRET = "secret"
-        private const val PROP_SCOPE_MODE = "scope_mode"
-        private const val PROP_PACKAGES_CSV = "packages_csv"
-        private const val PROP_IPV6_ENABLED = "ipv6_enabled"
-        private const val PROP_TUN_MTU = "tun_mtu"
-        private const val PROP_ACTIVE_NODE = "active_node"
+        fun hasSavedTunnelConfig(context: Context) = TunnelConfig.exists(context)
 
-        data class LastTunnelParams(
-            val yamlPath: String,
-            val controllerAddr: String,
-            val secret: String,
-            val scopeMode: Int,
-            val packagesCsv: String,
-            val ipv6Enabled: Boolean = false,
-            val tunMtu: Int = 9000,
-            val activeNode: String = ""
-        )
-
-        fun loadLastTunnelParams(context: Context): LastTunnelParams? {
-            val propsFile = File(context.filesDir, LAST_PARAMS_FILE)
-            if (propsFile.isFile) {
-                val props = Properties()
-                val loaded = runCatching {
-                    FileInputStream(propsFile).use { props.load(it) }
-                }.isSuccess
-                if (loaded) {
-                    val yamlPath = props.getProperty(PROP_YAML_PATH).orEmpty().trim()
-                    if (yamlPath.isNotEmpty() && File(yamlPath).isFile) {
-                        val controllerAddr = props.getProperty(PROP_CONTROLLER_ADDR)
-                            ?.trim()
-                            ?.ifEmpty { null }
-                            ?: props.getProperty("ctrl_addr").orEmpty().trim()
-                        val secret = props.getProperty(PROP_SECRET).orEmpty()
-                        val scopeMode = props.getProperty(PROP_SCOPE_MODE)?.trim()?.toIntOrNull() ?: 0
-                        val packagesCsv = props.getProperty(PROP_PACKAGES_CSV).orEmpty()
-                        val ipv6Enabled = props.getProperty(PROP_IPV6_ENABLED)?.trim()?.toBoolean() ?: false
-                        val tunMtu = (props.getProperty(PROP_TUN_MTU)?.trim()?.toIntOrNull() ?: 9000).coerceIn(1280, 9000)
-                        val activeNode = props.getProperty(PROP_ACTIVE_NODE).orEmpty().trim()
-                        return LastTunnelParams(yamlPath, controllerAddr, secret, scopeMode, packagesCsv, ipv6Enabled, tunMtu, activeNode)
-                    }
-                }
+        // The tile and widget run in :vpn and observe only confirmed service state.
+        fun requestToggle(context: Context): Boolean {
+            val intent = Intent(context, CClashVpnService::class.java)
+            if (runningInProcess) {
+                context.startService(intent.setAction(ACTION_STOP))
+            } else {
+                if (VpnService.prepare(context) != null || !hasSavedTunnelConfig(context)) return false
+                context.startForegroundService(intent.setAction(ACTION_RESTORE))
             }
-            val fallbackYaml = File(context.filesDir, FALLBACK_RUNTIME_YAML)
-            if (fallbackYaml.isFile) {
-                return LastTunnelParams(fallbackYaml.absolutePath, DEFAULT_CONTROLLER_ADDR, "", 0, "", false, 9000, "")
-            }
-            return null
+            return true
         }
-
-        fun hasSavedTunnelConfig(context: Context): Boolean = loadLastTunnelParams(context) != null
 
         @Volatile
         var runningInProcess: Boolean = false
@@ -143,6 +102,10 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
 
         @Volatile
         var activeNodeInProcess: String = ""
+            private set
+
+        @Volatile
+        var nodeDelayMs: Int = 0
             private set
 
         private fun formatSpeed(bps: Long): String {
@@ -156,50 +119,68 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         }
     }
 
-    private var tunInterface: ParcelFileDescriptor? = null
+    private class InterfacePlan(val builder: Builder, val routes: TunnelRoutes)
+    private class Device(val descriptor: ParcelFileDescriptor, val routes: TunnelRoutes, val managedDns: Boolean)
+
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var destroyed = false
+    @Volatile private var revoked = false
+    private var device: Device? = null
+    private var active: TunnelConfig? = null
+    private var revision = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private val isActive = AtomicBoolean(false)
-    private val clients = ConcurrentHashMap.newKeySet<Messenger>()
+    private val clients = mutableMapOf<Messenger, IBinder.DeathRecipient>()
+    private class Publication(val owner: Messenger, val file: String, val replacing: Boolean)
+    private var publication: Publication? = null
     private val ownerLookupDenied = AtomicBoolean(false)
+    private var currentVersion = ""
+    private var lastStartId = 0
 
-    @Volatile
-    private var currentControllerAddr: String = ""
+    private val configBinder = object : IVpnConfig.Stub() {
+        override fun reconfigure(options: Bundle, yaml: ParcelFileDescriptor) {
+            worker.post {
+                if (destroyed) {
+                    yaml.close()
+                    return@post
+                }
+                process(options.getString(KEY_REQUEST_ID)) {
+                    val content = ParcelFileDescriptor.AutoCloseInputStream(yaml).bufferedReader().use { input ->
+                        val session = active ?: return@process "VPN 未运行"
+                        if (options.getString(EXTRA_SECRET) != session.secret ||
+                            options.getString(EXTRA_CONTROLLER_ADDR) != session.controllerAddr
+                        ) return@process "VPN 会话已变更"
+                        input.readText()
+                    }
+                    applyCandidate(options, TunnelConfig.from(options, content))
+                }
+            }
+        }
+    }
 
-    @Volatile
-    private var currentSecret: String = ""
-
-    @Volatile
-    private var currentVersion: String = "Mihomo v1.19.36"
-
-    @Volatile
-    private var lastError: String = ""
-
-    private val incomingMessenger = Messenger(object : Handler(Looper.getMainLooper()) {
+    private val incomingMessenger = Messenger(object : Handler(worker.looper) {
         override fun handleMessage(msg: Message) {
+            if (destroyed) return
             when (msg.what) {
                 MSG_REGISTER_CLIENT -> {
                     msg.replyTo?.let {
-                        clients.add(it)
-                        sendStateToClient(it, replayError = true)
+                        registerClient(it, msg.data.getString(KEY_REQUEST_ID))
                     }
                 }
                 MSG_UNREGISTER_CLIENT -> {
-                    msg.replyTo?.let { clients.remove(it) }
-                }
-                MSG_QUERY_STATE -> {
-                    msg.replyTo?.let { sendStateToClient(it) }
+                    msg.replyTo?.let(::releaseClient)
                 }
                 MSG_UPDATE_NOTIFICATION -> {
-                    if (isActive.get()) {
-                        val b = msg.data
+                    val b = msg.data
+                    if (runningInProcess && b.getString(KEY_SECRET) == active?.secret) {
                         val downBps = b.getLong(KEY_DOWN_BPS, 0L)
                         val upBps = b.getLong(KEY_UP_BPS, 0L)
                         val connCount = b.getInt(KEY_CONN_COUNT, 0).coerceAtLeast(0)
                         val node = b.getString(KEY_ACTIVE_NODE).orEmpty().trim()
-                        if (node.isNotEmpty() && node != activeNodeInProcess) {
+                        val delay = b.getInt(KEY_NODE_DELAY_MS)
+                        if (node != activeNodeInProcess || delay != nodeDelayMs) {
                             activeNodeInProcess = node
-                            CClashTileService.requestTileSync(this@CClashVpnService)
-                            CClashWidgetProvider.syncFromVpnService(this@CClashVpnService, true, node)
+                            nodeDelayMs = delay
+                            syncSystemSurfaces()
                         }
                         val title = if (activeNodeInProcess.isNotEmpty()) {
                             "${getString(R.string.vpn_running_title)} · $activeNodeInProcess"
@@ -215,6 +196,50 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         }
     })
 
+    private fun registerClient(client: Messenger, requestId: String?) {
+        if (client !in clients) {
+            val death = IBinder.DeathRecipient { worker.post { releaseClient(client) } }
+            try {
+                client.binder.linkToDeath(death, 0)
+            } catch (_: RemoteException) {
+                return
+            }
+            clients[client] = death
+        }
+        sendStateToClient(client, requestId)
+    }
+
+    private fun applyCandidate(options: Bundle, config: TunnelConfig): String {
+        val owner = options.getBinder(KEY_OWNER)?.let { Messenger(it) } ?: return "VPN 请求缺少客户端"
+        val name = options.getString(KEY_REVISION_FILE) ?: return "VPN 请求缺少配置版本"
+        if (owner !in clients || !owner.binder.isBinderAlive) return "VPN 客户端已退出"
+        val replacing = active != null
+        val error = configure(config, options.getBoolean(EXTRA_RECONNECT))
+        if (error.isEmpty()) publication = Publication(owner, name, replacing)
+        return error
+    }
+
+    // Binder death and normal Activity teardown are serialized with service
+    // commands. Never restore an older shortcut over a failed first start.
+    private fun releaseClient(client: Messenger) {
+        val death = clients.remove(client) ?: return
+        client.binder.unlinkToDeath(death, 0)
+        if (destroyed || revoked) return
+        val last = publication?.takeIf { it.owner == client } ?: return
+        publication = null
+        val running = active ?: return
+        val committed = try {
+            TunnelConfig.recover(this, last.file, running, last.replacing)
+        } catch (e: IOException) {
+            Log.w(TAG, "Unable to read committed VPN revision", e)
+            null
+        }
+        if (committed == running) return
+        val error = if (committed == null) "VPN 配置未提交" else configure(committed)
+        if (error.isNotEmpty()) stopTunnel()
+        finishCommand(null, error)
+    }
+
     override fun onBind(intent: Intent?): IBinder? {
         if (intent?.action == SERVICE_INTERFACE) {
             return super.onBind(intent)
@@ -225,94 +250,106 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
-        if (MihomoBridge.loaded) {
-            currentVersion = runCatching { MihomoBridge.nativeVersion() }.getOrDefault(currentVersion)
-        }
-        Log.i(TAG, "CClashVpnService onCreate (:vpn) version=$currentVersion loaded=${MihomoBridge.loaded}")
+        if (MihomoBridge.loaded) currentVersion = MihomoBridge.nativeVersion()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> {
-                val yamlPath = intent.getStringExtra(EXTRA_YAML_PATH).orEmpty()
-                val controllerAddr = intent.getStringExtra(EXTRA_CONTROLLER_ADDR).orEmpty()
-                val secret = intent.getStringExtra(EXTRA_SECRET).orEmpty()
-                val scopeMode = intent.getIntExtra(EXTRA_SCOPE_MODE, 0)
-                val packagesCsv = intent.getStringExtra(EXTRA_PACKAGES_CSV).orEmpty()
-                val ipv6Enabled = intent.getBooleanExtra(EXTRA_IPV6_ENABLED, false)
-                val tunMtu = intent.getIntExtra(EXTRA_TUN_MTU, 9000).coerceIn(1280, 9000)
-                val activeNode = intent.getStringExtra(EXTRA_ACTIVE_NODE).orEmpty().trim()
-                startTunnel(yamlPath, controllerAddr, secret, scopeMode, packagesCsv, ipv6Enabled, tunMtu, activeNode)
+        val action = intent?.action
+        if (action != ACTION_STOP) {
+            val notification = buildNotification(if (runningInProcess) "正在应用配置" else "正在启动隧道")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
             }
-            ACTION_RELOAD -> {
-                val yamlPath = intent.getStringExtra(EXTRA_YAML_PATH).orEmpty()
-                reloadTunnel(yamlPath)
-            }
-            ACTION_STOP -> {
-                stopTunnel()
-                stopSelf()
-            }
-            ACTION_TOGGLE -> {
-                if (isActive.get()) {
-                    stopTunnel()
-                    stopSelf()
-                } else {
-                    val saved = loadLastTunnelParams(this)
-                    if (saved != null) {
-                        val controllerAddr = saved.controllerAddr.ifEmpty { currentControllerAddr.ifEmpty { DEFAULT_CONTROLLER_ADDR } }
-                        val secret = saved.secret.ifEmpty { currentSecret }
-                        Log.i(
-                            TAG,
-                            "ACTION_TOGGLE starting tunnel from persisted params: yaml=${saved.yamlPath} ctrl=$controllerAddr scope=${saved.scopeMode} ipv6=${saved.ipv6Enabled} mtu=${saved.tunMtu}"
-                        )
-                        startTunnel(
-                            saved.yamlPath,
-                            controllerAddr,
-                            secret,
-                            saved.scopeMode,
-                            saved.packagesCsv,
-                            saved.ipv6Enabled,
-                            saved.tunMtu,
-                            saved.activeNode
-                        )
-                    } else {
-                        val notif = buildNotification("请先在应用中启动一次隧道")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                        } else {
-                            startForeground(NOTIFICATION_ID, notif)
+        }
+        worker.post {
+            if (destroyed) return@post
+            lastStartId = startId
+            val redelivered = action == ACTION_START &&
+                (flags and (START_FLAG_REDELIVERY or START_FLAG_RETRY)) != 0
+            process(if (redelivered) null else intent?.getStringExtra(KEY_REQUEST_ID)) {
+                when (action) {
+                    ACTION_START -> when {
+                        active != null -> "VPN 会话已变更"
+                        redelivered -> configure(TunnelConfig.restore(this, intent?.getStringExtra(KEY_REVISION_FILE).orEmpty()))
+                        else -> {
+                            val options = intent?.extras ?: return@process "VPN 请求缺少配置"
+                            applyCandidate(options, TunnelConfig.start(this, intent))
                         }
-                        Log.w(TAG, "ACTION_TOGGLE aborted: no persisted vpn_last_params.properties or runtime.yaml")
-                        broadcastLog("warning", "未找到上次运行配置，请先在应用内启动隧道")
-                        stopForeground(STOP_FOREGROUND_REMOVE)
-                        CClashTileService.requestTileSync(this)
-                        runCatching {
-                            val launch = Intent(this, MainActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(launch)
-                        }
-                        stopSelf()
                     }
+                    ACTION_STOP -> {
+                        val expected = intent?.getStringExtra(EXTRA_SECRET)
+                        if (expected != null && active != null && expected != active?.secret) {
+                            return@process "VPN 会话已变更"
+                        }
+                        stopTunnel()
+                        ""
+                    }
+                    ACTION_RESTORE, SERVICE_INTERFACE, null ->
+                        if (active == null) configure(TunnelConfig.restore(this)) else ""
+                    else -> "无法识别的 VPN 请求"
                 }
             }
         }
-        return START_STICKY
+        // A null sticky restart could otherwise start an unrelated, older
+        // subscription if this service died before the first publication.
+        return when (action) {
+            ACTION_START -> START_REDELIVER_INTENT
+            ACTION_STOP -> START_NOT_STICKY
+            else -> START_STICKY
+        }
     }
 
     override fun onRevoke() {
-        stopTunnel()
-        super.onRevoke()
+        revoked = true
+        worker.post {
+            if (destroyed) return@post
+            stopTunnel()
+            revoked = false
+            finishCommand(null, "")
+        }
     }
 
     override fun onDestroy() {
-        stopTunnel()
+        destroyed = true
+        worker.post {
+            if (active != null) {
+                stopTunnel()
+                broadcastState(null, "")
+            }
+            for ((client, death) in clients) client.binder.unlinkToDeath(death, 0)
+            clients.clear()
+        }
         super.onDestroy()
+    }
+
+    private fun process(requestId: String?, command: () -> String) {
+        val error = try {
+            command()
+        } catch (e: IOException) {
+            "读取 VPN 配置失败：${e.message}"
+        }
+        finishCommand(requestId, error)
+    }
+
+    private fun finishCommand(requestId: String?, error: String) {
+        if (active == null) {
+            MihomoBridge.setCallbacks(null)
+            val completed = lastStartId
+            main.post {
+                if (!destroyed && stopSelfResult(completed)) stopForeground(STOP_FOREGROUND_REMOVE)
+            }
+        } else if (error.isNotEmpty()) {
+            updateNotification("正在运行")
+        }
+        if (requestId == null && error.isNotEmpty()) broadcastLog("error", error)
+        broadcastState(requestId, error)
     }
 
     private fun ensureGeodataExtracted(): File {
         val geodataDir = File(filesDir, "geodata").apply { mkdirs() }
-        val assetsToCopy = listOf("geoip.metadb", "geosite.dat", "country.mmdb")
+        val assetsToCopy = listOf("geoip.metadb", "geosite.dat")
         for (name in assetsToCopy) {
             val dst = File(geodataDir, name)
             if (dst.exists() && dst.length() > 0L) continue
@@ -329,253 +366,160 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
         return geodataDir
     }
 
-    private fun startTunnel(
-        yamlPath: String,
-        controllerAddr: String,
-        secret: String,
-        scopeMode: Int,
-        packagesCsv: String,
-        ipv6Enabled: Boolean = false,
-        tunMtu: Int = 9000,
-        activeNode: String = ""
-    ) {
-        lastError = ""
-        stopTunnelInternal(broadcast = false)
+    private fun configure(config: TunnelConfig, forceReconnect: Boolean = false): String {
+        if (!MihomoBridge.loaded) return "未检测到 libmihomo_vpn.so 内核动态库"
+        val previous = active
+        val original = device
+        val plan = try {
+            buildInterface(config.routes)
+        } catch (e: Exception) {
+            return "无法配置 VPN：${e.message}"
+        }
+        if (!forceReconnect && previous == config && plan.routes == original?.routes) return ""
 
-        val notif = buildNotification("正在启动隧道...")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
+        val home = ensureGeodataExtracted().absolutePath
+        MihomoBridge.setCallbacks(this)
+        fun prepare(candidate: TunnelConfig) = MihomoBridge.nativePrepare(
+            home, candidate.yaml, candidate.controllerAddr, candidate.secret
+        )
+
+        val parsed = prepare(config)
+        if (parsed.isNotEmpty()) return parsed
+        val error = applyPrepared(plan, forceReconnect)
+        if (destroyed || revoked) {
+            stopTunnel()
+            return "VPN 已断开"
+        }
+        if (error.isNotEmpty()) {
+            if (previous != null) {
+                val switched = device !== original
+                if (!switched && previous.yaml == config.yaml) return error
+                // Before establish the old fd still receives packets. After it,
+                // Android requires a fresh interface even to restore the old routes.
+                val restored = try {
+                    val restorePlan = if (switched) buildInterface(previous.routes) else null
+                    prepare(previous).ifEmpty { applyPrepared(restorePlan, switched) }
+                } catch (e: Exception) {
+                    e.toString()
+                }
+                if (restored.isEmpty()) return "$error，已恢复原配置"
+                stopTunnel()
+                return "$error，恢复失败：$restored"
+            }
+            stopTunnel()
+            return error
         }
 
-        val homeDir = ensureGeodataExtracted()
-        val yamlContent = try {
-            File(yamlPath).readText(Charsets.UTF_8)
-        } catch (t: Throwable) {
-            lastError = "无法读取运行配置: ${t.message}"
-            broadcastLog("error", lastError)
-            stopTunnelInternal(broadcast = true)
-            stopSelf()
-            return
+        // A late update in the same session must be observable without
+        // treating its expired request ID as a successful acknowledgement.
+        if (previous != config) ++revision
+        active = config
+        runningInProcess = true
+        if (previous == null) {
+            activeNodeInProcess = ""
+            nodeDelayMs = 0
+            registerNetworkCallback()
+            updateNotification("↓ 0 B/s ↑ 0 B/s · 0 连接")
         }
+        broadcastLog("info", if (device !== original) "VPN 已连接，MTU ${plan.routes.mtu}" else "已重载运行配置")
+        return ""
+    }
 
-        val effectiveMtu = tunMtu.coerceIn(1280, 9000)
+    private fun applyPrepared(plan: InterfacePlan?, forceReconnect: Boolean): String {
+        val error = MihomoBridge.nativeApplyPrepared()
+        if (error.isNotEmpty()) return error
+        if (destroyed || revoked) return "VPN 已断开"
+        val previous = device
+        if (plan == null) return MihomoBridge.nativeAttach(previous!!.descriptor.fd, false)
+        val managedDns = MihomoBridge.nativeUsesDns()
+        if (!forceReconnect && previous != null &&
+            previous.routes == plan.routes && previous.managedDns == managedDns
+        ) return MihomoBridge.nativeAttach(previous.descriptor.fd, false)
+
+        // Omitting addDnsServer selects Android's default network DNS. Sending
+        // to the TUN peer with Mihomo DNS disabled would return SERVFAIL.
+        val descriptor = try {
+            if (managedDns) plan.builder.addDnsServer("198.18.0.2")
+            plan.builder.establish() ?: return "未授予 VPN 权限"
+        } catch (e: Exception) {
+            return "无法建立 VPN：${e.message}"
+        }
+        device = Device(descriptor, plan.routes, managedDns)
+        val result = MihomoBridge.nativeAttach(descriptor.fd, true)
+        runCatching { previous?.descriptor?.close() }
+        return result
+    }
+
+    private fun buildInterface(routes: TunnelRoutes): InterfacePlan {
         val builder = Builder()
             .setSession("cclash")
             .addAddress("198.18.0.1", 30)
             .addRoute("0.0.0.0", 0)
-            .addDnsServer("198.18.0.2")
-            .setMtu(effectiveMtu)
-
-        if (ipv6Enabled) {
-            runCatching {
-                builder.addAddress("fdfe:dcba:9876::1", 126)
-                builder.addRoute("::", 0)
-            }.onFailure {
-                Log.w(TAG, "IPv6 TUN address/route setup warning: ${it.message}")
-            }
+            .setMtu(routes.mtu)
+            .setMetered(false)
+        if (routes.ipv6Enabled) {
+            builder.addAddress("fdfe:dcba:9876::1", 126)
+            builder.addRoute("::", 0)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
-        }
-
-        val pkgList = packagesCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        try {
-            when (scopeMode) {
-                1 -> {
-                    for (pkg in pkgList) {
-                        if (pkg != packageName) runCatching { builder.addAllowedApplication(pkg) }
-                    }
-                }
-                2 -> {
-                    runCatching { builder.addDisallowedApplication(packageName) }
-                    for (pkg in pkgList) runCatching { builder.addDisallowedApplication(pkg) }
-                }
-                else -> runCatching { builder.addDisallowedApplication(packageName) }
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "Per-app VPN filter warning: ${t.message}")
-        }
-
-        val pfd = builder.establish()
-        if (pfd == null) {
-            lastError = "VpnService.Builder.establish() 返回空句柄，请确认已授予 VPN 权限"
-            broadcastLog("error", lastError)
-            stopTunnelInternal(broadcast = true)
-            stopSelf()
-            return
-        }
-        tunInterface = pfd
-        currentControllerAddr = controllerAddr
-        currentSecret = secret
-
-        if (MihomoBridge.loaded) {
-            MihomoBridge.setCallbacks(this)
-            val err = try {
-                // sing-tun closes its fd. Keep the service's original open for reloads.
-                val coreTunFd = ParcelFileDescriptor.dup(pfd.fileDescriptor).detachFd()
-                MihomoBridge.nativeStart(homeDir.absolutePath, yamlContent, coreTunFd, controllerAddr, secret)
-            } catch (e: IOException) {
-                e.toString()
-            }
-            if (err.isNotEmpty()) {
-                lastError = "Mihomo 内核启动失败: $err"
-                broadcastLog("error", lastError)
-                stopTunnelInternal(broadcast = true)
-                stopSelf()
-                return
-            }
-            broadcastLog(
-                "info",
-                "TUN ready 198.18.0.1/30 (MTU $effectiveMtu${if (ipv6Enabled) ", IPv6" else ""}) · $currentVersion"
-            )
-        } else {
-            lastError = "未检测到 libmihomo_vpn.so 内核动态库"
-            broadcastLog("error", lastError)
-            stopTunnelInternal(broadcast = true)
-            stopSelf()
-            return
-        }
-
-        isActive.set(true)
-        runningInProcess = true
-        activeNodeInProcess = activeNode
-        saveLastTunnelParams(yamlPath, controllerAddr, secret, scopeMode, packagesCsv, ipv6Enabled, effectiveMtu, activeNode)
-        registerNetworkCallback()
-        val initTitle = if (activeNode.isNotEmpty()) {
-            "${getString(R.string.vpn_running_title)} · $activeNode"
-        } else {
-            getString(R.string.vpn_running_title)
-        }
-        updateNotification("↓ 0 B/s ↑ 0 B/s · 0 连接", initTitle)
-        broadcastState()
-        CClashTileService.requestTileSync(this)
-        CClashWidgetProvider.syncFromVpnService(this, true, activeNode)
-    }
-
-    private fun saveLastTunnelParams(
-        yamlPath: String,
-        controllerAddr: String,
-        secret: String,
-        scopeMode: Int,
-        packagesCsv: String,
-        ipv6Enabled: Boolean,
-        tunMtu: Int,
-        activeNode: String
-    ) {
-        runCatching {
-            val props = Properties().apply {
-                setProperty(PROP_YAML_PATH, yamlPath)
-                setProperty(PROP_CONTROLLER_ADDR, controllerAddr)
-                setProperty(PROP_SECRET, secret)
-                setProperty(PROP_SCOPE_MODE, scopeMode.toString())
-                setProperty(PROP_PACKAGES_CSV, packagesCsv)
-                setProperty(PROP_IPV6_ENABLED, ipv6Enabled.toString())
-                setProperty(PROP_TUN_MTU, tunMtu.toString())
-                setProperty(PROP_ACTIVE_NODE, activeNode)
-            }
-            val target = File(filesDir, LAST_PARAMS_FILE)
-            val tmp = File(filesDir, "$LAST_PARAMS_FILE.tmp")
-            FileOutputStream(tmp).use { out ->
-                props.store(out, "cclash last tunnel parameters")
-                out.fd.sync()
-            }
+        val scope = routes.scopeMode
+        if (scope != 1) builder.addDisallowedApplication(packageName)
+        val installed = mutableSetOf<String>()
+        if (scope != 0) for (pkg in routes.packages) {
+            if (pkg == packageName) continue
             try {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                if (!tmp.renameTo(target)) {
-                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                }
+                if (scope == 1) builder.addAllowedApplication(pkg)
+                else builder.addDisallowedApplication(pkg)
+                installed.add(pkg)
+            } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                // A selected package may have been uninstalled.
             }
-            Log.i(TAG, "Persisted $LAST_PARAMS_FILE: yaml=$yamlPath ctrl=$controllerAddr scope=$scopeMode ipv6=$ipv6Enabled mtu=$tunMtu")
-        }.onFailure {
-            Log.w(TAG, "Failed to persist $LAST_PARAMS_FILE: ${it.message}")
         }
-    }
-
-    private fun reloadTunnel(yamlPath: String) {
-        if (!isActive.get() || !MihomoBridge.loaded) return
-        val pfd = tunInterface ?: return
-        val yamlContent = runCatching { File(yamlPath).readText(Charsets.UTF_8) }.getOrNull() ?: return
-        val homeDir = File(filesDir, "geodata").apply { mkdirs() }
-        val testErr = MihomoBridge.nativeTestConfig(homeDir.absolutePath, yamlContent)
-        if (testErr.isNotEmpty()) {
-            Log.w(TAG, "Pre-flight nativeTestConfig failed; keeping active tunnel: $testErr")
-            broadcastLog("error", "配置预检未通过，已保留原隧道: $testErr")
-            return
+        if (scope == 1 && installed.isEmpty()) {
+            throw IllegalArgumentException("请选择已安装的代理应用")
         }
-        val err = try {
-            val coreTunFd = ParcelFileDescriptor.dup(pfd.fileDescriptor).detachFd()
-            MihomoBridge.nativeReload(yamlContent, coreTunFd, currentControllerAddr, currentSecret)
-        } catch (e: IOException) {
-            e.toString()
-        }
-        if (err.isNotEmpty()) {
-            broadcastLog("warning", "热重载失败: $err")
-        } else {
-            broadcastLog("info", "运行配置已热重载")
-            broadcastState()
-        }
+        val mode = if (installed.isEmpty()) 0 else scope
+        return InterfacePlan(builder, routes.copy(scopeMode = mode, packages = installed))
     }
 
     private fun stopTunnel() {
-        val lastNode = activeNodeInProcess.ifBlank { loadLastTunnelParams(this)?.activeNode.orEmpty() }
-        stopTunnelInternal(broadcast = true)
-        CClashTileService.requestTileSync(this)
-        CClashWidgetProvider.syncFromVpnService(this, false, lastNode)
-    }
-
-    private fun stopTunnelInternal(broadcast: Boolean) {
         unregisterNetworkCallback()
-        if (MihomoBridge.loaded && isActive.get()) {
-            runCatching { MihomoBridge.nativeStop() }
-        }
+        if (MihomoBridge.loaded) MihomoBridge.nativeStop()
         MihomoBridge.setCallbacks(null)
-        runCatching { tunInterface?.close() }
-        tunInterface = null
-        isActive.set(false)
+        runCatching { device?.descriptor?.close() }
+        device = null
+        active = null
+        publication = null
+        revision = 0L
         runningInProcess = false
         activeNodeInProcess = ""
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        if (broadcast) {
-            broadcastState()
-        }
+        nodeDelayMs = 0
     }
 
     private fun registerNetworkCallback() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val req = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-            .build()
+        // This application is excluded from its own VPN, so its default network
+        // follows the underlying route. Ignore the initial availability callback.
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                if (isActive.get() && MihomoBridge.loaded) {
-                    runCatching { MihomoBridge.nativeNotifyNetworkChanged() }
-                }
-            }
+            private var previous: Network? = null
 
-            override fun onLost(network: Network) {
-                if (isActive.get() && MihomoBridge.loaded) {
-                    runCatching { MihomoBridge.nativeNotifyNetworkChanged() }
+            override fun onAvailable(network: Network) {
+                val old = previous
+                previous = network
+                if (old != null && old != network && networkCallback === this) {
+                    MihomoBridge.nativeNotifyNetworkChanged()
                 }
             }
         }
         networkCallback = cb
-        runCatching { cm.registerNetworkCallback(req, cb) }
+        cm.registerDefaultNetworkCallback(cb, worker)
     }
 
     private fun unregisterNetworkCallback() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        networkCallback?.let { runCatching { cm.unregisterNetworkCallback(it) } }
+        val callback = networkCallback ?: return
         networkCallback = null
+        cm.unregisterNetworkCallback(callback)
     }
 
     // VpnHostCallbacks implementation
@@ -611,38 +555,43 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
     }
 
     override fun onLog(level: String, message: String) {
-        broadcastLog(level, message)
+        worker.post { broadcastLog(level, message) }
     }
 
-    private fun sendStateToClient(client: Messenger, replayError: Boolean = false) {
-        if (replayError && !isActive.get()) {
-            val pendingErr = lastError
-            if (pendingErr.isNotEmpty()) {
-                lastError = ""
-                val errMsg = Message.obtain(null, MSG_LOG_LINE).apply {
-                    data = Bundle().apply {
-                        putString(KEY_LOG_LEVEL, "error")
-                        putString(KEY_LOG_MSG, pendingErr)
-                    }
-                }
-                runCatching { client.send(errMsg) }
-            }
-        }
+    private fun sendStateToClient(client: Messenger, requestId: String? = null, error: String = "") {
+        val session = active
         val msg = Message.obtain(null, MSG_STATE_CHANGED).apply {
+            replyTo = incomingMessenger
             data = Bundle().apply {
-                putBoolean(KEY_RUNNING, isActive.get())
-                putString(KEY_CONTROLLER_ADDR, currentControllerAddr)
-                putString(KEY_SECRET, currentSecret)
-                putString(KEY_VERSION, currentVersion)
+                putString(KEY_REQUEST_ID, requestId)
+                putString(KEY_ERROR, error)
+                putBoolean(KEY_RUNNING, session != null)
+                if (session != null) {
+                    putBinder(KEY_CONFIG_BINDER, configBinder)
+                    putLong(KEY_REVISION, revision)
+                    putString(KEY_CONTROLLER_ADDR, session.controllerAddr)
+                    putString(KEY_SECRET, session.secret)
+                    putString(KEY_VERSION, currentVersion)
+                }
             }
         }
-        runCatching { client.send(msg) }.onFailure { clients.remove(client) }
+        try {
+            client.send(msg)
+        } catch (e: RemoteException) {
+            Log.w(TAG, "Unable to deliver VPN state", e)
+        }
     }
 
-    private fun broadcastState() {
-        for (client in clients) {
-            sendStateToClient(client)
+    private fun syncSystemSurfaces() {
+        CClashTileService.requestTileSync(this)
+        CClashWidgetProvider.syncFromVpnService(this)
+    }
+
+    private fun broadcastState(requestId: String?, error: String) {
+        for (client in clients.keys) {
+            sendStateToClient(client, requestId, error)
         }
+        syncSystemSurfaces()
     }
 
     private fun broadcastLog(level: String, message: String) {
@@ -652,13 +601,18 @@ class CClashVpnService : VpnService(), VpnHostCallbacks {
             else -> Log.i(TAG, message)
         }
         val msg = Message.obtain(null, MSG_LOG_LINE).apply {
+            replyTo = incomingMessenger
             data = Bundle().apply {
                 putString(KEY_LOG_LEVEL, level)
                 putString(KEY_LOG_MSG, message)
             }
         }
-        for (client in clients) {
-            runCatching { client.send(Message.obtain(msg)) }.onFailure { clients.remove(client) }
+        for (client in clients.keys) {
+            try {
+                client.send(Message.obtain(msg))
+            } catch (_: RemoteException) {
+                // Binder death handles client removal on the service worker.
+            }
         }
     }
 

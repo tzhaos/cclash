@@ -180,7 +180,8 @@ AnyElement render_onboarding_subpage(
     } else {
         auto card = w::card_box(p, 14.0f, 4.0f, 16.0f);
         card.child(w::setting_row(
-            "onboarding_canary", 0, tr("防断网保护"), tr("切换节点或配置前校验可用性", "Verify connectivity before switching"),
+            "onboarding_canary", 0, tr("配置检查", "Check Configuration"),
+            tr("应用新配置前检查 YAML 格式", "Check YAML syntax before applying changes"),
             p, w::switch_toggle("onboarding_canary_sw", 0, vm.settings.preflight_canary_enabled, p,
                                 [&cbs, on = vm.settings.preflight_canary_enabled]() {
                                     if (cbs.on_set_preflight_canary) cbs.on_set_preflight_canary(!on);
@@ -213,12 +214,11 @@ AnyElement render_onboarding_subpage(
                              [&vm, &cbs, &ctx]() { finish_onboarding(vm, cbs, ctx); }));
     foot.child(wide_onboarding_button("onboarding_next", 1, step < 2 ? tr("下一步") : tr("开始使用"), p.accent, p.on_accent, p.accent,
                              [&vm, &cbs, &ctx, step]() {
-                                 if (step < 2) {
+                                 if (vm.onboarding_active && ctx.router.current_subpage() == SubPage::None) {
+                                     cbs.on_onboarding_next_or_finish();
+                                 } else if (step < 2) {
                                      set_step(step + 1, vm, cbs, ctx);
                                  } else {
-                                     if (vm.onboarding_active && cbs.on_onboarding_next_or_finish) {
-                                         cbs.on_onboarding_next_or_finish();
-                                     }
                                      finish_onboarding(vm, cbs, ctx);
                                  }
                              }));

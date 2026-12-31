@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "cclash/domain/text.hpp"
-#include "cclash/infra/json.hpp"
 #include "cclash/infra/os.hpp"
 
 namespace cclash::engine {
@@ -24,9 +23,6 @@ namespace {
 constexpr std::size_t kMaxPersistedPerDim = 100u;
 constexpr std::size_t kMaxDisplayedRows = 50u;
 constexpr int kRetentionDays = 30;
-
-using infra::json::YyDocPtr;
-using infra::json::YyMutDocPtr;
 
 int64_t current_unix_secs_fallback() noexcept {
     return std::chrono::duration_cast<std::chrono::seconds>(
@@ -317,7 +313,8 @@ std::expected<void, std::string> TrafficStatsEngine::load(const std::filesystem:
     if (!raw) return std::unexpected(raw.error());
 
     yyjson_read_err err{};
-    YyDocPtr doc(yyjson_read_opts(const_cast<char*>(raw->data()), raw->size(), 0, nullptr, &err));
+    std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc(
+        yyjson_read_opts(const_cast<char*>(raw->data()), raw->size(), 0, nullptr, &err), &yyjson_doc_free);
     if (!doc) {
         return std::unexpected(std::format("Parse traffic_stats.json: {}", err.msg ? err.msg : "invalid JSON"));
     }
@@ -399,7 +396,8 @@ std::expected<void, std::string> TrafficStatsEngine::save_if_dirty(const std::fi
         std::lock_guard lk(mu_);
         if (!dirty_) return {};
 
-        YyMutDocPtr doc(yyjson_mut_doc_new(nullptr));
+        std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> doc(
+            yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
         if (!doc) return std::unexpected("Failed allocating yyjson mut doc");
         yyjson_mut_val* root = yyjson_mut_obj(doc.get());
         yyjson_mut_doc_set_root(doc.get(), root);

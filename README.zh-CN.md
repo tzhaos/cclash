@@ -7,7 +7,7 @@
 
 [English](README.md) | **简体中文**
 
-面向 **Windows 11 与 Android 15（16 KB 页对齐）** 的跨平台原生代理客户端（`v0.2.4`），客户端全栈使用 **C++23 命名模块（`import std;`）** 编写，底层统一采用固定版本的 [**Mihomo**](https://github.com/MetaCubeX/mihomo)（`v1.19.36`）内核（Windows 客户端主程序 `5.13 MiB` + 内置 `mihomo.exe`，内置 `libmihomo_vpn.so` 与离线 GeoIP/GeoSite 的 Android `arm64-v8a` Release APK `29.53 MiB`）。
+面向 **Windows 11 与 Android 15（16 KB 页对齐）** 的跨平台原生代理客户端（`v0.2.5`），客户端全栈使用 **C++23 命名模块（`import std;`）** 编写，底层统一采用固定版本的 [**Mihomo**](https://github.com/MetaCubeX/mihomo)（`v1.19.36`）内核，内置离线 GeoIP 和 GeoSite 数据。
 
 ---
 
@@ -28,15 +28,17 @@
 
 - **统一 Mihomo 内核（`v1.19.36`）**：
   - **Windows 端**：内置 `resources/core/mihomo.exe` 作为受守护独立子进程运行，绑定 Windows Job Object（`KILL_ON_JOB_CLOSE`）避免残留进程，通过环回认证 REST/WebSocket（`127.0.0.1:<port>` + Bearer 密钥）控制，并在 TUN 模式下由 `cclashTunService` 提权拉起。
-  - **Android 端**：在独立 `:vpn` 进程中运行 16 KB 页对齐的 `libmihomo_vpn.so`（`with_gvisor,cmfa`、`CClashVpnService` + `MihomoBridge`），具备安全的 `tun.fd` 副本所有权隔离、`route.SetEmbedMode(false)` 与 `executor.ApplyConfig` 无断流热重载。
+  - **Android 端**在独立 `:vpn` 进程中运行 16 KB 页对齐的 `libmihomo_vpn.so`。普通规则重载由 VPN 服务确认结果。分应用范围、IPv6 或 MTU 变化需要重建系统接口，可能中断已有连接。升级后请先在应用内成功连接一次。磁贴、小组件和开机恢复只读取 `settings.json` 中已确认的 VPN 版本。
 - **双端共享业务大脑与中英双语（`cclash.core` + `cclash.app` + `cclash.ui.common`）**：Windows 与 Android 共享同一套 `SessionController`、`StateProjector`、`i18n`（支持实时 `简体中文 ↔ English` 切换）、`TrafficStatsEngine` 与调色板/图标体系。
 - **完整跨平台功能**：
   - **桌面端 v2 与 Android v4 界面**：桌面端左侧采用 3 组 9 项直达导航（`概览 / 节点 / 订阅` | `规则 / 连接 / 统计` | `诊断 / 日志` + 底部 `设置`），`设置` 采用扁平 5 分组侧栏（`常规 / 网络与代理 / DNS / 同步 / 高级`），新增 `Ctrl+K` 直达命令面板与单屏首次导入引导（查找本机客户端需先确认授权）；Android 端统一 `节点筛选` 底部弹窗、4 项连接操作表、2×1 桌面小组件与 `银行、远控应用直连` 分应用预设。
-  - **概览与实时遥测**：桌面端顶部控制栏移除移动端电源按钮，显示状态圆点、可点击当前节点、真实接管状态（`系统代理已开启` / `TUN 已开启` / `系统代理 · TUN` / `代理未开启` / `内核未运行`）、`系统代理` 与 `TUN` 开关及模式切换（仅内核未运行时显示 `启动内核`），下方展示实时上下行速率曲线、活动连接数、出口 IP 检测与订阅流量配额卡。
-  - **节点与锁区**：策略组列表仅展示真实分组并配有 16 个语义矢量图标，内置 31 面矢量旗帜且显示层统一使用 `中国大陆` / `中国香港` / `中国台湾` / `中国澳门` 前缀（不改动 Mihomo 原始 API 键名）；右上角独立锁区浮层采用下拉选择框与 `严格阻断` 开关，并发测速（`keep-fixed=true`），切换节点时仅断开受影响策略组的连接。
-  - **多订阅融合与防断网保护**：主/备订阅融合、主流代理 URI 与 Base64 解码、`mihomo -t` 预检校验、影子金丝雀探针及失败自动回滚到上一次可用配置。
+  - **概览**显示内核运行状态、所选节点、代理开关、实时速率、连接数和订阅余量。可从左下角端口菜单或 `Ctrl+K` 发起出口 IP 检测。
+  - **节点**支持按名称或延迟排序、地区筛选、固定地区与测速。新配置默认保留旧连接。启用“切换节点时断开旧连接”后，仅尝试断开切换前确认经过该策略组和旧节点的连接。
+  - **配置切换**在 Windows 上支持 Mihomo 配置检查和网络探测。Android 在应用阶段由 VPN 服务确认，配置解析失败时保留当前监听。Windows 可对受支持的配置差异做局部更新，移交前若检测到活动 UDP 会保留原内核。Android 在接口参数允许时复用协议栈。固定端口重绑、接口替换和内核全量加载仍可能短暂中断流量。
   - **规则、智能 DNS 与流量统计**：三标签页规则界面（`自定义规则 | 内置规则 | 订阅规则`，右侧单个 `启用` 开关控制当前标签页）、11 分类左侧栏与 28 个内置规则包（`简略/详细`、`卡片/列表`、`重置默认`）、虚拟化 12k 订阅规则列表；FakeIP 与 DoH/DoT 测速、带真实系统应用图标与 3 项右键菜单（`直连该应用` / `直连该域名` / `断开连接`）的实时连接、分应用/域名/IP/节点流量统计，以及带真实站点图标的 32 站连通性测速。
-  - **局域网扫码传配置、WebDAV 与 CLI/MCP**：基于 AES-256-GCM 的一次性局域网二维码传输（180 秒有效，桌面端纯 C++23 编码 + Android 端 ZXing 扫码）、通用 WebDAV 配置快照、Android 快捷设置磁贴与开机恢复、Windows 原地 UAC TUN 移交、`cclash-setup` 原生安装器与 `cclash-cli` JSON/MCP 接口。
+  - **局域网扫码传配置、WebDAV 与 CLI/MCP**：基于 AES-256-GCM 的一次性局域网二维码传输（180 秒有效，桌面端纯 C++23 编码 + Android 端 ZXing 扫码）、使用条件写入的 WebDAV 配置快照、Android 快捷设置磁贴与开机恢复、Windows 原地 UAC TUN 移交、`cclash-setup` 原生安装器与 `cclash-cli` JSON/MCP 接口。
+
+**升级提示**　首次打开会把本机设置和订阅索引合入 `settings.json`。升级前请备份数据目录，旧版无法读取新格式。旧版 Windows TUN 服务需要重新安装。多设备同步请统一升级客户端，WebDAV 服务端须支持条件写入并返回强 ETag 才能覆盖现有备份。默认节点 TLS 指纹初始关闭，节点自身设置保留。详见[迁移和网络切换说明](docs/implementation-review.zh-CN.md#五迁移和仍需关注的边界)。
 
 ---
 
@@ -109,7 +111,7 @@ xmake run cclash_tests
 # 1. 编译并 strip 16KB 对齐原生库（`libcclash_android.so` + `libmihomo_vpn.so`）
 pwsh -NoProfile -File android/build-native.ps1 -Mode release -Abis "arm64-v8a,x86_64"
 
-# 2. 构建 Release APK（含 Mihomo 与离线地理库，arm64-v8a 29.53 MiB / x86_64 31.72 MiB）
+# 2. 生成 APK，未配置原发行签名时输出未签名文件
 Push-Location android
 .\gradlew.bat clean assembleRelease
 Pop-Location
@@ -124,10 +126,9 @@ Pop-Location
 pwsh -NoProfile -File packaging/package-windows.ps1 -Arch x64
 ```
 
-发版产物（`v0.2.4`）：
-- Windows 可执行文件：`cclash.exe`（`5.13 MiB`）、`cclash-cli.exe`（`1.71 MiB`）、`cclash-setup.exe`（`2.11 MiB`）
-- Windows 安装包（`dist/release/`）：`cclash-setup-windows-x64.exe`（`34.14 MiB`）、`cclash-windows-x64-portable.zip`（`32.03 MiB`）、`cclash-windows-x64.msi`（`24.75 MiB`）、`SHA256SUMS.txt`
-- Android（`android/app/build/outputs/apk/release/`）：`app-arm64-v8a-release.apk`（`29.53 MiB`）、`app-x86_64-release.apk`（`31.72 MiB`）
+Windows 发布目录 `dist/release/` 包含 `cclash-setup-windows-x64.exe`、`cclash-windows-x64-portable.zip`、`cclash-windows-x64.msi`（需要 WiX）和 `SHA256SUMS.txt`。
+
+[远程出包流程](.github/workflows/package.yml)由版本标签或手动触发，分别生成 Windows x64 和 Android 未签名构建产物。流程锁定同级库提交和 Android NDK 版本。Android 构建使用对应 cstd 提交中 LF 格式 `std.cppm` 的校验值。未配置原发行签名的 APK 仅供后续签名，不能直接安装。
 
 ---
 

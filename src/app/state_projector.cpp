@@ -1,4 +1,5 @@
 #include "state_projector.hpp"
+#include "app_time.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -6,7 +7,6 @@
 #include <ctime>
 #include <format>
 #include <memory>
-#include <mutex>
 #include <utility>
 
 #include "cclash/domain/i18n.hpp"
@@ -28,72 +28,8 @@ using namespace cclash::ui;
 using cclash::i18n::is_zh;
 using cclash::i18n::tr;
 
-int64_t current_unix_secs() noexcept {
-    return std::chrono::duration_cast<std::chrono::seconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
-
 std::tm local_tm_from_time_t(std::time_t tt) noexcept {
     return infra::local_time_safe(tt);
-}
-
-std::uint64_t fnv1a_64_sv(std::string_view sv) noexcept {
-    std::uint64_t h = 14695981039346656037ull;
-    for (const unsigned char b : sv) {
-        h ^= b;
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
-std::shared_ptr<const std::vector<UiRuleRow>> cached_subscription_rules(
-    std::string_view profile_id,
-    std::string_view yaml_body,
-    bool loc_zh) {
-    static const auto kEmpty = std::make_shared<const std::vector<UiRuleRow>>();
-    if (yaml_body.empty()) return kEmpty;
-
-    static std::mutex g_mu;
-    static std::string g_id;
-    static std::size_t g_size = 0;
-    static std::uint64_t g_hash = 0;
-    static bool g_loc = false;
-    static std::shared_ptr<const std::vector<UiRuleRow>> g_rows;
-
-    const std::uint64_t h = fnv1a_64_sv(yaml_body);
-    {
-        std::lock_guard lk(g_mu);
-        if (g_rows && g_id == profile_id && g_size == yaml_body.size() && g_hash == h && g_loc == loc_zh) {
-            return g_rows;
-        }
-    }
-
-    const auto native_rules = extract_subscription_native_rules(yaml_body);
-    auto built = std::make_shared<std::vector<UiRuleRow>>();
-    built->reserve(native_rules.size());
-    for (std::size_t i = 0; i < native_rules.size(); ++i) {
-        const auto& nr = native_rules[i];
-        built->push_back(UiRuleRow{
-            static_cast<std::uint32_t>(i + 1),
-            nr.rule_type,
-            std::string(display_rule_type(nr.rule_type, loc_zh)),
-            nr.payload,
-            display_rule_payload(nr.rule_type, nr.payload, loc_zh),
-            nr.proxy,
-            display_policy_name(nr.proxy, loc_zh),
-        });
-    }
-    std::shared_ptr<const std::vector<UiRuleRow>> result = std::move(built);
-    {
-        std::lock_guard lk(g_mu);
-        g_id.assign(profile_id);
-        g_size = yaml_body.size();
-        g_hash = h;
-        g_loc = loc_zh;
-        g_rows = result;
-    }
-    return result;
 }
 
 std::string normalize_region_upper(std::string_view raw) {
@@ -261,16 +197,6 @@ std::string format_profile_health_badge(
     return {};
 }
 
-std::string format_webdav_status_text(const WebDavConfig& cfg, bool zh) {
-    if (!cfg.enabled || trim_sv(cfg.url).empty()) {
-        return zh ? "未配置" : "Not Set";
-    }
-    if (cfg.last_synced_unix > 0) {
-        return zh ? "WebDAV · 已连接" : "WebDAV · Connected";
-    }
-    return zh ? "WebDAV · 已配置" : "WebDAV · Configured";
-}
-
 UiCheckStatus to_ui_check_status(CheckStatus st) noexcept {
     switch (st) {
         case CheckStatus::Pass:    return UiCheckStatus::Ok;
@@ -431,6 +357,26 @@ void project_diagnosis_report(UiDiagnosticState& diag, const DiagnosisReport& re
     }
 }
 
+void project_subscription_rules(WorkbenchState& vm, std::string_view yaml, bool localize_zh) {
+    auto rows = std::make_shared<std::vector<UiRuleRow>>();
+    if (!yaml.empty()) {
+        const auto rules = extract_subscription_native_rules(yaml);
+        rows->reserve(rules.size());
+        for (const auto& rule : rules) {
+            rows->push_back(UiRuleRow{
+                static_cast<std::uint32_t>(rows->size() + 1),
+                rule.rule_type,
+                std::string(display_rule_type(rule.rule_type, localize_zh)),
+                rule.payload,
+                display_rule_payload(rule.rule_type, rule.payload, localize_zh),
+                rule.proxy,
+                display_policy_name(rule.proxy, localize_zh),
+            });
+        }
+    }
+    vm.subscription_rules = std::move(rows);
+}
+
 void project_rule_packs_and_tun_scope(
     WorkbenchState& vm,
     const AppSettings& settings,
@@ -545,10 +491,11 @@ void project_static_state(WorkbenchState& vm, const StaticProjectionInput& in) {
     vm.onboarding_step = std::min<std::uint8_t>(in.onboarding_step, 2u);
     vm.onboarding_imported_name = std::string(in.onboarding_imported_name);
 
-    vm.proxy_mode = s.mode;
-    vm.mixed_port = s.mixed_port;
+    if (!vm.core_running) {
+        vm.proxy_mode = s.mode;
+        vm.mixed_port = s.mixed_port;
+    }
     vm.hide_timeout_nodes = s.hide_unavailable_nodes;
-    vm.profiles_grid_view = s.profiles_grid_view;
     vm.multi_sub_enabled = s.multi_sub_fusion_enabled;
 
     vm.custom_rules_enabled = s.custom_rules_enabled;
@@ -641,8 +588,6 @@ void project_static_state(WorkbenchState& vm, const StaticProjectionInput& in) {
         });
     }
 
-    vm.subscription_rules = cached_subscription_rules(vm.active_profile_id, in.active_profile_yaml, loc_zh);
-
     if (s.region_lock_scope == RegionLockScope::CrossSubscription && s.multi_sub_fusion_enabled) {
         std::uint32_t cnt = 0;
         for (const auto& p : in.profiles) {
@@ -724,10 +669,6 @@ void project_static_state(WorkbenchState& vm, const StaticProjectionInput& in) {
     vm.settings.core_log_level = s.core_log_level;
 
     // WebDAV summary fields
-    vm.settings.webdav_configured = s.webdav.enabled && !trim_sv(s.webdav.url).empty();
-    vm.settings.webdav_connected = vm.settings.webdav_configured && (s.webdav.last_synced_unix > 0);
-    vm.settings.webdav_auto_sync = s.webdav.auto_sync;
-    vm.settings.webdav_status_text = format_webdav_status_text(s.webdav, zh);
     vm.settings.webdav_url = s.webdav.url;
     vm.settings.webdav_username = s.webdav.username;
 
@@ -962,7 +903,6 @@ std::vector<UiConnectionRow> project_connections(
 
 HostTrayTelemetry build_tray_telemetry(
     const WorkbenchState& vm,
-    const AppSettings& settings,
     std::uint64_t download_bps,
     std::uint64_t upload_bps) {
     HostTrayTelemetry snap;
@@ -977,33 +917,35 @@ HostTrayTelemetry build_tray_telemetry(
     } else {
         snap.mode = domain::TrayMode::Idle;
     }
-    snap.proxy_mode = settings.mode;
+    snap.proxy_mode = vm.proxy_mode;
     snap.core_running = vm.core_running;
+    snap.core_starting = vm.endpoint_status == UiCheckStatus::Running;
     snap.system_proxy = vm.system_proxy;
     snap.tun_enabled = vm.tun_enabled;
     snap.is_zh = is_zh();
     snap.active_group = vm.selected_group;
     snap.active_node = vm.exit_node_name;
+    snap.node_delay_ms = vm.exit_delay_ms;
     snap.download_bps = download_bps;
     snap.upload_bps = upload_bps;
     snap.active_connections = vm.active_connections_count;
     snap.tooltip = std::format(
         "cclash :{}{}",
-        settings.mixed_port,
+        vm.mixed_port,
         vm.core_running ? std::format(" · {}", vm.exit_node_name)
                         : std::string(is_zh() ? " · 已停止" : " · Stopped"));
 
-    for (const auto& g : vm.groups) {
-        if (g.name == vm.selected_group || snap.quick_nodes.empty()) {
-            for (const auto& n : g.nodes) {
-                if (snap.quick_nodes.size() >= 15) break;
-                std::string lbl;
-                if (!n.region_code.empty()) lbl += std::format("[{}] ", n.region_code);
-                lbl += n.display_name;
-                if (n.delay_ms > 0) lbl += std::format(" ({} ms)", n.delay_ms);
-                snap.quick_nodes.push_back(HostTrayQuickNode{g.name, n.name, std::move(lbl), n.selected});
-            }
-            if (g.name == vm.selected_group) break;
+    const auto group = std::ranges::find(vm.groups, vm.selected_group, &UiGroupItem::name);
+    if (group != vm.groups.end()) {
+        const auto count = std::min<std::size_t>(group->nodes.size(), 15);
+        snap.quick_nodes.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto& node = group->nodes[i];
+            std::string label;
+            if (!node.region_code.empty()) label += std::format("[{}] ", node.region_code);
+            label += node.display_name;
+            if (node.delay_ms > 0) label += std::format(" ({} ms)", node.delay_ms);
+            snap.quick_nodes.push_back(ui::TrayQuickNode{group->name, node.name, std::move(label), node.selected});
         }
     }
     return snap;

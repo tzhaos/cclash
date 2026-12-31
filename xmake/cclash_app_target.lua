@@ -18,7 +18,8 @@ target("cclash_app")
     )
     add_files(path.join(cclash_root, "src/app/cclash_app.ixx"), {public = true})
     add_files(
-        path.join(cclash_root, "src/app/session_controller.cpp"),
+        path.join(cclash_root, "src/app/session_*.cpp"),
+        path.join(cclash_root, "src/app/node_latency.cpp"),
         path.join(cclash_root, "src/app/subscription_monitors.cpp"),
         path.join(cclash_root, "src/app/state_projector.cpp")
     )

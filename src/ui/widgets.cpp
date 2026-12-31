@@ -115,7 +115,7 @@ cgui::AnyElement fluent_inline_text_surface(
         st.cursor() == st.selection_start() ? st.selection_end() : st.selection_start());
 
     TextStyle measure_style{};
-    measure_style.font.family = p.font_ui;
+    measure_style.font.family = p.font_mono;
     measure_style.font.weight = FontWeight::Medium;
     measure_style.font_size = px(font_sz);
     measure_style.color = is_empty ? p.muted : p.text;
@@ -225,62 +225,30 @@ cgui::AnyElement fluent_inline_text_surface(
     return into_any_element(std::move(surface));
 }
 
-void sync_input_if_unfocused(
+template <typename T>
+void commit_number(
+    const cgui::Entity<cgui::kit::InputState>& input,
     cgui::App& app,
-    cgui::Entity<cgui::kit::InputState> ent,
-    const std::string& next_str,
-    std::string& last_synced,
-    bool was_focused) {
-    if (next_str != last_synced && !was_focused && ent.valid()) {
-        last_synced = next_str;
-        ent.update(app, [&](cgui::kit::InputState& s, cgui::Context<cgui::kit::InputState>&) {
-            s.set_value(next_str);
+    std::string& last,
+    std::uint32_t min_value,
+    std::uint32_t max_value,
+    const std::function<void(T)>& submit) {
+    const auto& value = input.read(app).value();
+    if (value == last) return;
+    std::uint32_t parsed = 0;
+    if (parse_u32_in_range(value, min_value, max_value, parsed)) {
+        const auto normalized = std::to_string(parsed);
+        if (normalized != last) {
+            last = normalized;
+            if (submit) submit(static_cast<T>(parsed));
+        }
+    }
+    if (value != last) {
+        input.update(app, [&](cgui::kit::InputState& state, cgui::Context<cgui::kit::InputState>& cx) {
+            state.set_value(last);
+            cx.notify();
         });
     }
-}
-
-void commit_u32_on_blur(
-    cgui::Window& window,
-    cgui::App& app,
-    cgui::Entity<cgui::kit::InputState> ent,
-    std::uint32_t min_v,
-    std::uint32_t max_v,
-    std::string& last_synced,
-    bool& was_focused,
-    const std::function<void(std::uint32_t)>& cb) {
-    if (!ent.valid()) return;
-    const auto& st = ent.read(app);
-    const bool focused = st.focus_handle().valid() && window.focus_tree().is_focused(st.focus_handle());
-    if (was_focused && !focused && st.value() != last_synced) {
-        std::uint32_t parsed = 0;
-        if (parse_u32_in_range(st.value(), min_v, max_v, parsed)) {
-            last_synced = std::to_string(parsed);
-            if (cb) cb(parsed);
-        }
-    }
-    was_focused = focused;
-}
-
-void commit_u16_on_blur(
-    cgui::Window& window,
-    cgui::App& app,
-    cgui::Entity<cgui::kit::InputState> ent,
-    std::uint16_t min_v,
-    std::uint16_t max_v,
-    std::string& last_synced,
-    bool& was_focused,
-    const std::function<void(std::uint16_t)>& cb) {
-    if (!ent.valid()) return;
-    const auto& st = ent.read(app);
-    const bool focused = st.focus_handle().valid() && window.focus_tree().is_focused(st.focus_handle());
-    if (was_focused && !focused && st.value() != last_synced) {
-        std::uint32_t parsed = 0;
-        if (parse_u32_in_range(st.value(), min_v, max_v, parsed)) {
-            last_synced = std::to_string(parsed);
-            if (cb) cb(static_cast<std::uint16_t>(parsed));
-        }
-    }
-    was_focused = focused;
 }
 
 } // namespace
@@ -345,11 +313,6 @@ cgui::AnyElement region_flag(std::string_view code, const UiPalette& p, float w,
             .child(render_icon(UiIcon::Globe, p.muted, std::max(8.0f, std::min(w, h) - 2.0f))));
 }
 
-cgui::AnyElement region_badge(std::string_view code, const UiPalette& p, bool active) {
-    (void)active;
-    return region_flag(code, p, 18.0f, 13.0f);
-}
-
 cgui::AnyElement status_pill(
     std::string_view label,
     cgui::Hsla bg,
@@ -374,8 +337,7 @@ cgui::AnyElement status_pill(
     if (border.has_value()) {
         el.border_1().border_color(*border);
     }
-    (void)mono;
-    el.child(text(label).font_family(p.font_ui).size(px(font_sz)).weight(FontWeight::SemiBold).color(fg).no_wrap());
+    el.child(text(label).font_family(mono ? p.font_mono : p.font_ui).size(px(font_sz)).weight(FontWeight::SemiBold).color(fg).no_wrap());
     return into_any_element(std::move(el));
 }
 
@@ -408,10 +370,12 @@ cgui::AnyElement cclash_toggle(
             .flex_shrink_0()
             .rounded(px(8.0f))
             .bg(track_col)
-            .cursor_pointer()
-            .on_click([on, cb = std::move(on_change)](const ClickEvent& ev, Window&, App&) {
-                ev.stop_propagation();
-                if (cb) cb(!on);
+            .opacity(on_change ? 1.0f : 0.45f)
+            .when(static_cast<bool>(on_change), [&](auto& d) {
+                d.cursor_pointer().on_click([on, cb = std::move(on_change)](const ClickEvent& ev, Window&, App&) {
+                    ev.stop_propagation();
+                    cb(!on);
+                });
             })
             .child(div()
                        .absolute()
@@ -791,219 +755,114 @@ cgui::AnyElement fluent_text_box(
                        .bg(rail_col)));
 }
 
-void init_handles_state(
+void sync_workbench_inputs(
     detail::HandlesState& handles,
+    cgui::Window& window,
     cgui::App& app,
     const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs) {
+    using namespace cgui;
+    using namespace cgui::kit;
     const auto& st = vm.settings;
-    const std::string port_str = std::to_string(st.mixed_port);
-    const std::string socks_str = std::to_string(st.socks_port);
-    const std::string http_str = std::to_string(st.http_port);
-    const std::string mtu_str = std::to_string(st.tun_mtu);
-    const std::string sub_h_str = std::to_string(st.subscription_update_interval_hours);
-    const std::string app_h_str = std::to_string(st.app_update_interval_hours);
-    const std::string geo_h_str = std::to_string(st.geodata_update_interval_hours);
-    const std::string sync_h_str = std::to_string(vm.sync_page.sync_interval_hours);
-
-    handles.port_submit_cb = cbs.on_set_mixed_port;
-    handles.socks_port_submit_cb = cbs.on_set_socks_port;
-    handles.http_port_submit_cb = cbs.on_set_http_port;
-    handles.mtu_submit_cb = cbs.on_set_tun_mtu;
-    handles.sub_hours_submit_cb = cbs.on_set_subscription_update_interval;
-    handles.app_upd_hours_submit_cb = cbs.on_set_app_update_interval;
-    handles.geo_upd_hours_submit_cb = cbs.on_set_geodata_update_interval;
-    handles.sync_hours_submit_cb = cbs.on_sync_set_interval_hours;
-    handles.url_submit_cb = cbs.on_set_test_url;
-    handles.nodes_search_cb = cbs.on_nodes_search_changed;
-    handles.conns_search_cb = cbs.on_connections_search_changed;
-    handles.stats_search_cb = cbs.on_stats_search_changed;
-    handles.rules_search_cb = cbs.on_rules_search_changed;
-    handles.logs_search_cb = cbs.on_logs_search_changed;
-    handles.diag_sites_search_cb = cbs.on_diag_site_search_changed;
-
-    if (!handles.initialized) {
-        handles.initialized = true;
-        handles.last_synced_port = port_str;
-        handles.last_synced_socks_port = socks_str;
-        handles.last_synced_http_port = http_str;
-        handles.last_synced_mtu = mtu_str;
-        handles.last_synced_sub_hours = sub_h_str;
-        handles.last_synced_app_upd_hours = app_h_str;
-        handles.last_synced_geo_upd_hours = geo_h_str;
-        handles.last_synced_sync_hours = sync_h_str;
-        handles.last_synced_test_url = st.test_url;
-
-        handles.nodes_search           = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.connections_search     = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.stats_search           = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.rules_search           = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.logs_search            = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.diag_sites_search      = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.onboarding_url         = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.modal_primary          = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.modal_secondary        = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.modal_tertiary         = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.yaml_override_input    = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{st.global_yaml_override, true}; });
-        handles.proxy_bypass_input     = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{st.system_proxy_bypass, true}; });
-        handles.settings_port          = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{port_str}; });
-        handles.settings_socks_port    = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{socks_str}; });
-        handles.settings_http_port     = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{http_str}; });
-        handles.settings_mtu           = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{mtu_str}; });
-        handles.settings_sub_hours     = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{sub_h_str}; });
-        handles.settings_app_upd_hours = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{app_h_str}; });
-        handles.settings_geo_upd_hours = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{geo_h_str}; });
-        handles.sync_hours             = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{sync_h_str}; });
-        handles.settings_test_url      = app.new_entity<cgui::kit::InputState>([&] { return cgui::kit::InputState{st.test_url}; });
-        handles.tun_scope_input        = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.dns_dom_input          = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.dns_ovs_input          = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.dns_fakeip_input       = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-        handles.command_palette_input  = app.new_entity<cgui::kit::InputState>([] { return cgui::kit::InputState{}; });
-
-        auto* hp = &handles;
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.settings_port, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                std::uint32_t v = 0;
-                if (hp->port_submit_cb && parse_u32_in_range(ev.value, 1u, 65535u, v)) {
-                    hp->last_synced_port = std::to_string(v);
-                    hp->port_submit_cb(static_cast<std::uint16_t>(v));
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.settings_socks_port, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                std::uint32_t v = 0;
-                if (hp->socks_port_submit_cb && parse_u32_in_range(ev.value, 1u, 65535u, v)) {
-                    hp->last_synced_socks_port = std::to_string(v);
-                    hp->socks_port_submit_cb(static_cast<std::uint16_t>(v));
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.settings_http_port, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                std::uint32_t v = 0;
-                if (hp->http_port_submit_cb && parse_u32_in_range(ev.value, 1u, 65535u, v)) {
-                    hp->last_synced_http_port = std::to_string(v);
-                    hp->http_port_submit_cb(static_cast<std::uint16_t>(v));
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.settings_mtu, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                std::uint32_t v = 0;
-                if (hp->mtu_submit_cb && parse_u32_in_range(ev.value, 1280u, 9000u, v)) {
-                    hp->last_synced_mtu = std::to_string(v);
-                    hp->mtu_submit_cb(static_cast<std::uint16_t>(v));
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.settings_sub_hours, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                std::uint32_t v = 0;
-                if (hp->sub_hours_submit_cb && parse_u32_in_range(ev.value, 1u, 720u, v)) {
-                    hp->last_synced_sub_hours = std::to_string(v);
-                    hp->sub_hours_submit_cb(v);
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.settings_app_upd_hours, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                std::uint32_t v = 0;
-                if (hp->app_upd_hours_submit_cb && parse_u32_in_range(ev.value, 1u, 720u, v)) {
-                    hp->last_synced_app_upd_hours = std::to_string(v);
-                    hp->app_upd_hours_submit_cb(v);
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.settings_geo_upd_hours, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                std::uint32_t v = 0;
-                if (hp->geo_upd_hours_submit_cb && parse_u32_in_range(ev.value, 1u, 720u, v)) {
-                    hp->last_synced_geo_upd_hours = std::to_string(v);
-                    hp->geo_upd_hours_submit_cb(v);
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.sync_hours, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                std::uint32_t v = 0;
-                if (hp->sync_hours_submit_cb && parse_u32_in_range(ev.value, 1u, 720u, v)) {
-                    hp->last_synced_sync_hours = std::to_string(v);
-                    hp->sync_hours_submit_cb(v);
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputSubmittedEvent>(
-            handles.settings_test_url, [hp](const cgui::kit::InputSubmittedEvent& ev, cgui::App&) {
-                if (hp->url_submit_cb) {
-                    hp->last_synced_test_url = ev.value;
-                    hp->url_submit_cb(ev.value);
-                }
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
-            handles.nodes_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
-                if (hp->nodes_search_cb) hp->nodes_search_cb(ev.value);
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
-            handles.connections_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
-                if (hp->conns_search_cb) hp->conns_search_cb(ev.value);
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
-            handles.stats_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
-                if (hp->stats_search_cb) hp->stats_search_cb(ev.value);
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
-            handles.rules_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
-                if (hp->rules_search_cb) hp->rules_search_cb(ev.value);
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
-            handles.logs_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
-                if (hp->logs_search_cb) hp->logs_search_cb(ev.value);
-            }));
-        handles.input_subs.push_back(app.subscribe<cgui::kit::InputChangedEvent>(
-            handles.diag_sites_search, [hp](const cgui::kit::InputChangedEvent& ev, cgui::App&) {
-                if (hp->diag_sites_search_cb) hp->diag_sites_search_cb(ev.value);
-            }));
-        return;
+    auto new_input = [&](const std::string& value = {}, bool multiline = false) {
+        return app.new_entity<InputState>([&] { return InputState{value, multiline}; });
+    };
+    if (!handles.nodes_search.valid()) {
+        auto search = [&](const std::string& value, const std::function<void(std::string)>& change) {
+            auto input = new_input(value);
+            handles.input_subs.push_back(app.subscribe<InputChangedEvent>(
+                input, [change](const InputChangedEvent& ev, App&) {
+                    if (change) change(ev.value);
+                }));
+            return input;
+        };
+        handles.nodes_search = search(vm.nodes_search, cbs.on_nodes_search_changed);
+        handles.connections_search = search(vm.connections_search, cbs.on_connections_search_changed);
+        handles.stats_search = search(vm.stats.search_query, cbs.on_stats_search_changed);
+        handles.rules_search = search(vm.rules_search, cbs.on_rules_search_changed);
+        handles.logs_search = search(vm.logs_search, cbs.on_logs_search_changed);
+        handles.diag_sites_search = search(vm.diag.site_search, cbs.on_diag_site_search_changed);
+        handles.modal_primary = new_input();
+        handles.modal_secondary = new_input();
+        handles.modal_tertiary = new_input();
+        handles.yaml_override_input = new_input(st.global_yaml_override, true);
+        handles.proxy_bypass_input = new_input(st.system_proxy_bypass, true);
+        handles.tun_scope_input = new_input();
+        handles.dns_dom_input = new_input();
+        handles.dns_ovs_input = new_input();
+        handles.dns_fakeip_input = new_input();
     }
 
-    sync_input_if_unfocused(app, handles.settings_port, port_str, handles.last_synced_port, handles.port_was_focused);
-    sync_input_if_unfocused(app, handles.settings_socks_port, socks_str, handles.last_synced_socks_port, handles.socks_port_was_focused);
-    sync_input_if_unfocused(app, handles.settings_http_port, http_str, handles.last_synced_http_port, handles.http_port_was_focused);
-    sync_input_if_unfocused(app, handles.settings_mtu, mtu_str, handles.last_synced_mtu, handles.mtu_was_focused);
-    sync_input_if_unfocused(app, handles.settings_sub_hours, sub_h_str, handles.last_synced_sub_hours, handles.sub_hours_was_focused);
-    sync_input_if_unfocused(app, handles.settings_app_upd_hours, app_h_str, handles.last_synced_app_upd_hours, handles.app_upd_hours_was_focused);
-    sync_input_if_unfocused(app, handles.settings_geo_upd_hours, geo_h_str, handles.last_synced_geo_upd_hours, handles.geo_upd_hours_was_focused);
-    sync_input_if_unfocused(app, handles.sync_hours, sync_h_str, handles.last_synced_sync_hours, handles.sync_hours_was_focused);
-    sync_input_if_unfocused(app, handles.settings_test_url, st.test_url, handles.last_synced_test_url, handles.url_was_focused);
+    const auto previous = handles.focused_setting;
+    if (vm.active_tab != UiTab::Settings && vm.active_tab != UiTab::Sync && !previous.valid()) return;
+    handles.focused_setting = {};
+    auto sync_field = [&](Entity<InputState>& input, std::string& last, const std::string& value, auto commit) {
+        if (!input.valid()) {
+            last = value;
+            input = new_input(value);
+            handles.input_subs.push_back(app.subscribe<InputSubmittedEvent>(
+                input, [commit = std::move(commit)](const InputSubmittedEvent&, App& a) { commit(a); }));
+            return;
+        }
+        const auto focus = input.read(app).focus_handle();
+        if (window.focus_tree().is_focused(focus)) {
+            handles.focused_setting = focus;
+        } else if (previous.valid() && previous == focus) {
+            commit(app);
+        } else if (last != value) {
+            last = value;
+            input.update(app, [&](InputState& s, Context<InputState>&) { s.set_value(value); });
+        }
+    };
+    auto number = [&](Entity<InputState>& input, std::string& last, std::uint32_t value,
+                      std::uint32_t min_value, std::uint32_t max_value, const auto& submit) {
+        sync_field(input, last, std::to_string(value),
+                   [&input, &last, min_value, max_value, submit](App& a) {
+                       commit_number(input, a, last, min_value, max_value, submit);
+                   });
+    };
+    number(handles.settings_port, handles.last_synced_port, st.mixed_port, 1, 65535, cbs.on_set_mixed_port);
+    number(handles.settings_socks_port, handles.last_synced_socks_port, st.socks_port, 1, 65535, cbs.on_set_socks_port);
+    number(handles.settings_http_port, handles.last_synced_http_port, st.http_port, 1, 65535, cbs.on_set_http_port);
+    number(handles.settings_mtu, handles.last_synced_mtu, st.tun_mtu, 1280, 9000, cbs.on_set_tun_mtu);
+    number(handles.settings_sub_hours, handles.last_synced_sub_hours,
+           st.subscription_update_interval_hours, 1, 720, cbs.on_set_subscription_update_interval);
+    number(handles.settings_app_upd_hours, handles.last_synced_app_upd_hours,
+           st.app_update_interval_hours, 1, 720, cbs.on_set_app_update_interval);
+    number(handles.settings_geo_upd_hours, handles.last_synced_geo_upd_hours,
+           st.geodata_update_interval_hours, 1, 720, cbs.on_set_geodata_update_interval);
+    number(handles.sync_hours, handles.last_synced_sync_hours,
+           vm.sync_page.sync_interval_hours, 1, 720, cbs.on_sync_set_interval_hours);
+    sync_field(handles.settings_test_url, handles.last_synced_test_url, st.test_url,
+               [&handles, submit = cbs.on_set_test_url](App& a) {
+                   const auto& value = handles.settings_test_url.read(a).value();
+                   if (value == handles.last_synced_test_url) return;
+                   handles.last_synced_test_url = value;
+                   if (submit) submit(value);
+               });
 }
 
-void sync_port_and_url_focus_commit(
-    detail::HandlesState& handles,
-    const WorkbenchCallbacks& cbs,
-    cgui::Window& window,
-    cgui::App& app) {
-    commit_u16_on_blur(window, app, handles.settings_port, 1u, 65535u, handles.last_synced_port, handles.port_was_focused, cbs.on_set_mixed_port);
-    commit_u16_on_blur(window, app, handles.settings_socks_port, 1u, 65535u, handles.last_synced_socks_port, handles.socks_port_was_focused, cbs.on_set_socks_port);
-    commit_u16_on_blur(window, app, handles.settings_http_port, 1u, 65535u, handles.last_synced_http_port, handles.http_port_was_focused, cbs.on_set_http_port);
-    commit_u16_on_blur(window, app, handles.settings_mtu, 1280u, 9000u, handles.last_synced_mtu, handles.mtu_was_focused, cbs.on_set_tun_mtu);
-    commit_u32_on_blur(window, app, handles.settings_sub_hours, 1u, 720u, handles.last_synced_sub_hours, handles.sub_hours_was_focused, cbs.on_set_subscription_update_interval);
-    commit_u32_on_blur(window, app, handles.settings_app_upd_hours, 1u, 720u, handles.last_synced_app_upd_hours, handles.app_upd_hours_was_focused, cbs.on_set_app_update_interval);
-    commit_u32_on_blur(window, app, handles.settings_geo_upd_hours, 1u, 720u, handles.last_synced_geo_upd_hours, handles.geo_upd_hours_was_focused, cbs.on_set_geodata_update_interval);
-    commit_u32_on_blur(window, app, handles.sync_hours, 1u, 720u, handles.last_synced_sync_hours, handles.sync_hours_was_focused, cbs.on_sync_set_interval_hours);
-
-    if (handles.settings_test_url.valid()) {
-        const auto& ust = handles.settings_test_url.read(app);
-        const bool focused = ust.focus_handle().valid() && window.focus_tree().is_focused(ust.focus_handle());
-        if (handles.url_was_focused && !focused && ust.value() != handles.last_synced_test_url) {
-            handles.last_synced_test_url = ust.value();
-            if (cbs.on_set_test_url) cbs.on_set_test_url(ust.value());
-        }
-        handles.url_was_focused = focused;
-    }
+cgui::Div version_footer(const UiSettingsState& settings, const UiPalette& p) {
+    using namespace cgui;
+    std::string label = settings.app_version;
+    if (!settings.kernel_version.empty()) label += " · " + settings.kernel_version;
+    return div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(7.0f))
+        .pt(px(6.0f))
+        .child(render_icon(UiIcon::Logs, p.muted, 13.0f))
+        .child(text(std::move(label)).size(px(12.0f)).color(p.muted).no_wrap());
 }
 
 cgui::AnyElement render_sparkline(
     const std::vector<UiTrafficPoint>& history,
     std::string peak_label,
-    const UiPalette& pal,
-    bool flat_danger) {
+    const UiPalette& pal) {
     using namespace cgui;
     return into_any_element(
-        canvas([history, peak_label = std::move(peak_label), pal, flat_danger](PaintContext& paint) {
+        canvas([history, peak_label = std::move(peak_label), pal](PaintContext& paint) {
             const auto b = paint.bounds();
             if (b.size.width.value < 80.0f || b.size.height.value < 32.0f) return;
 
@@ -1031,35 +890,23 @@ cgui::AnyElement render_sparkline(
             paint.draw_text({px(chart_l - 8.0f - bot_sz.width.value), px(chart_b - bot_sz.height.value * 0.55f)},
                             "0", ax_style);
 
-            if (flat_danger) {
-                std::vector<Point<Pixels>> flat_pts{{px(chart_l), px(chart_b - 1.0f)}, {px(chart_r), px(chart_b - 1.0f)}};
-                paint.stroke_polyline(flat_pts, px(1.5f), pal.danger.with_alpha(0.75f));
-                paint.fill_circle(flat_pts.back(), px(4.5f), pal.card);
-                paint.fill_circle(flat_pts.back(), px(3.0f), pal.danger);
-                return;
-            }
+            if (history.size() < 2) return;
 
-            std::vector<UiTrafficPoint> pts = history;
-            if (pts.size() < 2) {
-                pts = {{1.2, 0.2}, {2.1, 0.35}, {3.4, 0.3}, {2.9, 0.45}, {4.4, 0.38}, {3.6, 0.42}, {4.8, 0.5}};
-            }
-
-            double max_v = 1.0;
-            for (const auto& tp : pts) {
+            double max_v = 1024.0;
+            for (const auto& tp : history) {
                 max_v = std::max({max_v, tp.download_bps, tp.upload_bps});
             }
-            max_v *= 1.15;
 
             std::vector<Point<Pixels>> dl_raw;
             std::vector<Point<Pixels>> ul_raw;
-            dl_raw.reserve(pts.size());
-            ul_raw.reserve(pts.size());
+            dl_raw.reserve(history.size());
+            ul_raw.reserve(history.size());
 
-            const float denom = static_cast<float>(std::max<std::size_t>(1, pts.size() - 1));
-            for (std::size_t i = 0; i < pts.size(); ++i) {
+            const float denom = static_cast<float>(history.size() - 1);
+            for (std::size_t i = 0; i < history.size(); ++i) {
                 const float x = chart_l + (static_cast<float>(i) / denom) * chart_w;
-                const float dn = std::clamp(static_cast<float>(pts[i].download_bps / max_v), 0.0f, 1.0f);
-                const float up = std::clamp(static_cast<float>(pts[i].upload_bps / max_v), 0.0f, 1.0f);
+                const float dn = static_cast<float>(history[i].download_bps / max_v);
+                const float up = static_cast<float>(history[i].upload_bps / max_v);
                 dl_raw.push_back({px(x), px(chart_b - dn * chart_h)});
                 ul_raw.push_back({px(x), px(chart_b - up * chart_h)});
             }

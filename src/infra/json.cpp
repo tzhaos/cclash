@@ -17,6 +17,8 @@ namespace cclash::infra::json {
 
 namespace {
 
+using YyDocPtr = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
+
 std::expected<YyDocPtr, std::string> parse_yyjson_doc(std::string_view raw) {
     yyjson_read_err err{};
     yyjson_doc* doc = yyjson_read_opts(
@@ -29,7 +31,7 @@ std::expected<YyDocPtr, std::string> parse_yyjson_doc(std::string_view raw) {
         return std::unexpected(std::format("JSON parse error at offset {}: {}",
                                            err.pos, err.msg ? err.msg : "invalid JSON"));
     }
-    return YyDocPtr(doc);
+    return YyDocPtr(doc, &yyjson_doc_free);
 }
 
 Value from_yyjson_val(yyjson_val* v) {
@@ -334,7 +336,8 @@ bool Value::operator==(const Value& other) const noexcept {
 }
 
 std::string Value::dump(int indent) const {
-    YyMutDocPtr doc(yyjson_mut_doc_new(nullptr));
+    std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)> doc(
+        yyjson_mut_doc_new(nullptr), &yyjson_mut_doc_free);
     if (!doc) return "null";
     yyjson_mut_val* root = to_yyjson_mut(doc.get(), *this);
     yyjson_mut_doc_set_root(doc.get(), root);
@@ -740,6 +743,8 @@ Value to_json(const domain::WebDavConfig& cfg) {
         {"password_encrypted", cfg.password_encrypted},
         {"last_synced_unix", cfg.last_synced_unix},
         {"last_synced_sha256", cfg.last_synced_sha256},
+        {"last_synced_etag", cfg.last_synced_etag},
+        {"last_local_sha256", cfg.last_local_sha256},
         {"scheduled_sync", cfg.scheduled_sync},
         {"sync_interval_hours", static_cast<uint64_t>(std::clamp<uint32_t>(cfg.sync_interval_hours, 1, 720))},
         {"sync_profiles", cfg.sync_profiles},
@@ -762,6 +767,8 @@ domain::WebDavConfig webdav_config_from_json(const Value& v) {
     }
     cfg.last_synced_unix = v.at_or_null("last_synced_unix").as_i64(0);
     cfg.last_synced_sha256 = v.at_or_null("last_synced_sha256").as_string();
+    cfg.last_synced_etag = v.at_or_null("last_synced_etag").as_string();
+    cfg.last_local_sha256 = v.at_or_null("last_local_sha256").as_string();
     cfg.scheduled_sync = v.at_or_null("scheduled_sync").as_bool(false);
     if (const auto* p = v.find("sync_interval_hours"); p && p->is_number()) {
         cfg.sync_interval_hours = static_cast<uint32_t>(std::clamp<uint64_t>(p->as_u64(6), 1, 720));
@@ -822,7 +829,7 @@ Value to_json(const domain::AppSettings& s) {
         {"tcp_concurrent", s.tcp_concurrent},
         {"sniffer_enabled", s.sniffer_enabled},
         {"find_process_mode", domain::to_api_str(s.find_process_mode)},
-        {"global_client_fingerprint", s.global_client_fingerprint},
+        {"node_default_client_fingerprint", s.global_client_fingerprint},
         {"tun_strict_route", s.tun_strict_route},
         {"tun_mtu", static_cast<uint64_t>(std::clamp<uint16_t>(s.tun_mtu, 1280, 9000))},
         {"latency_test_url", s.latency_test_url},
@@ -846,7 +853,6 @@ Value to_json(const domain::AppSettings& s) {
         {"auto_close_old_connections", s.auto_close_old_connections},
         {"hide_unavailable_nodes", s.hide_unavailable_nodes},
         {"register_clash_scheme", s.register_clash_scheme},
-        {"profiles_grid_view", s.profiles_grid_view},
         {"preflight_canary_enabled", s.preflight_canary_enabled},
         {"multi_sub_fusion_enabled", s.multi_sub_fusion_enabled},
         {"sticky_guard_mode", domain::to_api_str(s.sticky_guard_mode)},
@@ -915,8 +921,9 @@ domain::AppSettings app_settings_from_json(const Value& v, domain::TargetPlatfor
     if (const auto* p = v.find("find_process_mode"); p && p->is_string()) {
         s.find_process_mode = domain::parse_find_process_mode(p->as_string("strict"));
     }
-    if (const auto* p = v.find("global_client_fingerprint"); p && p->is_string()) {
-        s.global_client_fingerprint = domain::trim_copy(p->as_string("chrome"));
+    if (const auto* p = v.find("node_default_client_fingerprint"); p && p->is_string()) {
+        const auto& fingerprint = *p->try_string();
+        if (std::ranges::contains(domain::kClientFingerprints, fingerprint)) s.global_client_fingerprint = fingerprint;
     }
     if (const auto* p = v.find("tun_strict_route"); p && p->is_bool()) s.tun_strict_route = p->as_bool();
     if (const auto* p = v.find("tun_mtu"); p && p->is_number()) {
@@ -981,9 +988,6 @@ domain::AppSettings app_settings_from_json(const Value& v, domain::TargetPlatfor
     }
     if (const auto* p = v.find("register_clash_scheme"); p && p->is_bool()) {
         s.register_clash_scheme = p->as_bool();
-    }
-    if (const auto* p = v.find("profiles_grid_view"); p && p->is_bool()) {
-        s.profiles_grid_view = p->as_bool();
     }
     if (const auto* p = v.find("preflight_canary_enabled"); p && p->is_bool()) {
         s.preflight_canary_enabled = p->as_bool();
@@ -1162,6 +1166,7 @@ domain::ProfileEntry profile_entry_from_json(const Value& v) {
 Value to_json(const domain::KernelRuntimeState& state) {
     return Value::object({
         {"running", state.running},
+        {"service_owned", state.service_owned},
         {"controller_addr", state.controller_addr},
         {"secret", state.secret},
         {"mode", domain::to_api_str(state.mode)},
@@ -1176,6 +1181,7 @@ domain::KernelRuntimeState runtime_state_from_json(const Value& v) {
     domain::KernelRuntimeState st;
     if (!v.is_object()) return st;
     st.running = v.at_or_null("running").as_bool(false);
+    st.service_owned = v.at_or_null("service_owned").as_bool(false);
     st.controller_addr = v.at_or_null("controller_addr").as_string();
     st.secret = v.at_or_null("secret").as_string();
     if (const auto* m = v.find("mode"); m && m->is_string()) {

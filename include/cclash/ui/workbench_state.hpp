@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -112,7 +113,7 @@ struct UiSyncSnapshotItem {
 
 struct UiSyncPageState {
     bool configured = false;
-    bool connected = false;
+    bool connected = false; // This endpoint has completed a sync.
     bool busy = false;
     std::string url_display;
     bool scheduled_sync = false;
@@ -293,7 +294,7 @@ struct UiSettingsState {
     bool tcp_concurrent = true;
     bool sniffer_enabled = true;
     domain::FindProcessMode find_process_mode = domain::FindProcessMode::Strict;
-    std::string global_client_fingerprint = "chrome";
+    std::string global_client_fingerprint = "none";
     bool unified_delay = true;
     std::string test_url = "https://www.gstatic.com/generate_204";
 
@@ -318,7 +319,7 @@ struct UiSettingsState {
     domain::RegionLockExhaustedPolicy region_lock_exhausted = domain::RegionLockExhaustedPolicy::StrictBlock;
     std::string sticky_target_region;
     std::string primary_locked_region;
-    bool disconnect_on_switch = true;
+    bool disconnect_on_switch = false;
     bool hide_timeout_nodes = false;
 
     // 9. 更新 (Updates)
@@ -331,15 +332,11 @@ struct UiSettingsState {
     domain::LogLevel core_log_level = domain::LogLevel::Info;
 
     // WebDAV summary fields (mirrored for modal/status)
-    bool webdav_configured = false;
-    bool webdav_connected = false;
-    bool webdav_auto_sync = false;
-    std::string webdav_status_text = "未配置";
     std::string webdav_url;
     std::string webdav_username;
 
-    std::string geo_version = "2026-12";
-    std::string app_version = "cclash v0.2.4";
+    std::string geodata_status;
+    std::string app_version = "cclash v0.2.5";
     std::string kernel_version = "Mihomo v1.19.36";
     domain::UpdateLifecycle update_state = domain::update_state::Idle{};
     std::optional<domain::ReleaseUpdateInfo> last_update_info;
@@ -378,7 +375,6 @@ enum class UiContextMenuKind : std::uint8_t {
     Connection = 2,
     Profile = 3,
     Rule = 4,
-    Endpoint = 5,
     RulePackPolicy = 6,
     StatsItem = 7,
 };
@@ -398,18 +394,6 @@ struct UiToast {
     bool is_error = false;
 };
 
-struct UiRouteTestResult {
-    std::string query;
-    bool has_result = false;
-    std::string rule_type;
-    std::string rule_payload;
-    std::string display_rule;
-    std::string policy;
-    std::string display_policy;
-    bool is_direct = false;
-    std::int64_t elapsed_us = 0;
-};
-
 struct UiLanQrState {
     bool active = false;
     std::string uri;
@@ -426,49 +410,49 @@ struct WorkbenchState {
     domain::SidebarMode sidebar_mode = domain::SidebarMode::Expanded;
     bool can_go_back = false;
     bool can_go_forward = false;
-    bool has_profiles = true;
+    bool has_profiles = false;
     bool system_lang_is_zh = true;
 
     // Full-Window Windows 11 OOBE First-Run Initialization (CCL-16)
     bool onboarding_active = false;
-    std::uint8_t onboarding_step = 0; // 0: 语言与外观, 1: 接入订阅, 2: 分流偏好, 3: 启动就绪
+    std::uint8_t onboarding_step = 0; // Android: language, import, preferences
     std::string onboarding_imported_name;
 
     // Core & Proxy Status
-    bool core_running = true;
-    bool system_proxy = true;
+    bool core_running = false;
+    bool system_proxy = false;
     bool tun_enabled = false;
     domain::TunScopeMode tun_scope_mode = domain::TunScopeMode::Global;
     domain::ProxyMode proxy_mode = domain::ProxyMode::Rule;
     std::string kernel_version = "Mihomo v1.19.36";
     std::string last_kernel_error;
     std::uint16_t mixed_port = 7897;
-    UiCheckStatus endpoint_status = UiCheckStatus::Ok;
+    UiCheckStatus endpoint_status = UiCheckStatus::Pending;
 
     // Live Traffic & Active Chain (Overview / CCL-01, CCL-02, CCL-14)
-    std::string download_speed = "4.82 MB/s";
-    std::string upload_speed = "312 KB/s";
-    std::string sparkline_peak_label = "5 MB/s";
-    std::uint32_t active_connections_count = 14;
-    std::string total_traffic = "1.84 GB";
+    std::string download_speed = "0 B/s";
+    std::string upload_speed = "0 B/s";
+    std::string sparkline_peak_label = "1 KB/s";
+    std::uint32_t active_connections_count = 0;
+    std::string total_traffic = "0 B";
     std::vector<UiTrafficPoint> traffic_history;
 
-    std::string exit_region_code = "JP";
-    std::string exit_node_name = "日本东京 01";
-    std::int32_t exit_delay_ms = 38;
-    std::string exit_ip_text = "103.152.220.48 · Tokyo";
+    std::string exit_region_code = "--";
+    std::string exit_node_name;
+    std::int32_t exit_delay_ms = 0;
+    std::string exit_ip_text = "--";
     domain::ProfileHealthStatus active_profile_health;
     std::string active_profile_id;
     std::string active_profile_url;
-    std::string active_profile_name = "Nebula Pro";
-    float active_profile_quota_fraction = 0.362f;
-    std::string active_profile_quota_text = "36.2 / 100 GB";
+    std::string active_profile_name;
+    float active_profile_quota_fraction = 0.0f;
+    std::string active_profile_quota_text = "--";
     std::string active_profile_expiry_text;
     bool has_healthy_backup = false;
     bool multi_sub_enabled = false;
 
     // Policy Groups & Nodes
-    std::string selected_group = "节点选择";
+    std::string selected_group;
     std::string region_filter; // empty = All
     domain::SortMode sort_mode = domain::SortMode::Latency;
     bool hide_timeout_nodes = false;
@@ -476,16 +460,14 @@ struct WorkbenchState {
     bool speedtest_running = false;
     std::uint32_t speedtest_total = 0;
     std::uint32_t speedtest_completed = 0;
-    std::string speedtest_group;
     bool refreshing_exit_ip = false;
     bool refreshing_profile = false;
-    std::vector<std::string> testing_nodes;
+    std::unordered_set<std::string> testing_nodes;
     std::vector<UiGroupItem> groups;
     std::vector<std::pair<std::string, std::size_t>> sticky_regions; // (region_code, node_count)
     std::uint32_t region_lock_sub_count = 1;
 
     // Profiles & Explicit-Consent External Clash Importer (strictly unscanned by default)
-    bool profiles_grid_view = false;
     std::vector<UiProfileItem> profiles;
     std::uint8_t import_tab = 0; // 0: 链接与本地, 1: 其他 Clash 软件
     bool external_scan_consented = false;
@@ -538,7 +520,6 @@ struct WorkbenchState {
     UiSettingsState settings;
 
     // Transient UI Overlays
-    UiRouteTestResult route_test;
     UiLanQrState lan_qr;
     UiModalState modal;
     UiContextMenuState context_menu;
@@ -548,6 +529,13 @@ struct WorkbenchState {
     std::vector<std::string> refreshing_profile_ids;
     bool refreshing_all_profiles = false;
     bool geodata_updating = false;
+};
+
+struct RegionLockChange {
+    std::optional<std::string> region{};
+    std::optional<domain::RegionLockScope> scope{};
+    std::optional<domain::RegionLockSwitchMode> switch_mode{};
+    std::optional<domain::RegionLockExhaustedPolicy> exhausted{};
 };
 
 struct WorkbenchCallbacks {
@@ -562,13 +550,13 @@ struct WorkbenchCallbacks {
 
     // OOBE First-Run Initialization
     std::function<void(std::uint8_t)> on_set_onboarding_step;
-    std::function<void()> on_onboarding_skip_step;
     std::function<void()> on_onboarding_next_or_finish;
     std::function<void()> on_skip_onboarding_all;
     std::function<void()> on_reopen_onboarding;
 
     // Core & Proxy Control
     std::function<void()> on_start_core;
+    std::function<void()> on_reconnect_vpn;
     std::function<void()> on_stop_core;
     std::function<void()> on_toggle_vpn_core;
     std::function<void(bool)> on_toggle_system_proxy;
@@ -584,9 +572,8 @@ struct WorkbenchCallbacks {
     std::function<void(std::string, std::string)> on_select_node;
     std::function<void(std::string)> on_clear_fixed_node;
     std::function<void(std::string)> on_set_region_filter;
-    std::function<void()> on_cycle_sort_mode;
+    std::function<void(domain::SortMode)> on_set_sort_mode;
     std::function<void(bool)> on_toggle_hide_timeout;
-    std::function<void(std::string)> on_test_group_latency;
     std::function<void(std::string)> on_test_single_node;
     std::function<void()> on_test_active_view;
     std::function<void()> on_test_all_groups;
@@ -607,7 +594,6 @@ struct WorkbenchCallbacks {
     std::function<void(std::string)> on_delete_profile;
     std::function<void(std::string, int)> on_reorder_profile; // id, delta (-1 or +1)
     std::function<void(std::string)> on_export_profile_yaml;
-    std::function<void(bool)> on_set_profiles_grid_view;
     std::function<void(bool)> on_set_multi_sub_enabled;
     std::function<void(std::string, domain::SubscriptionFusionRole)> on_set_profile_fusion_role;
 
@@ -617,12 +603,9 @@ struct WorkbenchCallbacks {
     std::function<void()> on_close_all_connections;
     std::function<void(std::string)> on_select_connection;
     std::function<void(std::string)> on_close_connection;
-    std::function<void(std::string)> on_test_route;
-    std::function<void()> on_clear_route_test;
     std::function<void(std::string)> on_direct_app_from_connection;
     std::function<void(std::string)> on_direct_domain_from_connection;
     std::function<void()> on_start_lan_qr_transfer;
-    std::function<void()> on_stop_lan_qr_transfer;
     std::function<void(std::vector<std::uint8_t>)> on_import_lan_qr_zip_bytes;
     std::function<void(std::string, std::string, std::string)> on_quick_add_rule; // type, payload, policy
 
@@ -701,6 +684,7 @@ struct WorkbenchCallbacks {
     std::function<void(bool)> on_set_system_proxy_guard;
     std::function<void(std::string)> on_save_proxy_bypass;
     std::function<void()> on_uwp_loopback_exempt;
+    std::function<void()> on_reset_network_settings;
     std::function<void(std::uint16_t)> on_set_mixed_port;
     std::function<void(bool)> on_set_socks_port_enabled;
     std::function<void(std::uint16_t)> on_set_socks_port;
@@ -725,13 +709,7 @@ struct WorkbenchCallbacks {
     std::function<void(std::uint32_t)> on_set_subscription_update_interval;
     std::function<void(bool)> on_set_auto_failover_backup;
     std::function<void(bool)> on_set_preflight_canary;
-    std::function<void(domain::StickyGuardMode)> on_set_sticky_guard_mode;
-    std::function<void(domain::RegionLockScope)> on_set_region_lock_scope;
-    std::function<void(domain::RegionLockSwitchMode)> on_set_region_lock_switch;
-    std::function<void(domain::RegionLockExhaustedPolicy)> on_set_region_lock_exhausted;
-    std::function<void(std::string)> on_set_sticky_target_region;
-    std::function<void(std::string)> on_toggle_primary_region_lock;
-    std::function<void(std::string)> on_select_region_lock_apply;
+    std::function<void(RegionLockChange)> on_apply_region_lock;
     std::function<void(bool)> on_set_auto_check_app_update;
     std::function<void(std::uint32_t)> on_set_app_update_interval;
     std::function<void(bool)> on_set_auto_update_geodata;
@@ -754,7 +732,6 @@ struct WorkbenchCallbacks {
 
     std::function<void(std::string, std::string, std::string)> on_save_webdav_config;
     std::function<void(std::string, std::string, std::string)> on_test_webdav_config;
-    std::function<void(bool)> on_set_webdav_auto_sync;
     std::function<void()> on_webdav_push;
     std::function<void()> on_webdav_pull;
 

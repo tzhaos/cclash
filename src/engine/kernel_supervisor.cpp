@@ -11,15 +11,15 @@
 #include <chrono>
 #include <format>
 #include <future>
-#include <mutex>
 #include <sstream>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
 #include "cbase/os.hpp"
+#include "cclash/domain/i18n.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/engine/kernel_rpc_client.hpp"
+#include "cclash/engine/runtime_config.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/net.hpp"
 #include "cclash/infra/os.hpp"
@@ -36,22 +36,18 @@ bool same_path_ci(const std::filesystem::path& a, const std::filesystem::path& b
     return _wcsicmp(a.wstring().c_str(), b.wstring().c_str()) == 0;
 }
 
-bool probe_http_204_ok(
-    std::string_view url, infra::HttpProxyKind kind, std::string_view proxy_hp, uint32_t timeout_ms) {
+bool probe_http_204_ok(std::string_view url, uint16_t port) {
     infra::HttpRequest req;
     req.method = "GET";
     req.url = std::string(url);
-    req.proxy_kind = kind;
-    req.proxy_host_port = std::string(proxy_hp);
-    req.timeout_ms = timeout_ms;
-    req.max_redirects = 1;
-    req.headers.emplace_back("User-Agent", "cclash/0.2.4");
+    req.proxy_kind = infra::HttpProxyKind::NamedProxy;
+    req.proxy_host_port = std::format("127.0.0.1:{}", port);
+    req.timeout_ms = 2200;
+    req.max_redirects = 0;
+    req.headers.emplace_back("User-Agent", "cclash/0.2.5");
     auto resp = infra::http_request(req);
     return resp && resp->status_code == 204;
 }
-
-std::mutex g_android_hooks_mtx;
-AndroidVpnKernelHooks g_android_hooks{};
 
 struct HandleCloser {
     void operator()(HANDLE handle) const noexcept {
@@ -68,7 +64,8 @@ std::unexpected<std::string> win32_error(std::string_view operation, DWORD code 
 std::expected<UniqueHandle, std::string> spawn_mihomo(
     const std::filesystem::path& exe, std::wstring cmd, HANDLE output, HANDLE job = nullptr) {
     SIZE_T size = 0;
-    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    const DWORD attribute_count = job ? 2u : 1u;
+    InitializeProcThreadAttributeList(nullptr, attribute_count, 0, &size);
     if (!size) return win32_error("Size process attribute list");
     std::vector<unsigned char> storage(size);
     STARTUPINFOEXW si{};
@@ -77,7 +74,7 @@ std::expected<UniqueHandle, std::string> spawn_mihomo(
     si.StartupInfo.hStdOutput = output;
     si.StartupInfo.hStdError = output;
     si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
-    if (!InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size)) {
+    if (!InitializeProcThreadAttributeList(si.lpAttributeList, attribute_count, 0, &size)) {
         return win32_error("Initialize process attribute list");
     }
     const std::unique_ptr<std::remove_pointer_t<LPPROC_THREAD_ATTRIBUTE_LIST>, decltype(&DeleteProcThreadAttributeList)>
@@ -87,23 +84,20 @@ std::expected<UniqueHandle, std::string> spawn_mihomo(
         return win32_error("Set inherited Mihomo handles");
     }
 
+    // Create the process inside the job. A crash between process creation
+    // and a later AssignProcessToJobObject would strand a suspended child.
+    if (job && !UpdateProcThreadAttribute(attributes.get(), 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                          &job, sizeof(job), nullptr, nullptr)) {
+        return win32_error("Attach Mihomo to job");
+    }
     PROCESS_INFORMATION pi{};
-    const DWORD flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | (job ? CREATE_SUSPENDED : 0);
+    const DWORD flags = CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT;
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, TRUE, flags,
                         nullptr, nullptr, &si.StartupInfo, &pi)) {
         return win32_error("Launch Mihomo");
     }
-    UniqueHandle process(pi.hProcess);
-    UniqueHandle thread(pi.hThread);
-    if (job) {
-        if (!AssignProcessToJobObject(job, process.get()) || ResumeThread(thread.get()) == DWORD(-1)) {
-            auto error = win32_error("Assign or resume Mihomo in job");
-            TerminateProcess(process.get(), 1);
-            WaitForSingleObject(process.get(), 2000);
-            return error;
-        }
-    }
-    return std::expected<UniqueHandle, std::string>{std::move(process)};
+    CloseHandle(pi.hThread);
+    return UniqueHandle(pi.hProcess);
 }
 
 struct CaptureResult {
@@ -279,6 +273,22 @@ std::optional<KernelProbeResult> discover_existing_core(
     return std::nullopt;
 }
 
+// A concurrent Mihomo process must own its cache.db. Share only the managed
+// geodata, never the main process's writable working directory.
+std::expected<void, std::string> prepare_core_home(
+    const std::filesystem::path& data_dir, const std::filesystem::path& home) {
+    std::error_code ec;
+    std::filesystem::create_directories(home, ec);
+    if (ec) return std::unexpected(ec.message());
+    for (const auto* name : kBundledGeodataFiles) {
+        const auto source = data_dir / name;
+        if (!std::filesystem::is_regular_file(source, ec)) continue;
+        std::filesystem::copy_file(source, home / name, std::filesystem::copy_options::update_existing, ec);
+        if (ec) return std::unexpected(ec.message());
+    }
+    return {};
+}
+
 void ensure_bundled_geodata_seeded(
     const std::filesystem::path& core_exe, const std::filesystem::path& data_dir) {
     std::error_code ec;
@@ -369,7 +379,7 @@ struct MihomoProcess {
     std::expected<std::string, std::string> launch(
         const std::filesystem::path& core_exe, const std::filesystem::path& data_dir,
         const std::filesystem::path& yaml_path, const std::filesystem::path& log_path,
-        const KernelRpcClient& api, std::chrono::milliseconds timeout) {
+        const KernelRpcClient& api, const domain::AppSettings& settings, std::chrono::milliseconds timeout) {
         UniqueHandle new_job(CreateJobObjectW(nullptr, nullptr));
         if (!new_job) return win32_error("Create Mihomo job");
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
@@ -395,13 +405,22 @@ struct MihomoProcess {
                 auto detail = extract_mihomo_error_summary(cbase::read_text_file(log_path).value_or(""));
                 return std::unexpected(detail.value_or(std::format("Mihomo exited early (code {})", code)));
             }
-            auto version = api.get_version();
-            if (version && WaitForSingleObject(child->get(), 0) == WAIT_TIMEOUT) {
-                process = std::move(*child);
-                job = std::move(new_job);
-                return normalize_mihomo_version(*version);
+            if (auto version = api.get_version()) {
+                const auto config = api.get_configs_summary(500u);
+                if (!config) {
+                    last_error = config.error();
+                } else if (*config != KernelConfigSummary::from_settings(settings)) {
+                    last_error = "Mihomo did not apply the requested proxy or TUN configuration";
+                } else if (!config->listeners_ready(std::chrono::milliseconds(80))) {
+                    last_error = "The configured proxy ports are not listening";
+                } else if (WaitForSingleObject(child->get(), 0) == WAIT_TIMEOUT) {
+                    process = std::move(*child);
+                    job = std::move(new_job);
+                    return normalize_mihomo_version(*version);
+                }
+            } else {
+                last_error = version.error();
             }
-            if (!version) last_error = version.error();
             WaitForSingleObject(child->get(), 80);
         }
         // Stop the child before reading its log or removing a canary configuration.
@@ -465,7 +484,9 @@ std::expected<domain::KernelRunningInfo, std::string> KernelSupervisor::start(
     const domain::AppSettings& settings,
     std::span<const SubscriptionSource> extra_sources,
     bool primary_health_unusable) {
-    stop();
+    // The desktop command owns RuntimeLock across the IPC request. The service
+    // dispatches one request at a time and must never wait on its caller's lock.
+    if (is_running()) return std::unexpected("A core is already running");
     std::error_code ec;
     if (!std::filesystem::is_regular_file(core_exe, ec)) {
         return std::unexpected(std::format("mihomo core not found: {}", infra::wide_to_utf8(core_exe.wstring())));
@@ -476,6 +497,11 @@ std::expected<domain::KernelRunningInfo, std::string> KernelSupervisor::start(
 
     auto port = allocate_free_loopback_port();
     if (!port) return std::unexpected(port.error());
+    for (auto listener : KernelConfigSummary::from_settings(settings).ports()) {
+        if (listener && (listener == *port || infra::wait_for_local_port(listener, std::chrono::milliseconds(50)))) {
+            return std::unexpected(std::format("Proxy port {} is already in use", listener));
+        }
+    }
     const std::string controller_addr = std::format("127.0.0.1:{}", *port);
     const std::string secret = generate_controller_secret();
     if (secret.empty()) return std::unexpected("Failed to generate Mihomo controller secret");
@@ -490,7 +516,8 @@ std::expected<domain::KernelRunningInfo, std::string> KernelSupervisor::start(
     const auto log_path = data_dir / L"mihomo.log";
     auto api = KernelRpcClient::create(controller_addr, secret);
     if (!api) return std::unexpected(api.error());
-    auto version = impl_->child.launch(core_exe, data_dir, runtime_yaml_path, log_path, *api, std::chrono::seconds(8));
+    auto version = impl_->child.launch(
+        core_exe, data_dir, runtime_yaml_path, log_path, *api, settings, std::chrono::seconds(8));
     if (!version) return std::unexpected(version.error());
     impl_->running = domain::KernelRunningInfo{
         *version, controller_addr, secret, GetProcessId(impl_->child.process.get()), runtime_yaml_path};
@@ -525,7 +552,7 @@ CanaryProbeReport run_shadow_canary_probe(
     const std::filesystem::path& data_dir,
     std::string_view primary_yaml,
     const domain::AppSettings& settings,
-    std::span<const SubscriptionSource> extra_sources,
+    CanaryContext context,
     bool run_network_probes) {
     const auto t0 = std::chrono::steady_clock::now();
     CanaryProbeReport report;
@@ -562,29 +589,32 @@ CanaryProbeReport run_shadow_canary_probe(
         return finish();
     }
 
+    const auto home = run_network_probes ? data_dir / "preflight" : data_dir;
+    if (run_network_probes) {
+        if (auto prepared = prepare_core_home(data_dir, home); !prepared) {
+            report.failure_reason = prepared.error();
+            return finish();
+        }
+    }
     const uint64_t seq = g_canary_seq.fetch_add(1, std::memory_order_relaxed);
     CanaryFiles guard;
-    guard.yaml_path = data_dir / std::format(L"canary_{}_{}.yaml", GetCurrentProcessId(), seq);
-    guard.log_path = data_dir / std::format(L"canary_{}_{}.log", GetCurrentProcessId(), seq);
+    guard.yaml_path = home / std::format(L"canary_{}_{}.yaml", GetCurrentProcessId(), seq);
+    guard.log_path = home / std::format(L"canary_{}_{}.log", GetCurrentProcessId(), seq);
 
     // Step 1: Full syntax check via mihomo -t on the exact target settings
     const std::string check_yaml = synthesize_runtime_yaml(
-        primary_yaml, settings, "127.0.0.1:0", "canary-syntax", extra_sources);
+        primary_yaml, settings, "127.0.0.1:0", "canary-syntax", context.extra, context.primary_health_unusable);
     if (auto wr = cbase::write_text_file_atomic(guard.yaml_path, check_yaml); !wr) {
         report.failure_reason = std::format("Write canary YAML: {}", wr.error());
         return finish();
     }
-    if (auto chk = KernelSupervisor::test_config(core_exe, data_dir, guard.yaml_path); !chk) {
+    if (auto chk = KernelSupervisor::test_config(core_exe, home, guard.yaml_path); !chk) {
         report.failure_reason = chk.error();
         return finish();
     }
     report.syntax_ok = true;
 
-    if (!run_network_probes) {
-        report.direct_ok = true;
-        report.proxy_ok = true;
-        return finish();
-    }
+    if (!run_network_probes) return finish();
 
     // Step 2: Allocate two isolated ephemeral loopback ports for shadow live probing
     auto mixed_port = allocate_free_loopback_port();
@@ -608,7 +638,7 @@ CanaryProbeReport run_shadow_canary_probe(
         return finish();
     }
     const std::string shadow_yaml = synthesize_runtime_yaml(
-        primary_yaml, shadow_settings, shadow_ctrl, shadow_secret, extra_sources);
+        primary_yaml, shadow_settings, shadow_ctrl, shadow_secret, context.extra, context.primary_health_unusable);
     if (auto wr = cbase::write_text_file_atomic(guard.yaml_path, shadow_yaml); !wr) {
         report.failure_reason = std::format("Write shadow YAML: {}", wr.error());
         return finish();
@@ -620,118 +650,67 @@ CanaryProbeReport run_shadow_canary_probe(
         return finish();
     }
     MihomoProcess shadow;
-    if (auto ready = shadow.launch(core_exe, data_dir, guard.yaml_path, guard.log_path, *api,
+    if (auto ready = shadow.launch(core_exe, home, guard.yaml_path, guard.log_path, *api, shadow_settings,
                                    std::chrono::milliseconds(2500)); !ready) {
         report.failure_reason = ready.error();
         return finish();
     }
 
-    const std::string proxy_hp = std::format("127.0.0.1:{}", *mixed_port);
-    const std::string delay_url = domain::validate_latency_test_url(settings.latency_test_url)
-                                      .value_or("https://www.gstatic.com/generate_204");
-
-    // Step 3: Concurrent direct-plane & proxy-plane verification
-    auto fut_direct = std::async(std::launch::async, [&]() -> std::pair<bool, bool> {
-        if (probe_http_204_ok("http://connect.rom.miui.com/generate_204", infra::HttpProxyKind::NamedProxy, proxy_hp, 2000) ||
-            probe_http_204_ok("http://wifi.vivo.com.cn/generate_204", infra::HttpProxyKind::NamedProxy, proxy_hp, 2000)) {
-            return {true, false};
-        }
-        const bool bypass_ok = probe_http_204_ok(
-            "http://connect.rom.miui.com/generate_204", infra::HttpProxyKind::BypassProxy, "", 1200);
-        return {false, !bypass_ok};
-    });
-
-    auto fut_proxy = std::async(std::launch::async, [&]() -> std::tuple<bool, std::optional<std::string>, std::optional<std::string>> {
-        if (probe_http_204_ok("https://cp.cloudflare.com/generate_204", infra::HttpProxyKind::NamedProxy, proxy_hp, 2200) ||
-            probe_http_204_ok("https://www.gstatic.com/generate_204", infra::HttpProxyKind::NamedProxy, proxy_hp, 2200)) {
-            return {true, std::nullopt, std::nullopt};
-        }
-        if (auto snap = api->get_proxies()) {
-            const domain::ProxyGroup* sel_grp = nullptr;
-            for (const auto& g : snap->groups) {
-                if (!g.hidden && g.group_type.is_selectable()) {
-                    sel_grp = &g;
-                    break;
-                }
-            }
-            if (sel_grp) {
-                size_t tested = 0;
-                for (const auto& member : sel_grp->all) {
-                    if (tested >= 4) break;
-                    if (member == "DIRECT" || member == "REJECT" || member == "REJECT-DROP" ||
-                        member == "PASS" || domain::is_junk_info_node_name(member)) {
-                        continue;
-                    }
-                    if (const auto it = snap->nodes.find(member); it != snap->nodes.end()) {
-                        const auto& t = it->second.node_type;
-                        if (t == "Selector" || t == "URLTest" || t == "Fallback" || t == "LoadBalance") {
-                            continue;
-                        }
-                    }
-                    ++tested;
-                    if (auto d = api->test_node_delay(member, delay_url, 1500); d && *d > 0) {
-                        (void)api->select_proxy(sel_grp->name, member);
-                        return {true, sel_grp->name, member};
-                    }
-                }
-            }
-        }
-        return {false, std::nullopt, std::nullopt};
-    });
-
-    const auto [direct_ok, host_offline] = fut_direct.get();
-    auto [proxy_ok, sug_grp, sug_node] = fut_proxy.get();
-    report.direct_ok = direct_ok;
-    report.host_offline = host_offline;
-    report.proxy_ok = proxy_ok;
-    report.suggested_group = std::move(sug_grp);
-    report.suggested_node = std::move(sug_node);
-    if (!direct_ok && !host_offline) {
-        report.failure_reason = "Shadow canary direct plane failed while host network is online (possible DNS/routing blackout)";
-    } else if (!proxy_ok && !host_offline) {
-        report.failure_reason = "Shadow canary proxy plane timed out on all tested nodes";
+    // Only the candidate's own routing decisions count. If a target set is
+    // unreachable, compare against the same URLs on the current listener.
+    enum class Reachability { Confirmed, Lost, Unknown };
+    const auto compare = [&](std::array<std::string_view, 2> urls) {
+        const auto reachable = [&](uint16_t port) {
+            return std::ranges::any_of(urls, [&](auto url) { return probe_http_204_ok(url, port); });
+        };
+        if (reachable(*mixed_port)) return Reachability::Confirmed;
+        if (context.current_port && reachable(*context.current_port)) return Reachability::Lost;
+        return Reachability::Unknown;
+    };
+    auto remote = std::async(std::launch::async, compare, std::array<std::string_view, 2>{
+        "https://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204"});
+    const auto local = compare({"http://connect.rom.miui.com/generate_204", "http://wifi.vivo.com.cn/generate_204"});
+    const auto external = remote.get();
+    report.direct_ok = local == Reachability::Confirmed;
+    report.proxy_ok = external == Reachability::Confirmed;
+    if (local == Reachability::Lost || external == Reachability::Lost) {
+        report.failure_reason = i18n::tr("新配置无法访问当前可用的检测地址，已保留原配置",
+                                         "The new configuration lost access to a reachable check endpoint. Kept the current configuration.");
+    } else if ((!report.direct_ok && !report.proxy_ok) ||
+               (!context.current_port && settings.mode != domain::ProxyMode::Direct && !report.proxy_ok)) {
+        report.failure_reason = i18n::tr("未能确认新配置的网络连接", "Could not confirm connectivity with the new configuration.");
     }
     return finish();
 }
 
-std::filesystem::path last_known_good_yaml_path(const std::filesystem::path& data_dir) { return data_dir / L"last_known_good.yaml"; }
-std::expected<void, std::string> save_last_known_good_yaml(const std::filesystem::path& data_dir, std::string_view runtime_yaml) {
-    return infra::write_atomic_string(last_known_good_yaml_path(data_dir), runtime_yaml);
+namespace {
+
+infra::ServiceCoreCallbacks service_callbacks(KernelSupervisor& core_mgr) {
+    infra::ServiceCoreCallbacks cbs;
+    cbs.start_core = [&](const std::filesystem::path& exe, const std::filesystem::path& dir, std::string_view yaml,
+                         const domain::AppSettings& st, std::span<const domain::SubscriptionSource> extra,
+                         bool pri_bad) -> std::expected<domain::KernelRunningInfo, std::string> {
+        if (auto valid = validate_service_profile(yaml, st.yaml_override); !valid) {
+            return std::unexpected(valid.error());
+        }
+        return core_mgr.start(exe, runtime_config_path(dir, true).parent_path(), yaml, st, extra, pri_bad);
+    };
+    cbs.stop_core = [&]() { core_mgr.stop(); };
+    cbs.is_core_running = [&]() { return core_mgr.is_running(); };
+    return cbs;
 }
-std::optional<std::string> load_last_known_good_yaml(const std::filesystem::path& data_dir) {
-    auto raw = infra::read_text_file(last_known_good_yaml_path(data_dir));
-    if (!raw || domain::trim_sv(*raw).empty()) return std::nullopt;
-    return *raw;
-}
+
+} // namespace
+
 std::expected<void, std::string> run_tun_service_ipc_server(std::shared_ptr<std::atomic<bool>> stop_flag) {
-    return run_tun_service_ipc_server_on(infra::kServiceIpcAddr, infra::service_token_path(), std::move(stop_flag));
+    KernelSupervisor core;
+    return infra::run_service_ipc_server(std::move(stop_flag), service_callbacks(core));
 }
 
 std::expected<void, std::string> run_tun_service_ipc_server_on(
     std::string_view bind_addr, const std::filesystem::path& token_path, std::shared_ptr<std::atomic<bool>> stop_flag) {
-    KernelSupervisor core_mgr;
-    infra::ServiceCoreCallbacks cbs;
-    cbs.start_core = [&](const std::filesystem::path& exe, const std::filesystem::path& dir, std::string_view yaml,
-                         const domain::AppSettings& st, std::span<const domain::SubscriptionSource> extra,
-                         bool pri_bad) {
-        return core_mgr.start(exe, dir, yaml, st, extra, pri_bad);
-    };
-    cbs.stop_core = [&]() { core_mgr.stop(); };
-    cbs.is_core_running = [&]() { return core_mgr.is_running(); };
-    return infra::run_service_ipc_server_on(bind_addr, token_path, std::move(stop_flag), std::move(cbs));
-}
-
-void set_android_vpn_kernel_hooks(AndroidVpnKernelHooks hooks) {
-    std::lock_guard<std::mutex> lock(g_android_hooks_mtx);
-    g_android_hooks = std::move(hooks);
-}
-void reset_android_vpn_kernel_hooks() {
-    std::lock_guard<std::mutex> lock(g_android_hooks_mtx);
-    g_android_hooks = AndroidVpnKernelHooks{};
-}
-AndroidVpnKernelHooks get_android_vpn_kernel_hooks() {
-    std::lock_guard<std::mutex> lock(g_android_hooks_mtx);
-    return g_android_hooks;
+    KernelSupervisor core;
+    return infra::run_service_ipc_server_on(bind_addr, token_path, std::move(stop_flag), service_callbacks(core));
 }
 
 } // namespace cclash::engine

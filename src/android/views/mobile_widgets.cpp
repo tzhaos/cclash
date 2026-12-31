@@ -518,7 +518,7 @@ AnyElement render_mobile_root(
     auto root = div().relative().flex().flex_col().w_full().h_full().bg(p.canvas).overflow_hidden();
 
     const SubPage sp = ctx.router.current_subpage();
-    if (vm.onboarding_active || sp == SubPage::Welcome) {
+    if (vm.onboarding_active && sp == SubPage::None) {
         root.child(render_onboarding_subpage(vm, cbs, ctx));
     } else if (sp != SubPage::None) {
         // Track #2 — Subpage Push/Pop (240ms ease_out_expo)
@@ -534,7 +534,8 @@ AnyElement render_mobile_root(
         if (expo_p < 0.995f && ctx.router.subpage_entering) {
             auto under = div().absolute().inset_0()
                              .paint_offset({px(-24.0f * expo_p), px(0.0f)});
-            under.child(render_main_tab_shell(vm, cbs, ctx, false));
+            if (vm.onboarding_active) under.child(render_onboarding_subpage(vm, cbs, ctx));
+            else under.child(render_main_tab_shell(vm, cbs, ctx, false));
             root.child(std::move(under));
             root.child(div().absolute().inset_0().bg(hsla(0.0f, 0.0f, 0.0f, 0.18f * expo_p)));
 

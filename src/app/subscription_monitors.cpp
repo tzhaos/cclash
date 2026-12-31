@@ -1,23 +1,15 @@
 #include "subscription_monitors.hpp"
+#include "app_time.hpp"
 
 #include <algorithm>
 #include <format>
+#include <utility>
 
 #include "cclash/domain/i18n.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/engine/quota_monitor.hpp"
 
 namespace cclash::app {
-
-namespace {
-
-int64_t current_unix_secs() noexcept {
-    return std::chrono::duration_cast<std::chrono::seconds>(
-               std::chrono::system_clock::now().time_since_epoch())
-        .count();
-}
-
-} // namespace
 
 SubscriptionMonitors::~SubscriptionMonitors() {
     stop();
@@ -32,6 +24,8 @@ void SubscriptionMonitors::start(MonitorHostHooks hooks) {
         stop_requested_ = false;
         startup_pending_ = true;
         resume_pending_ = false;
+        scheduled_refresh_pending_ = false;
+        scheduled_sync_pending_ = false;
         failure_probe_at_.reset();
         webdav_push_at_.reset();
         const auto now = std::chrono::steady_clock::now();
@@ -68,6 +62,16 @@ void SubscriptionMonitors::notify_system_resume() {
         resume_pending_ = true;
     }
     cv_.notify_all();
+}
+
+void SubscriptionMonitors::notify_scheduled_jobs(bool refresh, bool sync) {
+    {
+        std::lock_guard lk(mu_);
+        if (!running_) return;
+        scheduled_refresh_pending_ |= refresh;
+        scheduled_sync_pending_ |= sync;
+    }
+    cv_.notify_one();
 }
 
 void SubscriptionMonitors::notify_proxy_failure() {
@@ -110,6 +114,8 @@ void SubscriptionMonitors::worker_loop() {
         bool do_webdav_push = false;
         bool do_periodic_quota = false;
         bool do_periodic_refresh = false;
+        bool do_scheduled_refresh = false;
+        bool do_scheduled_sync = false;
         bool do_proxy_guard = false;
 
         {
@@ -117,9 +123,6 @@ void SubscriptionMonitors::worker_loop() {
             if (stop_requested_) break;
 
             auto next_wake = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-            if (startup_pending_ || resume_pending_) {
-                next_wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
-            }
             if (startup_update_check_at_ && *startup_update_check_at_ < next_wake) {
                 next_wake = *startup_update_check_at_;
             }
@@ -130,13 +133,15 @@ void SubscriptionMonitors::worker_loop() {
                 next_wake = *webdav_push_at_;
             }
 
-            cv_.wait_until(lk, next_wake, [&]() {
-                return stop_requested_ || startup_pending_ || resume_pending_ ||
-                       (startup_update_check_at_ && std::chrono::steady_clock::now() >= *startup_update_check_at_) ||
-                       (failure_probe_at_ && std::chrono::steady_clock::now() >= *failure_probe_at_) ||
-                       (webdav_push_at_ && std::chrono::steady_clock::now() >= *webdav_push_at_);
-            });
+            // A new deadline can be earlier than next_wake. Recompute it on every notification.
+            if (!startup_pending_ && !resume_pending_ && !scheduled_refresh_pending_ && !scheduled_sync_pending_) {
+                cv_.wait_until(lk, next_wake);
+            }
             if (stop_requested_) break;
+            do_scheduled_refresh = scheduled_refresh_pending_;
+            scheduled_refresh_pending_ = false;
+            do_scheduled_sync = scheduled_sync_pending_;
+            scheduled_sync_pending_ = false;
 
             const auto now = std::chrono::steady_clock::now();
             if (startup_pending_) {
@@ -174,12 +179,10 @@ void SubscriptionMonitors::worker_loop() {
             }
         }
 
+        if (do_proxy_guard || do_resume) run_system_proxy_guard();
         if (do_startup || do_resume) {
             run_quota_health_sweep(false);
-            run_webdav_remote_check();
-            if (do_resume) {
-                run_system_proxy_guard();
-            }
+            if (hooks_.on_webdav) hooks_.on_webdav(WebDavOperation::Check);
         } else if (do_failure_probe) {
             run_quota_health_sweep(true);
         } else if (do_periodic_quota) {
@@ -200,18 +203,13 @@ void SubscriptionMonitors::worker_loop() {
         if (do_startup_update_check) {
             run_scheduled_app_update_check();
         }
-        if (do_proxy_guard) {
-            run_system_proxy_guard();
-        }
+        if (do_scheduled_refresh || do_periodic_refresh) run_scheduled_subscription_refresh();
         if (do_periodic_refresh) {
-            run_scheduled_subscription_refresh();
-            run_scheduled_webdav_sync();
             run_scheduled_geodata_update();
             run_scheduled_app_update_check();
         }
-        if (do_webdav_push) {
-            run_webdav_debounced_push();
-        }
+        if (do_periodic_refresh || do_scheduled_sync) run_scheduled_webdav_sync();
+        if (do_webdav_push && hooks_.on_webdav) hooks_.on_webdav(WebDavOperation::Push);
     }
 }
 
@@ -220,23 +218,20 @@ void SubscriptionMonitors::run_quota_health_sweep(bool active_only) {
     MonitorSnapshot snap = hooks_.get_snapshot();
     if (snap.isolated || snap.profiles.empty()) return;
 
-    {
+    if (!active_only) {
         std::lock_guard lk(mu_);
         last_quota_sweep_ = std::chrono::steady_clock::now();
     }
 
     const std::optional<uint16_t> proxy_port =
-        (snap.core_running && snap.settings.mixed_port > 0)
-            ? std::optional<uint16_t>(snap.settings.mixed_port)
+        (snap.core_running && snap.active_port > 0)
+            ? std::optional<uint16_t>(snap.active_port)
             : std::nullopt;
     const std::string active_id = snap.settings.active_profile_id.value_or("");
 
-    std::vector<domain::ProfileEntry> updated_profiles = snap.profiles;
-    bool active_became_unusable = false;
-    domain::ProfileHealthStatus active_health{};
-    std::string active_name;
-
-    for (auto& p : updated_profiles) {
+    std::vector<engine::ProfileHealthUpdate> updates;
+    for (std::size_t i = 0; i < snap.profiles.size(); ++i) {
+        const auto& p = snap.profiles[i];
         {
             std::lock_guard lk(mu_);
             if (stop_requested_) return;
@@ -247,73 +242,57 @@ void SubscriptionMonitors::run_quota_health_sweep(bool active_only) {
         auto res = engine::refresh_profile_quota_authoritative(p, proxy_port);
         if (!res || res->host_offline) continue;
 
-        p.health = res->health;
-        if (res->userinfo) p.userinfo = res->userinfo;
         std::optional<std::string> remote_err;
         if (res->health.kind == domain::ProfileHealthKind::UrlInvalid) {
             remote_err = res->health.headline_en.empty() ? "Subscription URL invalid" : res->health.headline_en;
         }
-        p.remote_error = remote_err;
-
-        if (hooks_.on_profile_health_updated) {
-            hooks_.on_profile_health_updated(p.id, res->userinfo, res->health, remote_err);
-        }
-
-        if (p.id == active_id && (p.health.is_unusable() || p.health.is_url_dead())) {
-            active_became_unusable = true;
-            active_health = p.health;
-            active_name = p.name;
-        }
+        updates.push_back({i, std::move(snap.profiles[i]), std::move(res->userinfo), std::move(res->health), std::move(remote_err)});
     }
+    if (!updates.empty() && hooks_.on_health_sweep) hooks_.on_health_sweep(active_id, std::move(updates));
+}
 
-    if (!active_became_unusable) return;
+std::optional<std::string> SubscriptionMonitors::select_backup(
+    const MonitorSnapshot& snap, const engine::ProfileHealthUpdate& active) {
+    if (!snap.core_running || !snap.settings.auto_failover_backup || !active.health.is_unusable()) return std::nullopt;
+    auto candidate = engine::select_healthy_backup_profile_id(snap.profiles, active.source.id);
+    std::lock_guard lk(mu_);
+    if (candidate && attempted_failover_ids_.contains(*candidate)) return std::nullopt;
+    return candidate;
+}
 
+void SubscriptionMonitors::report_health(
+    const engine::ProfileHealthUpdate& active, const std::optional<std::string>& backup) {
+    const auto& active_health = active.health;
+    if (!active_health.is_unusable() && !active_health.is_url_dead()) return;
+    const auto& active_id = active.source.id;
+    const auto& active_name = active.source.name;
     const bool zh = i18n::is_zh();
     const std::string headline =
         zh ? (active_health.headline_zh.empty() ? "当前订阅不可用" : active_health.headline_zh)
            : (active_health.headline_en.empty() ? "Active subscription unavailable" : active_health.headline_en);
 
-    // Default-OFF automatic backup failover!
-    if (snap.settings.auto_failover_backup && active_health.is_unusable()) {
-        auto candidate = engine::select_healthy_backup_profile_id(updated_profiles, active_id);
-        if (candidate) {
-            bool already_tried = false;
-            {
-                std::lock_guard lk(mu_);
-                already_tried = attempted_failover_ids_.contains(*candidate);
-                if (!already_tried) {
-                    attempted_failover_ids_.insert(active_id);
-                    attempted_failover_ids_.insert(*candidate);
-                }
-            }
-            if (!already_tried && hooks_.on_trigger_auto_failover) {
-                hooks_.on_trigger_auto_failover(
-                    *candidate,
-                    zh ? "自动切换备用订阅" : "Automatic Backup Failover",
-                    std::format("{} ({})", active_name, headline));
-                return;
-            }
-        }
-    }
-
-    // When auto_failover_backup == false (default) or no healthy backup: alert once via tray + Overview banner
-    bool should_alert = false;
     {
         std::lock_guard lk(mu_);
-        const std::string key = std::format("{}:{}", active_id, static_cast<int>(active_health.kind));
-        should_alert = alerted_dead_ids_.insert(key).second;
+        if (backup) {
+            attempted_failover_ids_.insert(active_id);
+            attempted_failover_ids_.insert(*backup);
+        } else {
+            const auto key = std::format("{}:{}", active_id, static_cast<int>(active_health.kind));
+            if (!alerted_dead_ids_.insert(key).second) return;
+        }
     }
-    if (should_alert && hooks_.on_notify_tray_alert) {
-        hooks_.on_notify_tray_alert(
-            std::format("{} · {}", headline, active_name),
-            zh ? "请打开 cclash 概览页手动切换备用订阅或更换订阅地址"
-               : "Open cclash Overview to switch to a backup or update the subscription URL",
-            true);
+    if (backup) {
+        hooks_.on_notify_tray_alert(zh ? "自动切换备用订阅" : "Automatic Backup Failover",
+            std::format("{} ({})", active_name, headline), false);
+    } else {
+        hooks_.on_notify_tray_alert(std::format("{} · {}", headline, active_name),
+            zh ? "请在概览页切换订阅或更新订阅地址"
+               : "Switch subscriptions or update the subscription URL in Overview.", true);
     }
 }
 
 void SubscriptionMonitors::run_scheduled_subscription_refresh() {
-    if (!hooks_.get_snapshot || !hooks_.on_scheduled_refresh_profile) return;
+    if (!hooks_.get_snapshot || !hooks_.on_scheduled_refresh) return;
     MonitorSnapshot snap = hooks_.get_snapshot();
     // Strictly default-OFF: only refresh when user explicitly enabled auto_update_subscriptions!
     if (snap.isolated || !snap.settings.auto_update_subscriptions) return;
@@ -322,60 +301,15 @@ void SubscriptionMonitors::run_scheduled_subscription_refresh() {
     const uint32_t hours = std::clamp(snap.settings.subscription_update_interval_hours, 1u, 720u);
     const int64_t interval_secs = static_cast<int64_t>(hours) * 3600LL;
 
+    std::vector<std::string> ids;
     for (const auto& p : snap.profiles) {
-        {
-            std::lock_guard lk(mu_);
-            if (stop_requested_) return;
-        }
         if (!p.url || domain::trim_sv(*p.url).empty()) continue;
         if (p.fusion_role == domain::SubscriptionFusionRole::Excluded) continue;
         if (p.updated_at_unix > 0 && (now - p.updated_at_unix) < interval_secs) continue;
 
-        hooks_.on_scheduled_refresh_profile(p.id);
+        ids.push_back(p.id);
     }
-}
-
-void SubscriptionMonitors::run_webdav_remote_check() {
-    if (!hooks_.get_snapshot || !hooks_.on_webdav_auto_pulled) return;
-    MonitorSnapshot snap = hooks_.get_snapshot();
-    if (snap.isolated || !snap.settings.webdav.enabled || !snap.settings.webdav.auto_sync) return;
-    if (domain::trim_sv(snap.settings.webdav.url).empty()) return;
-
-    const std::optional<uint16_t> proxy_port =
-        (snap.core_running && snap.settings.mixed_port > 0)
-            ? std::optional<uint16_t>(snap.settings.mixed_port)
-            : std::nullopt;
-
-    auto peek = engine::webdav_peek_remote_meta(snap.settings.webdav, proxy_port);
-    if (!peek || !peek->has_value()) return;
-
-    const auto& remote = **peek;
-    const bool remote_newer =
-        remote.updated_at_unix > snap.settings.webdav.last_synced_unix &&
-        !domain::iequals(remote.bundle_sha256, snap.settings.webdav.last_synced_sha256);
-    if (!remote_newer) return;
-
-    auto pulled = engine::webdav_pull(snap.data_dir, snap.settings, snap.core_exe, proxy_port);
-    if (pulled) {
-        hooks_.on_webdav_auto_pulled(std::move(*pulled));
-    }
-}
-
-void SubscriptionMonitors::run_webdav_debounced_push() {
-    if (!hooks_.get_snapshot || !hooks_.on_webdav_auto_pushed) return;
-    MonitorSnapshot snap = hooks_.get_snapshot();
-    if (snap.isolated || !snap.settings.webdav.enabled || !snap.settings.webdav.auto_sync) return;
-    if (domain::trim_sv(snap.settings.webdav.url).empty()) return;
-
-    const std::optional<uint16_t> proxy_port =
-        (snap.core_running && snap.settings.mixed_port > 0)
-            ? std::optional<uint16_t>(snap.settings.mixed_port)
-            : std::nullopt;
-
-    auto pushed = engine::webdav_push(snap.data_dir, snap.settings, proxy_port);
-    if (pushed) {
-        hooks_.on_webdav_auto_pushed(std::move(*pushed));
-    }
+    if (!ids.empty()) hooks_.on_scheduled_refresh(std::move(ids));
 }
 
 void SubscriptionMonitors::run_scheduled_webdav_sync() {
@@ -405,30 +339,7 @@ void SubscriptionMonitors::run_scheduled_webdav_sync() {
         std::lock_guard lk(mu_);
         last_scheduled_webdav_attempt_ = now_steady;
     }
-
-    const std::optional<uint16_t> proxy_port =
-        (snap.core_running && snap.settings.mixed_port > 0)
-            ? std::optional<uint16_t>(snap.settings.mixed_port)
-            : std::nullopt;
-
-    if (auto peek = engine::webdav_peek_remote_meta(snap.settings.webdav, proxy_port); peek && peek->has_value()) {
-        const auto& remote = **peek;
-        const bool remote_newer =
-            remote.updated_at_unix > snap.settings.webdav.last_synced_unix &&
-            !domain::iequals(remote.bundle_sha256, snap.settings.webdav.last_synced_sha256);
-        if (remote_newer && hooks_.on_webdav_auto_pulled) {
-            if (auto pulled = engine::webdav_pull(snap.data_dir, snap.settings, snap.core_exe, proxy_port)) {
-                hooks_.on_webdav_auto_pulled(std::move(*pulled));
-            }
-            return;
-        }
-    }
-
-    if (hooks_.on_webdav_auto_pushed) {
-        if (auto pushed = engine::webdav_push(snap.data_dir, snap.settings, proxy_port)) {
-            hooks_.on_webdav_auto_pushed(std::move(*pushed));
-        }
-    }
+    if (hooks_.on_webdav) hooks_.on_webdav(WebDavOperation::Scheduled);
 }
 
 void SubscriptionMonitors::run_scheduled_geodata_update() {
@@ -487,7 +398,7 @@ void SubscriptionMonitors::run_system_proxy_guard() {
         !snap.settings.system_proxy_enabled || !snap.settings.system_proxy_guard) {
         return;
     }
-    if (hooks_.is_system_proxy_drifted(snap.settings.mixed_port)) {
+    if (hooks_.is_system_proxy_drifted(snap.active_port)) {
         hooks_.on_reassert_system_proxy();
     }
 }

@@ -1,6 +1,5 @@
 #include "cclash/domain/i18n.hpp"
 #include "cclash/domain/text.hpp"
-#include "cclash/engine/control_ops.hpp"
 #include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
@@ -33,11 +32,6 @@ namespace {
 #else
 #define CCLASH_NOINLINE __attribute__((noinline))
 #endif
-
-template <class... Ts>
-struct Overloaded : Ts... {
-    using Ts::operator()...;
-};
 
 std::size_t language_to_dropdown_idx(domain::Language lang) noexcept {
     switch (lang) {
@@ -126,10 +120,12 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_link_tab(
             .rounded(px(8.0f))
             .bg(recheck_primary ? p.accent : p.card)
             .when(!recheck_primary, [&](auto& d) { d.border_1().border_color(p.card_border); })
-            .cursor_pointer()
-            .hover([hv = recheck_primary ? p.accent.darken(0.05f) : p.subtle](auto& s) { s.bg(hv); })
-            .on_click([cb = cbs.on_run_diagnostics](const ClickEvent&, Window&, App&) {
-                if (cb) cb();
+            .when(!dg.running, [&](auto& d) {
+                d.cursor_pointer()
+                    .hover([hv = recheck_primary ? p.accent.darken(0.05f) : p.subtle](auto& s) { s.bg(hv); })
+                    .on_click([cb = cbs.on_run_diagnostics](const ClickEvent&, Window&, App&) {
+                        if (cb) cb();
+                    });
             })
             .child(dg.running
                        ? cclash_spinner("diag-spin-recheck", 13.0f, 1.8f, recheck_primary ? p.on_accent : p.accent)
@@ -154,7 +150,7 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_link_tab(
             .child(std::move(right_actions)));
 
     // Neutral Summary Strip Card (h=58, rounded 12, neutral card_b border)
-    const Hsla overall_col = status_color(dg.overall_status, p);
+    const Hsla overall_col = dg.headline.empty() ? p.muted : status_color(dg.overall_status, p);
     auto inline_hops = div().flex().flex_row().items_center().gap(px(18.0f)).flex_shrink_0();
     for (const auto& h : dg.hops) {
         const bool h_err = (h.status == UiCheckStatus::Error);
@@ -239,7 +235,19 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_link_tab(
     diag_cards.reserve(dg.groups.size());
 
     for (const auto& grp : dg.groups) {
-        const Hsla hdr_dot = grp.is_error ? p.danger : p.success;
+        auto group_status = dg.running ? UiCheckStatus::Running : UiCheckStatus::Pending;
+        if (grp.is_error) {
+            group_status = UiCheckStatus::Error;
+        } else if (!dg.running) {
+            for (const auto& check : grp.checks) {
+                if (check.status == UiCheckStatus::Warning) {
+                    group_status = UiCheckStatus::Warning;
+                    break;
+                }
+                if (check.status == UiCheckStatus::Ok) group_status = UiCheckStatus::Ok;
+            }
+        }
+        const Hsla hdr_dot = status_color(group_status, p);
         const Hsla hdr_txt = grp.is_error ? p.danger : p.text_secondary;
         auto gcard =
             div()
@@ -364,6 +372,59 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_link_tab(
     return into_any_element(std::move(page));
 }
 
+struct WebsiteDisplay {
+    std::string http;
+    std::string latency;
+    cgui::Hsla http_color;
+    cgui::Hsla value_color;
+    cgui::Hsla border;
+    cgui::Hsla background;
+    float bar_fraction = 0.0f;
+};
+
+WebsiteDisplay describe_website(const UiWebsiteProbeCard& site, const UiPalette& p) {
+    using enum domain::WebsiteProbeStatus;
+    WebsiteDisplay result{
+        "--", "--", p.muted, p.muted, p.card_border, cgui::transparent_black()};
+    if (site.http_status) result.http = std::format("HTTP {}", site.http_status);
+    switch (site.status) {
+        case Untested:
+            break;
+        case Probing:
+            result.http = tr("检测中...");
+            result.http_color = p.accent;
+            result.border = p.accent_border;
+            break;
+        case Reachable:
+            result.latency = std::format("{} ms", site.latency_ms);
+            result.value_color = latency_color(static_cast<std::int32_t>(site.latency_ms), p);
+            result.bar_fraction = 200.0f / (200.0f + static_cast<float>(site.latency_ms));
+            break;
+        case GeoRestricted:
+            result.latency = tr("地区受限");
+            result.http_color = result.value_color = p.warn;
+            result.border = p.warning_border;
+            result.background = p.warn_bg;
+            break;
+        case Timeout:
+            if (!site.http_status) result.http = tr("无响应");
+            result.latency = site.http_status >= 500 ? tr("请求失败", "Failed") : tr("超时");
+            result.http_color = result.value_color = p.danger;
+            result.border = p.danger_border;
+            result.background = p.danger_bg;
+            break;
+    }
+    return result;
+}
+
+cgui::AnyElement website_region_badge(const UiWebsiteProbeCard& site, const UiPalette& p) {
+    return status_pill(
+        site.overseas ? tr("海外", "Global") : tr("国内", "China"),
+        site.overseas ? p.accent_soft : p.success_bg,
+        site.overseas ? p.accent : p.success,
+        site.overseas ? p.accent_border : p.success_border, p, false, 18.0f, 6.0f, 5.0f, 10.0f);
+}
+
 CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_cards(
     const std::vector<const UiWebsiteProbeCard*>& visible_sites,
     const WorkbenchCallbacks& cbs,
@@ -379,69 +440,14 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_cards(
     site_cards.reserve(visible_sites.size());
 
     for (const auto* s : visible_sites) {
-        const bool is_dir = !s->overseas;
-        const Hsla r_bg = is_dir ? p.success_bg : p.accent_soft;
-        const Hsla r_fg = is_dir ? p.success : p.accent;
-        const Hsla r_bd = is_dir ? p.success_border : p.accent_border;
-
-        Hsla tile_border = p.card_border;
-        Hsla http_col = p.muted;
-        Hsla val_col = p.muted;
-        Hsla bar_col = p.success;
-        float bar_w = 0.0f;
-        std::string http_txt = "--";
-        std::string val_txt = "--";
-
-        switch (s->status) {
-            case domain::WebsiteProbeStatus::Untested:
-                break;
-            case domain::WebsiteProbeStatus::Probing:
-                http_txt = std::string(tr("检测中..."));
-                val_txt = "...";
-                break;
-            case domain::WebsiteProbeStatus::Reachable: {
-                http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 200";
-                val_txt = std::format("{} ms", s->latency_ms);
-                val_col = latency_color(static_cast<std::int32_t>(s->latency_ms), p);
-                bar_col = val_col;
-                if (s->latency_ms <= 200u) {
-                    bar_w = std::clamp(
-                        108.0f * (1.0f - static_cast<float>(s->latency_ms) / 360.0f), 48.0f, 100.0f);
-                } else if (s->latency_ms <= 500u) {
-                    bar_w = std::clamp(
-                        108.0f * (0.68f - static_cast<float>(s->latency_ms - 200u) / 680.0f), 26.0f, 54.0f);
-                } else {
-                    bar_w = 18.0f;
-                }
-                break;
-            }
-            case domain::WebsiteProbeStatus::GeoRestricted:
-                tile_border = p.warning_border;
-                http_col = p.warn;
-                http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 403";
-                val_col = p.warn;
-                val_txt = std::string(tr("地区受限"));
-                bar_col = p.warn;
-                bar_w = 22.0f;
-                break;
-            case domain::WebsiteProbeStatus::Timeout:
-                tile_border = p.danger_border;
-                http_col = p.danger;
-                http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status)
-                                               : std::string(tr("无响应"));
-                val_col = p.danger;
-                val_txt = std::string(tr("超时"));
-                bar_col = p.danger;
-                bar_w = 12.0f;
-                break;
-        }
+        const auto display = describe_website(*s, p);
 
         const bool is_probing = (s->status == domain::WebsiteProbeStatus::Probing);
         const float anim_bar_w = animate_float(
-            window, ElementId::from_string("__site_bw:" + s->id), bar_w, std::chrono::milliseconds{200});
+            window, ElementId::from_string("__site_bw:" + s->id), 108.0f * display.bar_fraction, std::chrono::milliseconds{200});
         const Hsla anim_tile_bd = animate_color(
             window, ElementId::from_string("__site_bd:" + s->id),
-            is_probing ? p.accent_border : tile_border, std::chrono::milliseconds{160});
+            display.border, std::chrono::milliseconds{160});
         auto card =
             div()
                 .id(ElementId::from_string("diag-site-card-" + s->id))
@@ -455,12 +461,14 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_cards(
                 .bg(p.card)
                 .border_1()
                 .border_color(anim_tile_bd)
-                .cursor_pointer()
-                .hover([hb = (tile_border == p.card_border) ? p.accent_border : tile_border](auto& st) {
-                    st.border_color(hb);
-                })
-                .on_click([sid = s->id, cb = cbs.on_diag_probe_single_website](const ClickEvent&, Window&, App&) {
-                    if (cb) cb(sid);
+                .when(!is_probing, [&](auto& d) {
+                    d.cursor_pointer()
+                        .hover([hb = (display.border == p.card_border) ? p.accent_border : display.border](auto& st) {
+                            st.border_color(hb);
+                        })
+                        .on_click([sid = s->id, cb = cbs.on_diag_probe_single_website](const ClickEvent&, Window&, App&) {
+                            if (cb) cb(sid);
+                        });
                 })
                 .child(div()
                            .flex()
@@ -481,9 +489,7 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_cards(
                                                  .weight(FontWeight::Bold)
                                                  .color(p.text)
                                                  .ellipsis()))
-                           .child(status_pill(
-                               is_dir ? tr("直连") : tr("代理"),
-                               r_bg, r_fg, r_bd, p, false, 18.0f, 6.0f, 5.0f, 10.0f)))
+                           .child(website_region_badge(*s, p)))
                 .child(div()
                            .flex()
                            .flex_row()
@@ -493,7 +499,7 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_cards(
                            .mt(px(7.0f))
                            .gap(px(6.0f))
                            .child(text(s->host).size(px(11.0f)).color(p.muted).ellipsis())
-                           .child(text(http_txt).size(px(10.0f)).color(is_probing ? p.accent : http_col).no_wrap()))
+                           .child(text(display.http).size(px(10.0f)).color(display.http_color).no_wrap()))
                 .child(div()
                            .flex()
                            .flex_row()
@@ -509,14 +515,14 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_cards(
                                       .bg(p.subtle)
                                       .overflow_hidden()
                                       .when(anim_bar_w > 0.5f, [&](auto& trk) {
-                                          trk.child(div().w(px(anim_bar_w)).h_full().rounded(px(2.25f)).bg(bar_col));
+                                          trk.child(div().w(px(anim_bar_w)).h_full().rounded(px(2.25f)).bg(display.value_color));
                                       }))
                            .child(is_probing
                                       ? cclash_spinner("site-card-spin-" + s->id, 12.5f, 1.75f, p.accent)
-                                      : into_any_element(text(val_txt)
+                                      : into_any_element(text(display.latency)
                                                              .size(px(13.0f))
                                                              .weight(FontWeight::Bold)
-                                                             .color(val_col)
+                                                             .color(display.value_color)
                                                              .no_wrap())));
 
         site_cards.push_back(into_any_element(std::move(card)));
@@ -558,7 +564,7 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_list(
                        .child(div().flex_1().min_w(px(0.0f)).child(
                            text(tr("域名")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
                        .child(div().w(px(70.0f)).flex_shrink_0().child(
-                           text(tr("路径")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
+                           text(tr("地区", "Region")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
                        .child(div().w(px(72.0f)).flex_shrink_0().child(
                            text(tr("状态")).size(px(11.0f)).weight(FontWeight::SemiBold).color(p.muted).no_wrap()))
                        .child(div().w(px(122.0f)).flex_shrink_0().flex().justify_end().child(
@@ -566,63 +572,11 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_list(
                        .child(div().w(px(36.0f)).flex_shrink_0()));
 
     for (const auto* s : visible_sites) {
-        const bool is_dir = !s->overseas;
-        const Hsla r_bg = is_dir ? p.success_bg : p.accent_soft;
-        const Hsla r_fg = is_dir ? p.success : p.accent;
-        const Hsla r_bd = is_dir ? p.success_border : p.accent_border;
-
-        Hsla row_bg = transparent_black();
-        std::optional<Hsla> left_bar;
-        Hsla http_col = p.muted;
-        Hsla val_col = p.muted;
-        Hsla bar_col = p.success;
-        float bar_w = 0.0f;
-        std::string http_txt = "--";
-        std::string val_txt = "--";
-
-        switch (s->status) {
-            case domain::WebsiteProbeStatus::Untested:
-                break;
-            case domain::WebsiteProbeStatus::Probing:
-                http_txt = std::string(tr("检测中..."));
-                val_txt = "...";
-                break;
-            case domain::WebsiteProbeStatus::Reachable: {
-                http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 200";
-                val_txt = std::format("{} ms", s->latency_ms);
-                val_col = latency_color(static_cast<std::int32_t>(s->latency_ms), p);
-                bar_col = val_col;
-                if (s->latency_ms <= 200u) {
-                    bar_w = std::clamp(54.0f * (1.0f - static_cast<float>(s->latency_ms) / 360.0f), 24.0f, 50.0f);
-                } else if (s->latency_ms <= 500u) {
-                    bar_w = std::clamp(54.0f * (0.68f - static_cast<float>(s->latency_ms - 200u) / 680.0f), 14.0f, 28.0f);
-                } else {
-                    bar_w = 10.0f;
-                }
-                break;
-            }
-            case domain::WebsiteProbeStatus::GeoRestricted:
-                row_bg = p.warn_bg;
-                left_bar = p.warn;
-                http_col = p.warn;
-                http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status) : "HTTP 403";
-                val_col = p.warn;
-                val_txt = std::string(tr("地区受限"));
-                bar_col = p.warn;
-                bar_w = 14.0f;
-                break;
-            case domain::WebsiteProbeStatus::Timeout:
-                row_bg = p.danger_bg;
-                left_bar = p.danger;
-                http_col = p.danger;
-                http_txt = s->http_status > 0u ? std::format("HTTP {}", s->http_status)
-                                               : std::string(tr("无响应"));
-                val_col = p.danger;
-                val_txt = std::string(tr("超时"));
-                bar_col = p.danger;
-                bar_w = 8.0f;
-                break;
-        }
+        const auto display = describe_website(*s, p);
+        const bool has_error = s->status == domain::WebsiteProbeStatus::GeoRestricted ||
+                               s->status == domain::WebsiteProbeStatus::Timeout;
+        const float bar_width = animate_float(window, ElementId::from_string("__site_lbw:" + s->id),
+                                              54.0f * display.bar_fraction, std::chrono::milliseconds{200});
 
         auto row =
             div()
@@ -634,14 +588,14 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_list(
                 .w_full()
                 .h(px(49.0f))
                 .px(px(16.0f))
-                .bg(row_bg)
+                .bg(display.background)
                 .border_t_1()
                 .border_color(p.divider)
-                .when(!left_bar.has_value(), [hv = p.subtle.with_alpha(0.45f)](auto& d) {
+                .when(!has_error, [hv = p.subtle.with_alpha(0.45f)](auto& d) {
                     d.hover([hv](auto& st) { st.bg(hv); });
                 });
 
-        if (left_bar.has_value()) {
+        if (has_error) {
             row.child(div()
                           .absolute()
                           .left_0()
@@ -649,7 +603,7 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_list(
                           .bottom(px(10.0f))
                           .w(px(3.0f))
                           .rounded(px(1.5f))
-                          .bg(*left_bar));
+                          .bg(display.value_color));
         }
 
         row.child(div()
@@ -685,13 +639,11 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_list(
                        .items_center()
                        .w(px(70.0f))
                        .flex_shrink_0()
-                       .child(status_pill(
-                           is_dir ? tr("直连") : tr("代理"),
-                           r_bg, r_fg, r_bd, p, false, 19.0f, 7.0f, 5.0f, 10.0f)))
+                       .child(website_region_badge(*s, p)))
             .child(div()
                        .w(px(72.0f))
                        .flex_shrink_0()
-                       .child(text(http_txt).size(px(11.0f)).color(http_col).no_wrap()))
+                       .child(text(display.http).size(px(11.0f)).color(display.http_color).no_wrap()))
             .child(div()
                        .flex()
                        .flex_row()
@@ -706,16 +658,13 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_list(
                                   .rounded(px(2.0f))
                                   .bg(p.subtle)
                                   .overflow_hidden()
-                                  .when(animate_float(window, ElementId::from_string("__site_lbw:" + s->id), bar_w, std::chrono::milliseconds{200}) > 0.5f, [&](auto& trk) {
-                                      const float abw = animate_float(
-                                          window, ElementId::from_string("__site_lbw:" + s->id),
-                                          bar_w, std::chrono::milliseconds{200});
-                                      trk.child(div().w(px(abw)).h_full().rounded(px(2.0f)).bg(bar_col));
+                                  .when(bar_width > 0.5f, [&](auto& trk) {
+                                      trk.child(div().w(px(bar_width)).h_full().rounded(px(2.0f)).bg(display.value_color));
                                   }))
-                       .child(text(val_txt)
+                       .child(text(display.latency)
                                   .size(px(12.5f))
                                   .weight(FontWeight::Bold)
-                                  .color(val_col)
+                                  .color(display.value_color)
                                   .no_wrap()))
             .child(div()
                        .flex()
@@ -731,11 +680,13 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_website_list(
                                   .w(px(24.0f))
                                   .h(px(24.0f))
                                   .rounded(px(6.0f))
-                                  .cursor_pointer()
-                                  .hover([hv = p.subtle](auto& st) { st.bg(hv); })
-                                  .on_click([sid = s->id, cb = cbs.on_diag_probe_single_website](
-                                                const ClickEvent&, Window&, App&) {
-                                      if (cb) cb(sid);
+                                  .when(s->status != domain::WebsiteProbeStatus::Probing, [&](auto& d) {
+                                      d.cursor_pointer()
+                                          .hover([hv = p.subtle](auto& st) { st.bg(hv); })
+                                          .on_click([sid = s->id, cb = cbs.on_diag_probe_single_website](
+                                                        const ClickEvent&, Window&, App&) {
+                                              if (cb) cb(sid);
+                                          });
                                   })
                                   .child((s->status == domain::WebsiteProbeStatus::Probing)
                                              ? cclash_spinner("site-row-spin-" + s->id, 12.0f, 1.7f, p.accent)
@@ -759,10 +710,12 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_websites_tab(
     using namespace cgui::kit;
 
     // ---- Tab 2: 网站测速 (CCL-33 Cards / CCL-34 List — Left 7-Category Rail + Search + Dual Views) ----
-    const std::string q = domain::trim_copy(dg.site_search);
+    const auto q = domain::trim_sv(dg.site_search);
     std::vector<const UiWebsiteProbeCard*> visible_sites;
     visible_sites.reserve(dg.websites.size());
+    bool probing = dg.websites_running;
     for (const auto& s : dg.websites) {
+        if (s.status == domain::WebsiteProbeStatus::Probing) probing = true;
         if (dg.site_category != domain::WebsiteCategory::All && s.category != dg.site_category) {
             continue;
         }
@@ -778,9 +731,7 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_websites_tab(
 
     std::size_t reachable_cnt = 0;
     std::size_t geo_cnt = 0;
-    std::size_t timeout_cnt = 0;
-    std::size_t probing_cnt = 0;
-    std::size_t untested_cnt = 0;
+    std::size_t failed_cnt = 0;
     std::uint64_t sum_ms = 0;
     for (const auto* s : visible_sites) {
         switch (s->status) {
@@ -792,34 +743,34 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_websites_tab(
                 ++geo_cnt;
                 break;
             case domain::WebsiteProbeStatus::Timeout:
-                ++timeout_cnt;
+                ++failed_cnt;
                 break;
             case domain::WebsiteProbeStatus::Probing:
-                ++probing_cnt;
-                break;
             case domain::WebsiteProbeStatus::Untested:
-                ++untested_cnt;
                 break;
         }
     }
 
     std::string summary_text;
-    if (dg.websites_running || probing_cnt > 0u) {
+    const auto checked = reachable_cnt + geo_cnt + failed_cnt;
+    if (visible_sites.empty()) {
+        summary_text = tr("无匹配结果", "No matching results");
+    } else if (probing) {
         summary_text = std::string(tr("测速中..."));
-    } else if (visible_sites.empty() || untested_cnt == visible_sites.size()) {
-        summary_text = std::string(tr("点击测速"));
-    } else if (geo_cnt == 0u && timeout_cnt == 0u && reachable_cnt > 0u) {
+    } else if (checked == 0) {
+        summary_text = tr("未测速", "Not tested");
+    } else if (reachable_cnt == checked) {
         const std::uint64_t avg_ms = sum_ms / reachable_cnt;
         summary_text = is_zh()
-                           ? std::format("{}/{} 可达 · 平均 {} ms", reachable_cnt, visible_sites.size(), avg_ms)
-                           : std::format("{}/{} reachable · avg {} ms", reachable_cnt, visible_sites.size(), avg_ms);
+                           ? std::format("{}/{} 可达 · 平均 {} ms", reachable_cnt, checked, avg_ms)
+                           : std::format("{}/{} reachable · avg {} ms", reachable_cnt, checked, avg_ms);
     } else {
-        summary_text = std::format("{}/{} {}", reachable_cnt, visible_sites.size(), tr("可达"));
+        summary_text = std::format("{}/{} {}", reachable_cnt, checked, tr("可达"));
         if (geo_cnt > 0u) {
             summary_text += std::format(" · {} {}", geo_cnt, tr("地区受限"));
         }
-        if (timeout_cnt > 0u) {
-            summary_text += std::format(" · {} {}", timeout_cnt, tr("超时"));
+        if (failed_cnt > 0u) {
+            summary_text += std::format(" · {} {}", failed_cnt, tr("失败", "failed"));
         }
     }
 
@@ -894,15 +845,17 @@ CCLASH_NOINLINE cgui::AnyElement render_diagnostics_websites_tab(
             .flex_shrink_0()
             .rounded(px(8.0f))
             .bg(p.accent)
-            .cursor_pointer()
-            .hover([hv = p.accent.darken(0.05f)](auto& s) { s.bg(hv); })
-            .on_click([cb = cbs.on_diag_probe_websites](const ClickEvent&, Window&, App&) {
-                if (cb) cb();
+            .when(!probing, [&](auto& d) {
+                d.cursor_pointer()
+                    .hover([hv = p.accent.darken(0.05f)](auto& s) { s.bg(hv); })
+                    .on_click([cb = cbs.on_diag_probe_websites](const ClickEvent&, Window&, App&) {
+                        if (cb) cb();
+                    });
             })
-            .child(dg.websites_running
+            .child(probing
                        ? cclash_spinner("diag-spin-sites", 13.0f, 1.8f, p.on_accent)
                        : into_any_element(render_icon(UiIcon::Bolt, p.on_accent, 14.0f)))
-            .child(text(dg.websites_running ? tr("测速中", "Testing") : tr("测速"))
+            .child(text(probing ? tr("测速中", "Testing") : tr("测速"))
                        .size(px(12.0f))
                        .weight(FontWeight::SemiBold)
                        .color(p.on_accent)
@@ -1353,7 +1306,7 @@ struct SettingsSections {
                     .flex_row()
                     .items_center()
                     .gap(px(10.0f))
-                    .child(text(st.geo_version).size(px(12.0f)).color(p.muted).no_wrap())
+                    .child(text(st.geodata_status).size(px(12.0f)).color(p.muted).no_wrap())
                     .child(small_btn("set-geo-upd", vm.geodata_updating ? tr("更新中", "Updating") : tr("更新", "Update"),
                                      false, cbs.on_update_geodata))));
         rows_update.emplace_back(
@@ -1422,10 +1375,12 @@ struct SettingsSections {
         std::vector<std::pair<std::string_view, AnyElement>> rows_mode;
         rows_mode.emplace_back(
             tr("系统代理", "System Proxy"),
-            cclash_toggle(window, "set-sysproxy", vm.system_proxy, p, p.accent, cbs.on_toggle_system_proxy));
+            cclash_toggle(window, "set-sysproxy", vm.system_proxy, p, p.accent,
+                          !core_starting(vm) && (vm.core_running || vm.system_proxy) ? cbs.on_toggle_system_proxy : nullptr));
         rows_mode.emplace_back(
             "TUN",
-            cclash_toggle(window, "set-tun-en", vm.tun_enabled, p, p.accent, cbs.on_toggle_tun));
+            cclash_toggle(window, "set-tun-en", vm.tun_enabled, p, p.accent,
+                          !core_starting(vm) && (vm.has_profiles || vm.tun_enabled) ? cbs.on_toggle_tun : nullptr));
         rows_mode.emplace_back(
             tr("代理守护", "Proxy Guard"),
             cclash_toggle(window, "set-proxy-guard", st.system_proxy_guard, p, p.accent, cbs.on_set_system_proxy_guard));
@@ -1466,7 +1421,7 @@ struct SettingsSections {
         // Section 4: 高级 (Advanced) — 传输 + TUN + 订阅与路由 + 内核
         const std::array<std::string_view, 3> find_proc_opts{
             tr("智能", "Strict"), tr("始终", "Always"), tr("关闭", "Off")};
-        const std::vector<std::string> fp_opts{"chrome", "firefox", "safari", "ios", "edge", "random", "none"};
+        static const std::vector<std::string> fp_opts(domain::kClientFingerprints.begin(), domain::kClientFingerprints.end());
         std::size_t fp_idx = 0u;
         for (std::size_t i = 0; i < fp_opts.size(); ++i) {
             if (fp_opts[i] == st.global_client_fingerprint) {
@@ -1485,14 +1440,14 @@ struct SettingsSections {
                                  if (cb) cb(static_cast<domain::FindProcessMode>(idx));
                              }));
         rows_transport.emplace_back(
-            tr("TLS 指纹", "TLS Fingerprint"),
+            tr("默认节点 TLS 指纹", "Default node TLS fingerprint"),
             into_any_element(
                 div()
                     .w(px(std_ctrl_w))
                     .child(Select{"set-tls-fp", fp_opts, fp_idx}
                                .small()
                                .h(px(28.0f))
-                               .on_select([fp_opts, cb = cbs.on_set_client_fingerprint](
+                               .on_select([cb = cbs.on_set_client_fingerprint](
                                               std::size_t idx, Window&, App&) {
                                    if (idx < fp_opts.size() && cb) cb(fp_opts[idx]);
                                }))));
@@ -1569,22 +1524,22 @@ struct SettingsSections {
         rows_routing.emplace_back(
             tr("锁区范围", "Region Lock Scope"),
             cclash_segmented(window, "set-rlock-scope", rlock_scope_opts, static_cast<std::size_t>(st.region_lock_scope), p, 26.0f, std_seg3_item_w,
-                             [cb = cbs.on_set_region_lock_scope](std::size_t idx) {
-                                 if (cb) cb(static_cast<domain::RegionLockScope>(idx));
+                             [cb = cbs.on_apply_region_lock](std::size_t idx) {
+                                 if (cb) cb({.scope = static_cast<domain::RegionLockScope>(idx)});
                              }));
         rows_routing.emplace_back(
             tr("地区内切换", "In-Region Switch"),
             into_any_element(div().opacity(rlock_active ? 1.0f : 0.45f).child(
                 cclash_segmented(window, "set-rlock-switch", rlock_switch_opts, static_cast<std::size_t>(st.region_lock_switch), p, 26.0f, std_seg2_item_w,
-                                 [rlock_active, cb = cbs.on_set_region_lock_switch](std::size_t idx) {
-                                     if (rlock_active && cb) cb(static_cast<domain::RegionLockSwitchMode>(idx));
+                                 [rlock_active, cb = cbs.on_apply_region_lock](std::size_t idx) {
+                                     if (rlock_active && cb) cb({.switch_mode = static_cast<domain::RegionLockSwitchMode>(idx)});
                                  }))));
         rows_routing.emplace_back(
             tr("同区无可用时", "When Exhausted"),
             into_any_element(div().opacity(rlock_active ? 1.0f : 0.45f).child(
                 cclash_segmented(window, "set-rlock-exhaust", rlock_exhaust_opts, static_cast<std::size_t>(st.region_lock_exhausted), p, 26.0f, std_seg2_item_w,
-                                 [rlock_active, cb = cbs.on_set_region_lock_exhausted](std::size_t idx) {
-                                     if (rlock_active && cb) cb(static_cast<domain::RegionLockExhaustedPolicy>(idx));
+                                 [rlock_active, cb = cbs.on_apply_region_lock](std::size_t idx) {
+                                     if (rlock_active && cb) cb({.exhausted = static_cast<domain::RegionLockExhaustedPolicy>(idx)});
                                  }))));
         inner_col.child(make_section(tr("订阅与路由", "Subscription & Routing"), std::move(rows_routing)));
 
@@ -1639,13 +1594,11 @@ cgui::AnyElement render_settings_view(
     using namespace cgui;
     using namespace cgui::kit;
 
-    sync_port_and_url_focus_commit(handles, cbs, window, app);
-
     const auto& st = vm.settings;
     const std::uint8_t sec =
         (handles.settings_section == 1u || handles.settings_section == 4u) ? handles.settings_section : 0u;
 
-    const float col_w = std::clamp(rl.content_w - 48.0f, 440.0f, 620.0f);
+    const float col_w = std::clamp(rl.content_w, 460.0f, 560.0f);
     constexpr float kSecGap = 20.0f;
 
     auto inner_col = div()
@@ -1664,27 +1617,15 @@ cgui::AnyElement render_settings_view(
         sections.append_settings_advanced_sections();
     }
 
-    // Version footer: cclash v0.2.4 · Mihomo v1.19.36
-    const std::string kernel_ver = st.kernel_version.empty() ? std::string("Mihomo v1.19.36") : st.kernel_version;
-    const std::string footer_ver = std::format("cclash v{} · {}", engine::kAppVersion, kernel_ver);
-    inner_col.child(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(7.0f))
-            .pt(px(6.0f))
-            .child(render_icon(UiIcon::Logs, p.muted, 13.0f))
-            .child(text(footer_ver).size(px(12.0f)).color(p.muted).no_wrap()));
+    inner_col.child(version_footer(st, p));
 
     return into_any_element(
         div()
             .id("view-settings")
             .flex()
             .flex_col()
-            .items_start()
+            .items_center()
             .size_full()
-            .px(px(28.0f))
             .py(px(10.0f))
             .bg(p.canvas)
             .overflow_y_scroll()

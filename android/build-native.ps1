@@ -149,7 +149,7 @@ try {
         $env:XMAKE_CONFIGDIR = Join-Path $cclashRoot ".xmake-android-$abi"
         Write-Log "=== Building Android native libraries ($abi, mode=$Mode) ==="
         $abiBuildDir = "build/android-$abi"
-        $cfgArgs = @("f", "-c", "-p", "android", "-a", $abi, "-m", $Mode, "-o", $abiBuildDir, "--ccache=n", "--ndk=$NdkDir", "--ndk_sdkver=29", "--runtimes=c++_static", "--ndk_cxxstl=c++_static", "-y")
+        $cfgArgs = @("f", "-P", $cclashRoot, "-c", "-p", "android", "-a", $abi, "-m", $Mode, "-o", $abiBuildDir, "--ccache=n", "--ndk=$NdkDir", "--ndk_sdkver=29", "--runtimes=c++_static", "--ndk_cxxstl=c++_static", "-y")
         if ($LogFile) {
             & $xmakeExe @cfgArgs *>> $LogFile
         } else {
@@ -159,7 +159,7 @@ try {
 
         foreach ($tgt in @("cclash_android")) {
             Write-Log "--- xmake build $tgt ($abi) ---"
-            $buildArgs = @("build", $tgt)
+            $buildArgs = @("build", "-P", $cclashRoot, $tgt)
             if ($LogFile) {
                 & $xmakeExe @buildArgs *>> $LogFile
             } else {
@@ -184,7 +184,7 @@ try {
         }
 
         $outBase = Join-Path $cclashRoot "build\android-$abi\android\$abi\$Mode"
-        Stage-And-Verify-So $abi "cclash_android" "libcclash_android.so" (Join-Path $outBase "libcclash_android.so") $dstDir 28
+        Stage-And-Verify-So $abi "cclash_android" "libcclash_android.so" (Join-Path $outBase "libcclash_android.so") $dstDir 25
         Stage-And-Verify-So $abi "mihomo_vpn" "libmihomo_vpn.so" $mihomoOutSo $dstDir 8 "--strip-unneeded"
     }
 } finally {

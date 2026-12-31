@@ -117,14 +117,12 @@ cgui::AnyElement render_connections_view(
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
-    const cgui::kit::ResponsiveLayout& rl,
-    cgui::Window&,
-    cgui::App& app) {
+    const cgui::kit::ResponsiveLayout& rl) {
     using namespace cgui;
     using namespace cgui::kit;
 
-    const bool loc = vm.settings.localize_terms && is_zh();
     const float conn_search_w = std::clamp(rl.content_w * 0.28f, 164.0f, 280.0f);
+    const bool can_close_all = core_ready(vm) && vm.active_connections_count != 0;
 
     auto toolbar =
         div()
@@ -204,9 +202,11 @@ cgui::AnyElement render_connections_view(
                                   .bg(p.danger_bg)
                                   .border_1()
                                   .border_color(p.danger_border)
-                                  .cursor_pointer()
-                                  .on_click([cb = cbs.on_close_all_connections](const ClickEvent&, Window&, App&) {
-                                      if (cb) cb();
+                                  .opacity(can_close_all ? 1.0f : 0.45f)
+                                  .when(can_close_all, [&](auto& d) {
+                                      d.cursor_pointer().on_click([cb = cbs.on_close_all_connections](const ClickEvent&, Window&, App&) {
+                                          if (cb) cb();
+                                      });
                                   })
                                   .child(text(tr("全部断开", "Close All"))
                                              .size(px(11.5f))
@@ -214,23 +214,16 @@ cgui::AnyElement render_connections_view(
                                              .color(p.danger)
                                              .no_wrap())));
 
-    std::string q = vm.connections_search;
-    if (q.empty() && handles.connections_search.valid()) {
-        q = handles.connections_search.read(app).value();
-    }
-
+    const auto q = domain::trim_sv(vm.connections_search);
     std::vector<UiConnectionRow> rows;
     rows.reserve(vm.connections.size());
     for (const auto& r : vm.connections) {
         if (!q.empty()) {
-            const std::string direct_loc = domain::display_policy_name("DIRECT", loc);
-            const std::string exit_norm = domain::normalize_china_display_name(r.exit_node);
             const bool match =
                 domain::icontains(r.process, q) ||
                 domain::icontains(r.host, q) ||
                 domain::matches_bilingual_term(r.raw_rule_text, r.rule_text, q) ||
-                domain::matches_bilingual_term(r.is_direct ? "DIRECT" : r.exit_node,
-                                               r.is_direct ? direct_loc : exit_norm, q);
+                domain::matches_bilingual_term(r.is_direct ? "DIRECT" : r.exit_node, r.exit_node, q);
             if (!match) continue;
         }
         rows.push_back(r);
@@ -264,12 +257,12 @@ cgui::AnyElement render_connections_view(
                       .child(div().w(px(86.0f)).flex_shrink_0().flex().justify_end().child(
                           text(tr("流量", "Traffic")).size(px(11.5f)).weight(FontWeight::Medium).color(p.muted).no_wrap()));
 
-    const std::string sel_id = vm.selected_connection_id;
+    const auto row_count = rows.size();
     auto list =
         uniform_list(
-            rows.size(),
+            row_count,
             px(44.0f),
-            [rows, sel_id, p, loc, proc_w, rule_w, exit_w, host_max_chars,
+            [rows = std::move(rows), sel_id = vm.selected_connection_id, p, proc_w, rule_w, exit_w, host_max_chars,
              on_sel = cbs.on_select_connection, on_ctx = cbs.on_open_context_menu](
                 std::size_t first, std::size_t end) {
                 std::vector<AnyElement> out;
@@ -279,20 +272,12 @@ cgui::AnyElement render_connections_view(
                     const bool sel = (!sel_id.empty() && r.id == sel_id);
 
                     auto exit_cell = div().flex().flex_row().items_center().gap(px(7.0f)).w(px(exit_w)).flex_shrink_0().overflow_hidden();
-                    if (r.is_direct || r.region_code.empty()) {
-                        const std::string dir_lbl = domain::display_policy_name("DIRECT", loc);
-                        exit_cell
-                            .child(render_icon(UiIcon::Direct, p.muted, 14.0f))
-                            .child(text(dir_lbl).size(px(12.0f)).color(p.text_secondary).no_wrap());
+                    if (r.is_direct) {
+                        exit_cell.child(render_icon(UiIcon::Direct, p.muted, 14.0f));
                     } else {
-                        const std::string norm_exit = domain::normalize_china_display_name(r.exit_node);
-                        exit_cell
-                            .child(region_flag(r.region_code, p, 18.0f, 13.0f))
-                            .child(text(norm_exit)
-                                       .size(px(12.0f))
-                                       .color(sel ? p.text : p.text_secondary)
-                                       .ellipsis());
+                        exit_cell.child(region_flag(r.region_code, p, 18.0f, 13.0f));
                     }
+                    exit_cell.child(text(r.exit_node).size(px(12.0f)).color(sel ? p.text : p.text_secondary).ellipsis());
 
                     const std::string display_host = compact_host_port(r.host, host_max_chars);
 
@@ -1118,8 +1103,7 @@ cgui::AnyElement render_rules_view(
     detail::HandlesState& handles,
     const UiPalette& p,
     const cgui::kit::ResponsiveLayout& rl,
-    cgui::Window& window,
-    cgui::App& app) {
+    cgui::Window& window) {
     using namespace cgui;
     using namespace cgui::kit;
 
@@ -1308,10 +1292,7 @@ cgui::AnyElement render_rules_view(
             .child(std::move(tb_left))
             .child(std::move(tb_right));
 
-    std::string q = vm.rules_search;
-    if (q.empty() && handles.rules_search.valid()) {
-        q = handles.rules_search.read(app).value();
-    }
+    const auto& q = vm.rules_search;
 
     AnyElement body;
     if (vm.rules_tab == domain::RulesTab::Custom) {
@@ -1342,8 +1323,7 @@ cgui::AnyElement render_logs_view(
     detail::HandlesState& handles,
     const UiPalette& p,
     const cgui::kit::ResponsiveLayout& rl,
-    cgui::Window& window,
-    cgui::App& app) {
+    cgui::Window& window) {
     using namespace cgui;
     using namespace cgui::kit;
 
@@ -1425,10 +1405,7 @@ cgui::AnyElement render_logs_view(
                                   })
                                   .child(text(tr("清空", "Clear")).size(px(11.5f)).weight(FontWeight::Medium).color(p.text_secondary).no_wrap())));
 
-    std::string q = vm.logs_search;
-    if (q.empty() && handles.logs_search.valid()) {
-        q = handles.logs_search.read(app).value();
-    }
+    const auto q = domain::trim_sv(vm.logs_search);
 
     struct IndexedLog {
         std::size_t orig_idx;
@@ -1445,11 +1422,12 @@ cgui::AnyElement render_logs_view(
         filtered.push_back(IndexedLog{i, l});
     }
 
+    const auto row_count = filtered.size();
     auto vlist =
         uniform_list(
-            filtered.size(),
+            row_count,
             px(30.0f),
-            [filtered, sel_idx = vm.selected_log_index, p, on_sel = cbs.on_select_log, on_copy = cbs.on_copy_text](
+            [filtered = std::move(filtered), sel_idx = vm.selected_log_index, p, on_sel = cbs.on_select_log, on_copy = cbs.on_copy_text](
                 std::size_t first, std::size_t end) {
                 std::vector<AnyElement> out;
                 out.reserve(end - first);

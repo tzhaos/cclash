@@ -3,55 +3,44 @@
 #include <algorithm>
 #include <utility>
 
-#include "cclash/engine/kernel_supervisor.hpp"
+#include "cbase/os.hpp"
+#include "cclash/domain/text.hpp"
 
 namespace cclash::engine {
 
-KernelEngine::KernelEngine() : supervisor_(std::make_unique<KernelSupervisor>()) {}
-KernelEngine::~KernelEngine() = default;
-
 std::string_view KernelEngine::engine_name() const noexcept { return "Mihomo v1.19.36"; }
 
-const std::optional<domain::KernelRunningInfo>& KernelEngine::running_info() const noexcept {
-    return cached_running_info_;
+const std::optional<domain::KernelRunningInfo>& KernelEngine::running_info_locked() const noexcept {
+#ifdef _WIN32
+    if (!attached_info_) return supervisor_.running_info();
+#endif
+    return attached_info_;
+}
+
+std::optional<domain::KernelRunningInfo> KernelEngine::running_info() const {
+    std::lock_guard lock(state_mu_);
+    return running_info_locked();
 }
 
 std::expected<KernelRpcClient, std::string> KernelEngine::create_rpc_client() const {
-    std::string addr;
-    std::string secret;
-    {
-        std::lock_guard lock(state_mu_);
-        if (!cached_running_info_ || cached_running_info_->controller_addr.empty()) {
-            return std::unexpected(std::string("Mihomo is not running"));
-        }
-        addr = cached_running_info_->controller_addr;
-        secret = cached_running_info_->secret;
+    std::lock_guard lock(state_mu_);
+    const auto& info = running_info_locked();
+    if (!info || info->controller_addr.empty()) {
+        return std::unexpected("Mihomo is not running");
     }
-    return KernelRpcClient::create(addr, std::move(secret));
+    return KernelRpcClient::create(info->controller_addr, info->secret);
 }
 
 bool KernelEngine::is_running() {
     std::lock_guard lock(state_mu_);
-    if (externally_attached_) return cached_running_info_.has_value();
-    if (supervisor_ && supervisor_->is_running()) return true;
-    cached_running_info_.reset();
-    mixed_port_ = 0;
-    return false;
+#ifdef _WIN32
+    return attached_info_.has_value() || supervisor_.is_running();
+#else
+    return attached_info_.has_value();
+#endif
 }
 
-std::uint16_t KernelEngine::active_mixed_port() const noexcept {
-    std::lock_guard lock(state_mu_);
-    return mixed_port_;
-}
-
-std::expected<void, std::string> KernelEngine::test_config(
-    const std::filesystem::path& data_dir,
-    const std::filesystem::path& yaml_path) {
-    auto core = discover_existing_core(data_dir);
-    if (!core) return std::unexpected("Cannot validate configuration: mihomo.exe was not found or is invalid");
-    return KernelSupervisor::test_config(core->path, data_dir, yaml_path);
-}
-
+#ifdef _WIN32
 std::expected<domain::KernelRunningInfo, std::string> KernelEngine::start(const KernelStartRequest& req) {
     std::lock_guard lock(state_mu_);
     auto core_exe = req.core_exe;
@@ -62,30 +51,28 @@ std::expected<domain::KernelRunningInfo, std::string> KernelEngine::start(const 
         core_exe = core->path;
     }
 
-    auto started = supervisor_->start(*core_exe, req.data_dir, req.profile_yaml, req.settings,
-                                      req.extra_sources, req.primary_health_unusable);
-    externally_attached_ = false;
-    if (!started) {
-        cached_running_info_.reset();
-        mixed_port_ = 0;
-        return std::unexpected(started.error());
-    }
-    cached_running_info_ = *started;
-    mixed_port_ = req.settings.mixed_port;
-    return started;
+    attached_info_.reset();
+    return supervisor_.start(*core_exe, req.data_dir, req.profile_yaml, req.settings,
+                             req.extra_sources, req.primary_health_unusable);
 }
+
+std::expected<void, std::string> KernelEngine::stop() {
+    std::lock_guard lock(state_mu_);
+    supervisor_.stop();
+    attached_info_.reset();
+    return {};
+}
+#endif
 
 std::expected<void, std::string> KernelEngine::reload(const std::filesystem::path& runtime_yaml_path) {
     auto api = create_rpc_client();
     return api ? api->reload_config(runtime_yaml_path) : std::unexpected(api.error());
 }
 
-void KernelEngine::stop() {
-    std::lock_guard lock(state_mu_);
-    if (supervisor_) supervisor_->stop();
-    cached_running_info_.reset();
-    externally_attached_ = false;
-    mixed_port_ = 0;
+std::expected<KernelConfigSummary, std::string> KernelEngine::current_config() const {
+    auto api = create_rpc_client();
+    if (!api) return std::unexpected(api.error());
+    return api->get_configs_summary();
 }
 
 std::expected<void, std::string> KernelEngine::set_mode(domain::ProxyMode mode) {
@@ -95,7 +82,7 @@ std::expected<void, std::string> KernelEngine::set_mode(domain::ProxyMode mode) 
 
 std::expected<void, std::string> KernelEngine::set_tun(bool enabled, domain::TunStack stack) {
     auto api = create_rpc_client();
-    return api ? api->patch_tun(enabled, stack) : std::unexpected(api.error());
+    return api ? api->apply_tun(enabled, stack) : std::unexpected(api.error());
 }
 
 std::expected<void, std::string> KernelEngine::select_proxy(std::string_view group, std::string_view node) {
@@ -106,10 +93,6 @@ std::expected<void, std::string> KernelEngine::select_proxy(std::string_view gro
 std::expected<void, std::string> KernelEngine::clear_fixed_proxy(std::string_view group) {
     auto api = create_rpc_client();
     return api ? api->clear_fixed_proxy(group) : std::unexpected(api.error());
-}
-
-bool KernelEngine::promote_auto_selection(std::string_view, std::string_view) {
-    return false;
 }
 
 std::expected<uint32_t, std::string> KernelEngine::test_node_delay(
@@ -173,14 +156,35 @@ std::expected<void, std::string> KernelEngine::close_all_connections() {
 
 void KernelEngine::attach_running_info(domain::KernelRunningInfo info) {
     std::lock_guard lock(state_mu_);
-    cached_running_info_ = std::move(info);
-    externally_attached_ = true;
+    attached_info_ = std::move(info);
 }
 
 void KernelEngine::clear_running_info() {
     std::lock_guard lock(state_mu_);
-    cached_running_info_.reset();
-    externally_attached_ = false;
+    attached_info_.reset();
+}
+
+void KernelEngine::swap_running(KernelEngine& other) {
+    std::scoped_lock lock(state_mu_, other.state_mu_);
+#ifdef _WIN32
+    std::swap(supervisor_, other.supervisor_);
+#endif
+    attached_info_.swap(other.attached_info_);
+}
+
+std::filesystem::path last_known_good_yaml_path(const std::filesystem::path& data_dir) {
+    return data_dir / "last_known_good.yaml";
+}
+
+std::expected<void, std::string> save_last_known_good_yaml(
+    const std::filesystem::path& data_dir, std::string_view runtime_yaml) {
+    return cbase::write_text_file_atomic(last_known_good_yaml_path(data_dir), runtime_yaml);
+}
+
+std::optional<std::string> load_last_known_good_yaml(const std::filesystem::path& data_dir) {
+    auto raw = cbase::read_text_file(last_known_good_yaml_path(data_dir));
+    if (!raw || domain::trim_sv(*raw).empty()) return std::nullopt;
+    return std::move(*raw);
 }
 
 } // namespace cclash::engine

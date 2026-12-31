@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cclash/domain/types.hpp"
+#include "cclash/engine/profile_manager.hpp"
 #include "cclash/infra/json.hpp"
 
 namespace cclash::engine {
@@ -31,6 +32,43 @@ struct SyncSnapshotEntry {
     const domain::AppSettings& local_settings,
     const infra::json::Value& remote_settings_json);
 
+inline constexpr std::string_view kSyncManifestName = "cclash-sync-meta.json";
+
+[[nodiscard]] infra::json::Value selected_sync_settings(
+    const domain::AppSettings& settings, const infra::json::Value& previous = {});
+
+enum class CloudArchivePurpose { Publish, Snapshot };
+
+struct CloudArchive {
+    CloudArchivePurpose purpose;
+    int64_t updated_at_unix;
+    std::string_view device_name;
+    std::span<const uint8_t> source;
+};
+
+[[nodiscard]] std::expected<std::vector<uint8_t>, std::string> build_profile_archive(
+    const ProfileChange& change, bool manual_backup, std::optional<CloudArchive> cloud = std::nullopt);
+
+enum class ArchiveScope { Selective, Manual, FirstInstall };
+
+[[nodiscard]] std::expected<ProfileChange, std::string> prepare_profile_archive(
+    const std::filesystem::path& data_dir,
+    std::span<const uint8_t> bytes,
+    const domain::AppSettings& local,
+    ArchiveScope scope);
+
+[[nodiscard]] std::expected<std::filesystem::path, std::string> commit_profile_archive(
+    const std::filesystem::path& data_dir, const ProfileChange& change,
+    const LocalState& previous, const std::optional<std::filesystem::path>& core_exe);
+
+struct SyncSnapshot {
+    ArchiveScope scope;
+    std::vector<uint8_t> bytes;
+};
+
+[[nodiscard]] std::expected<SyncSnapshot, std::string> read_sync_snapshot(
+    const std::filesystem::path& data_dir, std::string_view id);
+
 // Builds a portable ZIP archive in memory (ZERO credentials, ZERO core_path).
 [[nodiscard]] std::expected<std::vector<uint8_t>, std::string> build_portable_sync_zip_bytes(
     const std::filesystem::path& data_dir,
@@ -43,7 +81,8 @@ struct SyncSnapshotEntry {
     std::span<const uint8_t> zip_bytes,
     const domain::AppSettings& current_local_settings,
     const std::optional<std::filesystem::path>& core_exe = std::nullopt,
-    std::filesystem::path* out_safety_backup = nullptr);
+    std::filesystem::path* out_safety_backup = nullptr,
+    ArchiveScope scope = ArchiveScope::Selective);
 
 [[nodiscard]] std::vector<SyncSnapshotEntry> list_sync_snapshots(
     const std::filesystem::path& data_dir);

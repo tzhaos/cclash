@@ -19,6 +19,9 @@ using SubscriptionSource = domain::SubscriptionSource;
 
 [[nodiscard]] std::expected<void, std::string> validate_clash_yaml(std::string_view raw);
 
+[[nodiscard]] std::expected<void, std::string> validate_service_profile(
+    std::string_view profile, std::string_view overrides);
+
 // Automatically converts Base64-encoded or plain multi-line proxy URI lists
 // (vless://, trojan://, ss://, vmess://, hysteria2://, hy2://, tuic://, socks5://)
 // into a ready-to-use Clash Meta YAML document. Returns nullopt if input is already YAML or unrecognized.

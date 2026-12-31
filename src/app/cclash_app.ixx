@@ -9,9 +9,7 @@ export import cclash.core;
 
 export namespace cclash::app {
 
-using ::cclash::app::HostTrayQuickNode;
 using ::cclash::app::HostTrayTelemetry;
-using ::cclash::app::HostTrayCallbacks;
 using ::cclash::app::HostElevationOutcome;
 using ::cclash::app::PlatformHost;
 #ifdef _WIN32

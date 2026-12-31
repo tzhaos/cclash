@@ -26,7 +26,7 @@ const cbase::AppIdentity& cclash_app_identity() {
         "cclash",
         "cclash",
         "ArtCraft",
-        "0.2.4",
+        "0.2.5",
         "cclash",
         "cclash-setup",
         "cclash — Native C++23 Proxy Client",
@@ -113,23 +113,14 @@ std::expected<std::string, std::string> read_text_file(
     return cbase::read_text_file(path);
 }
 
+std::expected<RuntimeLock, std::string> RuntimeLock::acquire(const std::atomic<bool>*) { return RuntimeLock{}; }
+
 // ============================================================================
 // System Proxy & Loopback Port Helpers (Android uses VpnService, not WinINet)
 // ============================================================================
 
-SystemProxySnapshot get_live_system_proxy() {
+std::expected<SystemProxySnapshot, std::string> get_live_system_proxy() {
     return SystemProxySnapshot{};
-}
-
-std::expected<void, std::string> set_system_proxy(
-    bool /*enabled*/,
-    std::string_view /*server*/,
-    std::string_view /*bypass*/) {
-    return std::unexpected("System proxy is not supported on Android; use VpnService");
-}
-
-std::expected<void, std::string> restore_system_proxy(const SystemProxySnapshot& /*snapshot*/) {
-    return {};
 }
 
 bool is_loopback_proxy_server(std::string_view server, uint16_t port) {
@@ -183,24 +174,7 @@ bool is_process_elevated() {
 
 SystemProxyController::~SystemProxyController() = default;
 
-SystemProxyController::SystemProxyController(SystemProxyController&& other) noexcept
-    : original_snapshot_(std::move(other.original_snapshot_)),
-      active_(other.active_),
-      active_port_(other.active_port_) {
-    other.active_ = false;
-    other.active_port_ = 0;
-}
-
-SystemProxyController& SystemProxyController::operator=(SystemProxyController&& other) noexcept {
-    if (this != &other) {
-        original_snapshot_ = std::move(other.original_snapshot_);
-        active_ = other.active_;
-        active_port_ = other.active_port_;
-        other.active_ = false;
-        other.active_port_ = 0;
-    }
-    return *this;
-}
+uint16_t SystemProxyController::owned_port() { return 0; }
 
 std::expected<void, std::string> SystemProxyController::enable(
     uint16_t /*port*/,
@@ -209,25 +183,15 @@ std::expected<void, std::string> SystemProxyController::enable(
 }
 
 std::expected<void, std::string> SystemProxyController::reassert(
+    uint16_t /*previous_port*/,
     uint16_t /*port*/,
     std::string_view /*bypass*/) {
     return std::unexpected("System proxy is not supported on Android; use VpnService");
 }
 
-std::expected<void, std::string> SystemProxyController::disable_and_restore() {
-    active_ = false;
-    active_port_ = 0;
-    original_snapshot_.reset();
-    return {};
-}
-
 std::expected<void, std::string> SystemProxyController::disable_and_restore_for_port(
     uint16_t /*port_hint*/) {
-    return disable_and_restore();
-}
-
-bool SystemProxyController::reconcile_external_state(uint16_t /*port*/) {
-    return false;
+    return {};
 }
 
 // ============================================================================
@@ -284,13 +248,14 @@ std::expected<domain::KernelRunningInfo, std::string> client_service_start_core_
     return std::unexpected("Windows TUN service is unavailable on Android");
 }
 
-std::expected<void, std::string> client_service_stop_core() {
+std::expected<void, std::string> client_service_stop_core(uint32_t /*expected_pid*/) {
     return std::unexpected("Windows TUN service is unavailable on Android");
 }
 
 std::expected<void, std::string> client_service_stop_core_on(
     std::string_view /*addr*/,
-    const std::filesystem::path& /*token_path*/) {
+    const std::filesystem::path& /*token_path*/,
+    uint32_t /*expected_pid*/) {
     return std::unexpected("Windows TUN service is unavailable on Android");
 }
 

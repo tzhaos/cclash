@@ -36,7 +36,6 @@ inline void apply_mobile_prompt_result(
     const ui::WorkbenchCallbacks& cbs,
     MobileRouter& router,
     const AndroidHostActions& host,
-    std::string& selected_conn_id,
     int& rules_sub_page_idx,
     const std::string& pending_profile_id) {
     const std::string trimmed = domain::trim_copy(raw_value);
@@ -45,7 +44,6 @@ inline void apply_mobile_prompt_result(
     };
 
     if (prompt_id == "connection_search") {
-        selected_conn_id.clear();
         if (cbs.on_connections_search_changed) cbs.on_connections_search_changed(trimmed);
     } else if (prompt_id == "stats_search") {
         if (cbs.on_stats_search_changed) cbs.on_stats_search_changed(trimmed);
@@ -55,7 +53,6 @@ inline void apply_mobile_prompt_result(
         if (cbs.on_logs_search_changed) cbs.on_logs_search_changed(trimmed);
     } else if (prompt_id == "node_search") {
         if (auto* s = std::get_if<NodesFilterSheet>(&router.active_sheet)) s->search = trimmed;
-        if (cbs.on_nodes_search_changed) cbs.on_nodes_search_changed(trimmed);
     } else if (prompt_id == "rule_search") {
         rules_sub_page_idx = 0;
         if (cbs.on_rules_search_changed) cbs.on_rules_search_changed(trimmed);

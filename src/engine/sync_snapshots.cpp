@@ -1,25 +1,32 @@
 #include "cclash/engine/sync_snapshots.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <format>
+#include <iterator>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
+#include "archive_settings.hpp"
 #include "cbase/os.hpp"
 #include "cbase/zip.hpp"
+#include "cclash/domain/i18n.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/profile_manager.hpp"
+#include "cclash/engine/runtime_config.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/net.hpp"
+#include "cclash/infra/os.hpp"
 
 namespace cclash::engine {
 
 namespace {
 
 constexpr size_t kMaxSnapshots = 20;
-std::atomic<uint64_t> g_snap_seq{1};
+std::mutex snapshots_mutex;
+uint64_t snapshot_sequence = 1;
 
 int64_t current_unix_secs() noexcept {
     return std::chrono::duration_cast<std::chrono::seconds>(
@@ -78,148 +85,214 @@ std::expected<void, std::string> write_snapshot_index(
         infra::json::Value::object({{"snapshots", std::move(arr)}}).dump(2));
 }
 
-infra::json::Value build_portable_settings_json(const domain::AppSettings& s) {
-    infra::json::Value v = infra::json::to_json(s);
-    // Strip ALL machine-local binaries & WebDAV credentials so they NEVER leave this device!
-    v.erase("core_path");
-    v.erase("autostart");
-    v.erase("silent_start");
-    v.erase("register_clash_scheme");
-    v.erase("tun_enabled");
-    v.erase("webdav");
-    return v;
-}
-
 std::string build_snapshot_summary(
     const domain::AppSettings& settings,
     uint32_t profile_count,
-    bool is_zh) {
-    size_t rule_count = settings.custom_rules.size();
-    for (const auto& p : settings.rule_packs) {
-        if (p.mode != domain::RulePackMode::Off) ++rule_count;
+    bool is_zh, bool cloud) {
+    const auto& scope = settings.webdav;
+    std::string summary;
+    const auto add = [&](std::string_view item) {
+        if (!summary.empty()) summary += " · ";
+        summary += item;
+    };
+    if (!cloud || scope.sync_profiles) add(std::format("{} {}", profile_count, is_zh ? "订阅" : "profiles"));
+    if (!cloud || scope.sync_rules) {
+        size_t rule_count = settings.custom_rules.size();
+        for (const auto& p : settings.rule_packs) {
+            if (p.mode != domain::RulePackMode::Off) ++rule_count;
+        }
+        add(std::format("{} {}", rule_count, is_zh ? "规则" : "rules"));
     }
-    if (is_zh) {
-        return std::format("{} 订阅 · {} 规则 · DNS", profile_count, rule_count);
-    }
-    return std::format("{} profiles · {} rules · DNS", profile_count, rule_count);
+    if (!cloud || scope.sync_dns) add("DNS");
+    if (cloud && scope.sync_local_settings) add(is_zh ? "本机设置" : "Local preferences");
+    return summary;
+}
+
+bool selected_key(std::string_view key, const domain::WebDavConfig& scope) {
+    constexpr std::string_view profiles[] = {
+        "active_profile_id", "multi_sub_fusion_enabled", "auto_update_subscriptions",
+        "subscription_update_interval_hours", "auto_failover_backup",
+    };
+    constexpr std::string_view rules[] = {
+        "custom_rules", "rule_packs", "custom_rules_enabled", "builtin_rules_enabled", "subscription_rules_enabled",
+        "sticky_guard_mode", "region_lock_scope", "region_lock_switch", "region_lock_exhausted",
+        "sticky_target_region", "primary_locked_region", "sticky_allowed_regions", "smart_switch_tolerance_ms",
+        "yaml_override", "preflight_canary_enabled",
+    };
+    if (key == "dns") return scope.sync_dns;
+    if (std::ranges::find(profiles, key) != std::end(profiles)) return scope.sync_profiles;
+    if (std::ranges::find(rules, key) != std::end(rules)) return scope.sync_rules;
+    return scope.sync_local_settings;
+}
+
+using ArchiveFiles = std::unordered_map<std::string, std::vector<uint8_t>>;
+
+std::string_view archive_entry(const ArchiveFiles& files, const std::string& name) {
+    const auto it = files.find(name);
+    if (it == files.end() || it->second.empty()) return {};
+    return {reinterpret_cast<const char*>(it->second.data()), it->second.size()};
 }
 
 } // namespace
 
+infra::json::Value selected_sync_settings(
+    const domain::AppSettings& settings, const infra::json::Value& previous) {
+    // Enumerate portable keys only. Never forward arbitrary fields supplied by a remote archive.
+    auto portable = build_portable_settings_json(settings);
+    auto out = infra::json::Value::object();
+    for (auto& [key, value] : *portable.try_object()) {
+        if (selected_key(key, settings.webdav)) out[key] = std::move(value);
+        else if (const auto* old = previous.find(key)) out[key] = *old;
+    }
+    return out;
+}
+
 domain::AppSettings merge_selective_sync_settings(
-    const domain::AppSettings& local_settings,
-    const infra::json::Value& remote_settings_json) {
-    const domain::AppSettings remote = infra::json::app_settings_from_json(remote_settings_json);
-    domain::AppSettings merged = remote;
-
-    const auto& scope = local_settings.webdav;
-
-    // 1. Profiles scope
-    if (!scope.sync_profiles) {
-        merged.active_profile_id = local_settings.active_profile_id;
-        merged.multi_sub_fusion_enabled = local_settings.multi_sub_fusion_enabled;
-        merged.auto_update_subscriptions = local_settings.auto_update_subscriptions;
-        merged.subscription_update_interval_hours = local_settings.subscription_update_interval_hours;
-        merged.auto_failover_backup = local_settings.auto_failover_backup;
-        merged.profiles_grid_view = local_settings.profiles_grid_view;
+    const domain::AppSettings& local_settings, const infra::json::Value& remote_settings_json) {
+    auto portable = build_portable_settings_json(local_settings);
+    for (auto& [key, value] : *portable.try_object()) {
+        if (!selected_key(key, local_settings.webdav)) continue;
+        if (const auto* remote = remote_settings_json.find(key)) value = *remote;
     }
-
-    // 2. Rules scope
-    if (!scope.sync_rules) {
-        merged.custom_rules = local_settings.custom_rules;
-        merged.rule_packs = local_settings.rule_packs;
-        merged.custom_rules_enabled = local_settings.custom_rules_enabled;
-        merged.builtin_rules_enabled = local_settings.builtin_rules_enabled;
-        merged.subscription_rules_enabled = local_settings.subscription_rules_enabled;
-        merged.sticky_guard_mode = local_settings.sticky_guard_mode;
-        merged.region_lock_scope = local_settings.region_lock_scope;
-        merged.region_lock_switch = local_settings.region_lock_switch;
-        merged.region_lock_exhausted = local_settings.region_lock_exhausted;
-        merged.sticky_target_region = local_settings.sticky_target_region;
-        merged.primary_locked_region = local_settings.primary_locked_region;
-        merged.sticky_allowed_regions = local_settings.sticky_allowed_regions;
-        merged.smart_switch_tolerance_ms = local_settings.smart_switch_tolerance_ms;
-        merged.yaml_override = local_settings.yaml_override;
-        merged.preflight_canary_enabled = local_settings.preflight_canary_enabled;
-    }
-
-    // 3. Smart DNS scope
-    if (!scope.sync_dns) {
-        merged.dns = local_settings.dns;
-    }
-
-    // 4. Local device settings scope (default FALSE: strictly preserve local port/TUN/theme/startup!)
-    if (!scope.sync_local_settings) {
-        merged.mixed_port = local_settings.mixed_port;
-        merged.socks_port_enabled = local_settings.socks_port_enabled;
-        merged.socks_port = local_settings.socks_port;
-        merged.http_port_enabled = local_settings.http_port_enabled;
-        merged.http_port = local_settings.http_port;
-        merged.allow_lan = local_settings.allow_lan;
-        merged.tun_enabled = local_settings.tun_enabled;
-        merged.tun_stack = local_settings.tun_stack;
-        merged.tun_strict_route = local_settings.tun_strict_route;
-        merged.tun_mtu = local_settings.tun_mtu;
-        merged.tun_scope_mode = local_settings.tun_scope_mode;
-        merged.tun_scope_entries = local_settings.tun_scope_entries;
-        merged.system_proxy_enabled = local_settings.system_proxy_enabled;
-        merged.system_proxy_guard = local_settings.system_proxy_guard;
-        merged.system_proxy_bypass = local_settings.system_proxy_bypass;
-        merged.autostart = local_settings.autostart;
-        merged.silent_start = local_settings.silent_start;
-        merged.close_to_tray = local_settings.close_to_tray;
-        merged.register_clash_scheme = local_settings.register_clash_scheme;
-        merged.appearance_mode = local_settings.appearance_mode;
-        merged.theme_preset = local_settings.theme_preset;
-        merged.sidebar_mode = local_settings.sidebar_mode;
-    }
-
-    // ALWAYS preserve machine-specific core binary path and local WebDAV credentials/config
-    merged.core_path = local_settings.core_path;
-    merged.webdav = local_settings.webdav;
+    auto merged = infra::json::app_settings_from_json(portable);
+    preserve_device_settings(merged, local_settings, false);
     return merged;
+}
+
+std::expected<std::vector<uint8_t>, std::string> build_profile_archive(
+    const ProfileChange& change, bool manual_backup, std::optional<CloudArchive> cloud) {
+    const bool publish = cloud && cloud->purpose == CloudArchivePurpose::Publish;
+    ArchiveFiles old_files;
+    infra::json::Value old_settings;
+    if (cloud && !cloud->source.empty()) {
+        auto files = cbase::extract_zip_bytes_to_map(cloud->source);
+        if (!files) return std::unexpected(files.error());
+        old_files = std::move(*files);
+        auto parsed = infra::json::parse(archive_entry(old_files, "portable_settings.json"));
+        if (!parsed || !parsed->is_object()) return std::unexpected("Invalid WebDAV settings");
+        old_settings = std::move(*parsed);
+    }
+    auto content = cloud ? selected_sync_settings(change.settings, publish ? old_settings : infra::json::Value{})
+                         : build_portable_settings_json(change.settings);
+    // A local snapshot must exclude both unchecked items and items missing from a partial download.
+    const bool downloaded = cloud && !publish && !cloud->source.empty();
+    if (downloaded) {
+        std::erase_if(*content.try_object(), [&](const auto& field) { return !old_settings.contains(field.first); });
+    }
+    const auto portable = content.dump(2);
+    auto bytes = [](std::string_view value) {
+        return std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(value.data()), value.size());
+    };
+    std::vector<cbase::ZipEntryView> views;
+    views.reserve(change.profiles.size() + 3);
+    views.push_back({manual_backup ? "settings.json" : "portable_settings.json", bytes(portable)});
+    std::string index;
+    std::vector<std::string> names;
+    if (!cloud || (change.settings.webdav.sync_profiles && (!downloaded || old_files.contains("profiles.json")))) {
+        auto profiles = change.profiles;
+        names.reserve(profiles.size());
+        for (std::size_t i = 0; i < profiles.size(); ++i) {
+            profiles[i].file_name = std::format("profile_{}.yaml", i);
+            names.push_back("profiles/" + profiles[i].file_name);
+            views.push_back({names.back(), bytes(change.yaml[i])});
+        }
+        index = profile_index_json(profiles);
+        views.push_back({"profiles.json", bytes(index)});
+    } else if (publish && old_files.contains("profiles.json")) {
+        // Preserve the remote index and its referenced YAMLs byte-for-byte.
+        const auto raw = archive_entry(old_files, "profiles.json");
+        auto profiles = parse_profile_index(raw);
+        if (!profiles) return std::unexpected(profiles.error());
+        views.push_back({"profiles.json", bytes(raw)});
+        names.reserve(profiles->size());
+        for (const auto& profile : *profiles) {
+            names.push_back("profiles/" + profile.file_name);
+            const auto yaml = archive_entry(old_files, names.back());
+            if (yaml.empty()) return std::unexpected("Missing WebDAV profile");
+            views.push_back({names.back(), bytes(yaml)});
+        }
+    }
+    std::string manifest_text;
+    if (cloud) {
+        auto digests = infra::json::Value::object();
+        for (const auto& entry : views) {
+            auto sha = infra::sha256_hex(entry.data);
+            if (!sha) return std::unexpected(sha.error());
+            digests[entry.name] = std::move(*sha);
+        }
+        manifest_text = infra::json::Value::object({
+            {"updated_at_unix", cloud->updated_at_unix},
+            {"device_name", cloud->device_name},
+            {"profile_count", static_cast<uint64_t>(names.size())},
+            {"files", std::move(digests)},
+        }).dump();
+        views.push_back({kSyncManifestName, bytes(manifest_text)});
+    }
+    return cbase::create_zip_from_entries(views);
 }
 
 std::expected<std::vector<uint8_t>, std::string> build_portable_sync_zip_bytes(
     const std::filesystem::path& data_dir,
     const domain::AppSettings& settings,
     uint32_t* out_profile_count) {
-    struct OwnedEntry {
-        std::string name;
-        std::vector<uint8_t> bytes;
-    };
-    std::vector<OwnedEntry> owned;
+    auto change = ProfileStore(data_dir).snapshot(settings);
+    if (!change) return std::unexpected(change.error());
+    if (out_profile_count) *out_profile_count = static_cast<uint32_t>(change->profiles.size());
+    return build_profile_archive(*change, false);
+}
 
-    const std::string portable_settings_str = build_portable_settings_json(settings).dump(2);
-    owned.push_back(OwnedEntry{
-        "portable_settings.json",
-        std::vector<uint8_t>(portable_settings_str.begin(), portable_settings_str.end()),
-    });
+std::expected<ProfileChange, std::string> prepare_profile_archive(
+    const std::filesystem::path& data_dir,
+    std::span<const uint8_t> bytes,
+    const domain::AppSettings& local,
+    ArchiveScope scope) {
+    auto files = cbase::extract_zip_bytes_to_map(bytes);
+    if (!files) return std::unexpected(files.error());
 
-    uint32_t profile_count = 0;
-    ProfileStore store(data_dir);
-    if (auto profiles = store.list()) {
-        profile_count = static_cast<uint32_t>(profiles->size());
-        if (auto idx_bytes = cbase::read_binary_file(store.index_path())) {
-            owned.push_back(OwnedEntry{"profiles.json", std::move(*idx_bytes)});
+    auto document = infra::json::parse(archive_entry(*files, files->contains("portable_settings.json")
+        ? "portable_settings.json" : "settings.json"));
+    if (!document || !document->is_object()) return std::unexpected("Invalid archive settings");
+
+    ProfileChange change;
+    const bool webdav = files->contains(std::string(kSyncManifestName));
+    if (scope == ArchiveScope::Selective || webdav) {
+        auto selected = selected_sync_settings(local);
+        if (std::ranges::none_of(*selected.try_object(), [&](const auto& item) { return document->contains(item.first); })) {
+            return std::unexpected(std::string(i18n::tr("备份中没有所选同步内容", "No selected items in this backup.")));
         }
-        for (const auto& p : *profiles) {
-            if (auto yaml_bytes = cbase::read_binary_file(store.profile_yaml_path(p.file_name))) {
-                owned.push_back(OwnedEntry{
-                    std::format("profiles/{}", p.file_name),
-                    std::move(*yaml_bytes),
-                });
+        change.settings = merge_selective_sync_settings(local, *document);
+        if (!local.webdav.sync_profiles || !files->contains("profiles.json")) {
+            if (local.webdav.sync_profiles && change.settings.active_profile_id && document->contains("active_profile_id")) {
+                return std::unexpected("Missing profile index");
             }
+            change.settings.active_profile_id = local.active_profile_id;
+            return ProfileStore(data_dir).snapshot(change.settings);
         }
+    } else {
+        change.settings = infra::json::app_settings_from_json(*document);
+        preserve_device_settings(change.settings, local, scope == ArchiveScope::Manual);
     }
-    if (out_profile_count) *out_profile_count = profile_count;
-
-    std::vector<cbase::ZipEntryView> views;
-    views.reserve(owned.size());
-    for (const auto& o : owned) {
-        views.push_back(cbase::ZipEntryView{o.name, o.bytes});
+    auto index = parse_profile_index(archive_entry(*files, "profiles.json"));
+    if (!index) return std::unexpected(index.error());
+    change.profiles = std::move(*index);
+    change.yaml.reserve(change.profiles.size());
+    for (auto& entry : change.profiles) {
+        const auto yaml = archive_entry(*files, "profiles/" + entry.file_name);
+        if (auto valid = validate_clash_yaml(yaml); !valid) {
+            return std::unexpected(std::format("{}: {}", entry.file_name, valid.error()));
+        }
+        change.yaml.emplace_back(yaml);
+        entry.file_name = next_yaml_file_name();
     }
-    return cbase::create_zip_from_entries(views);
+    auto& active = change.settings.active_profile_id;
+    if (active && std::ranges::find(change.profiles, *active, &domain::ProfileEntry::id) == change.profiles.end()) {
+        return std::unexpected("Active profile missing from archive");
+    }
+    if (!change.profiles.empty()) {
+        if (!active) active = change.profiles.front().id;
+        change.settings.onboarding_completed = true;
+    }
+    return change;
 }
 
 std::expected<domain::AppSettings, std::string> apply_sync_zip_bytes(
@@ -227,116 +300,75 @@ std::expected<domain::AppSettings, std::string> apply_sync_zip_bytes(
     std::span<const uint8_t> zip_bytes,
     const domain::AppSettings& current_local_settings,
     const std::optional<std::filesystem::path>& core_exe,
-    std::filesystem::path* out_safety_backup) {
-    auto files = cbase::extract_zip_bytes_to_map(zip_bytes);
-    if (!files) return std::unexpected(files.error());
-
-    auto settings_it = files->find("portable_settings.json");
-    if (settings_it == files->end()) {
-        settings_it = files->find("settings.json");
-    }
-    if (settings_it == files->end()) {
-        return std::unexpected("Sync archive missing portable_settings.json");
-    }
-
-    const std::string_view portable_sv(
-        reinterpret_cast<const char*>(settings_it->second.data()),
-        settings_it->second.size());
-    auto parsed_settings = infra::json::parse(portable_sv);
-    if (!parsed_settings || !parsed_settings->is_object()) {
-        return std::unexpected("Corrupt settings JSON in sync archive");
-    }
-
-    domain::AppSettings merged = merge_selective_sync_settings(current_local_settings, *parsed_settings);
-
-    // Pre-validate active profile + merged settings with Mihomo when available
-    std::error_code ec;
-    if (core_exe && !core_exe->empty()) {
-        std::string active_yaml = generate_minimal_fallback_yaml();
-        if (merged.active_profile_id) {
-            if (current_local_settings.webdav.sync_profiles) {
-                const std::string key = std::format("profiles/{}.yaml", *merged.active_profile_id);
-                if (const auto it = files->find(key); it != files->end()) {
-                    active_yaml.assign(reinterpret_cast<const char*>(it->second.data()), it->second.size());
-                }
-            } else {
-                ProfileStore local_store(data_dir);
-                if (auto y = local_store.read_yaml(*merged.active_profile_id)) {
-                    active_yaml = std::move(*y);
-                }
-            }
-        }
-        std::filesystem::create_directories(data_dir, ec);
-        const auto staged = data_dir / "sync_precheck.yaml";
-        const std::string runtime = synthesize_runtime_yaml(active_yaml, merged, "127.0.0.1:0", "sync-check");
-        if (auto wr = cbase::write_text_file_atomic(staged, runtime); !wr) {
-            return std::unexpected(wr.error());
-        }
-        auto check = KernelSupervisor::test_config(*core_exe, data_dir, staged);
-        std::filesystem::remove(staged, ec);
-        if (!check) {
-            return std::unexpected(std::format("Sync archive failed Mihomo config precheck: {}", check.error()));
-        }
-    }
-
-    // Create local safety backup BEFORE modifying any local file
-    const auto backup_dir = data_dir / "backups";
-    std::filesystem::create_directories(backup_dir, ec);
-    const auto backup_zip = backup_dir / "pre-webdav-pull.zip";
-    if (auto bk = export_backup_zip(data_dir, backup_zip); !bk) {
-        return std::unexpected(std::format("Create local pre-restore backup failed: {}", bk.error()));
-    }
-    if (out_safety_backup) *out_safety_backup = backup_zip;
-
-    // Selectively apply profiles only when sync_profiles is enabled
-    if (current_local_settings.webdav.sync_profiles) {
-        const auto profiles_dir = data_dir / "profiles";
-        std::filesystem::create_directories(profiles_dir, ec);
-        for (const auto& [name, bytes] : *files) {
-            if (name.starts_with("profiles/") && (name.ends_with(".yaml") || name.ends_with(".yml"))) {
-                const std::string_view fname = std::string_view(name).substr(9);
-                if (fname.empty() || fname.find('/') != std::string_view::npos ||
-                    fname.find('\\') != std::string_view::npos || fname.find("..") != std::string_view::npos) {
-                    continue;
-                }
-                if (auto wr = cbase::write_binary_file_atomic(profiles_dir / cbase::path_from_utf8(fname), bytes); !wr) {
-                    return std::unexpected(wr.error());
-                }
-            }
-        }
-        if (const auto pit = files->find("profiles.json"); pit != files->end()) {
-            if (auto wr = cbase::write_binary_file_atomic(data_dir / "profiles.json", pit->second); !wr) {
-                return std::unexpected(wr.error());
-            }
-        }
-    }
-
-    if (auto sv = save_settings(data_dir, merged); !sv) {
-        return std::unexpected(sv.error());
-    }
-    return merged;
+    std::filesystem::path* out_safety_backup, ArchiveScope scope) {
+    const auto previous = load_local_state(data_dir);
+    if (!previous) return std::unexpected(previous.error());
+    auto change = prepare_profile_archive(data_dir, zip_bytes, current_local_settings, scope);
+    if (!change) return std::unexpected(change.error());
+    auto backup = commit_profile_archive(data_dir, *change, *previous, core_exe);
+    if (!backup) return std::unexpected(backup.error());
+    if (out_safety_backup) *out_safety_backup = std::move(*backup);
+    return std::move(change->settings);
 }
 
-std::vector<SyncSnapshotEntry> list_sync_snapshots(const std::filesystem::path& data_dir) {
-    auto raw = cbase::read_text_file(snapshots_index_path(data_dir));
-    if (!raw) return {};
-    auto parsed = infra::json::parse(*raw);
-    if (!parsed || !parsed->is_object()) return {};
-
-    std::vector<SyncSnapshotEntry> out;
-    if (const auto* arr = parsed->at_or_null("snapshots").try_array()) {
-        out.reserve(arr->size());
-        for (const auto& item : *arr) {
-            auto e = snapshot_from_json(item);
-            if (!e.id.empty() && !e.file_name.empty()) {
-                out.push_back(std::move(e));
-            }
-        }
+std::expected<std::filesystem::path, std::string> commit_profile_archive(
+    const std::filesystem::path& data_dir, const ProfileChange& change,
+    const LocalState& previous, const std::optional<std::filesystem::path>& core_exe) {
+    if (domain::default_target_platform() == domain::TargetPlatform::Android || (core_exe && !core_exe->empty())) {
+        auto bundle = make_runtime_bundle(change);
+        if (!bundle) return std::unexpected(bundle.error());
+        const auto report = run_shadow_canary_probe(core_exe.value_or(std::filesystem::path{}),
+            data_dir, bundle->primary_yaml, change.settings, {bundle->extra_sources, bundle->primary_health_unusable}, false);
+        if (!report.syntax_ok) return std::unexpected(report.failure_reason);
     }
-    for (size_t i = 0; i < out.size(); ++i) {
-        out[i].is_latest = (i == 0);
+    auto runtime_lock = infra::RuntimeLock::acquire();
+    if (!runtime_lock) return std::unexpected(runtime_lock.error());
+    const auto guard = ProfileStore::lock();
+    auto current = load_local_state(data_dir);
+    if (!current) return std::unexpected(current.error());
+    if (current->runtime) return std::unexpected("Restore running configurations through the session");
+    if (current->settings != previous.settings || current->profiles != previous.profiles) {
+        return std::unexpected("Local configuration changed during restore");
+    }
+    const auto backup = data_dir / "backups" / "pre-webdav-pull.zip";
+    if (auto saved = export_backup_zip(data_dir, backup); !saved) return std::unexpected(saved.error());
+    if (auto saved = ProfileStore(data_dir).commit(change, previous.profiles, true, VpnRevision{}); !saved) return std::unexpected(saved.error());
+    return backup;
+}
+
+namespace {
+
+std::expected<std::vector<SyncSnapshotEntry>, std::string> read_snapshot_index(
+    const std::filesystem::path& data_dir) {
+    const auto path = snapshots_index_path(data_dir);
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        if (ec) return std::unexpected(ec.message());
+        return std::vector<SyncSnapshotEntry>{};
+    }
+    auto raw = cbase::read_text_file(path);
+    if (!raw) return std::unexpected(raw.error());
+    auto parsed = infra::json::parse(*raw);
+    const auto* arr = parsed ? parsed->at_or_null("snapshots").try_array() : nullptr;
+    if (!arr) return std::unexpected("Invalid snapshot index");
+    std::vector<SyncSnapshotEntry> out;
+    out.reserve(arr->size());
+    for (const auto& item : *arr) {
+        auto entry = snapshot_from_json(item);
+        if (!entry.id.starts_with("snap_") || entry.id.find_first_not_of("0123456789_", 5) != std::string::npos ||
+            entry.file_name != entry.id + ".cclash" || std::ranges::find(out, entry.id, &SyncSnapshotEntry::id) != out.end()) {
+            return std::unexpected("Invalid snapshot entry");
+        }
+        entry.is_latest = out.empty();
+        out.push_back(std::move(entry));
     }
     return out;
+}
+
+} // namespace
+
+std::vector<SyncSnapshotEntry> list_sync_snapshots(const std::filesystem::path& data_dir) {
+    return read_snapshot_index(data_dir).value_or(std::vector<SyncSnapshotEntry>{});
 }
 
 std::expected<SyncSnapshotEntry, std::string> record_sync_snapshot(
@@ -347,22 +379,27 @@ std::expected<SyncSnapshotEntry, std::string> record_sync_snapshot(
     uint32_t profile_count,
     std::span<const uint8_t> zip_bytes,
     bool is_zh) {
+    std::lock_guard guard(snapshots_mutex);
     const auto sdir = snapshots_dir(data_dir);
     std::error_code ec;
     std::filesystem::create_directories(sdir, ec);
     if (ec) return std::unexpected(std::format("Create snapshots dir: {}", ec.message()));
 
     const int64_t now = current_unix_secs();
-    const uint64_t seq = g_snap_seq.fetch_add(1, std::memory_order_relaxed);
+    auto index = read_snapshot_index(data_dir);
+    if (!index) return std::unexpected(index.error());
+    auto& entries = *index;
     SyncSnapshotEntry entry;
-    entry.id = std::format("snap_{}_{}", now, seq);
+    do {
+        entry.id = std::format("snap_{}_{}", now, snapshot_sequence++);
+    } while (std::ranges::find(entries, entry.id, &SyncSnapshotEntry::id) != entries.end());
     entry.title = domain::trim_copy(title);
     if (entry.title.empty()) {
         entry.title = is_cloud ? cbase::current_device_name() : std::format("backup-{}.cclash", now);
     }
     entry.is_cloud = is_cloud;
     entry.is_latest = true;
-    entry.summary = build_snapshot_summary(settings, profile_count, is_zh);
+    entry.summary = build_snapshot_summary(settings, profile_count, is_zh, is_cloud);
     entry.created_at_unix = now;
     entry.file_name = entry.id + ".cclash";
 
@@ -371,17 +408,31 @@ std::expected<SyncSnapshotEntry, std::string> record_sync_snapshot(
         return std::unexpected(wr.error());
     }
 
-    auto entries = list_sync_snapshots(data_dir);
     entries.insert(entries.begin(), entry);
-    while (entries.size() > kMaxSnapshots) {
-        const auto old_file = sdir / cbase::path_from_utf8(entries.back().file_name);
-        std::filesystem::remove(old_file, ec);
+    std::optional<std::filesystem::path> evicted;
+    if (entries.size() > kMaxSnapshots) {
+        evicted = sdir / cbase::path_from_utf8(entries.back().file_name);
         entries.pop_back();
     }
     if (auto wi = write_snapshot_index(data_dir, entries); !wi) {
+        std::filesystem::remove(archive_path, ec);
         return std::unexpected(wi.error());
     }
+    if (evicted) std::filesystem::remove(*evicted, ec);
     return entry;
+}
+
+std::expected<SyncSnapshot, std::string> read_sync_snapshot(
+    const std::filesystem::path& data_dir, std::string_view id) {
+    std::lock_guard guard(snapshots_mutex);
+    auto index = read_snapshot_index(data_dir);
+    if (!index) return std::unexpected(index.error());
+    auto& entries = *index;
+    const auto it = std::ranges::find(entries, id, &SyncSnapshotEntry::id);
+    if (it == entries.end()) return std::unexpected(std::format("Snapshot not found: {}", id));
+    auto bytes = cbase::read_binary_file(snapshots_dir(data_dir) / cbase::path_from_utf8(it->file_name));
+    if (!bytes) return std::unexpected(bytes.error());
+    return SyncSnapshot{it->is_cloud ? ArchiveScope::Selective : ArchiveScope::Manual, std::move(*bytes)};
 }
 
 std::expected<domain::AppSettings, std::string> restore_sync_snapshot(
@@ -389,44 +440,27 @@ std::expected<domain::AppSettings, std::string> restore_sync_snapshot(
     std::string_view snapshot_id,
     const domain::AppSettings& current_local_settings,
     const std::optional<std::filesystem::path>& core_exe) {
-    const auto entries = list_sync_snapshots(data_dir);
-    const auto it = std::find_if(entries.begin(), entries.end(), [&](const SyncSnapshotEntry& e) {
-        return e.id == snapshot_id;
-    });
-    if (it == entries.end()) {
-        return std::unexpected(std::format("Snapshot not found: {}", snapshot_id));
-    }
-    const auto archive_path = snapshots_dir(data_dir) / cbase::path_from_utf8(it->file_name);
-    auto zip_bytes = cbase::read_binary_file(archive_path);
-    if (!zip_bytes) {
-        return std::unexpected(std::format("Read snapshot archive: {}", zip_bytes.error()));
-    }
-    return apply_sync_zip_bytes(data_dir, *zip_bytes, current_local_settings, core_exe);
+    auto snapshot = read_sync_snapshot(data_dir, snapshot_id);
+    if (!snapshot) return std::unexpected(snapshot.error());
+    return apply_sync_zip_bytes(data_dir, snapshot->bytes, current_local_settings, core_exe, nullptr, snapshot->scope);
 }
 
 std::expected<void, std::string> export_sync_snapshot_to_file(
     const std::filesystem::path& data_dir,
     std::string_view snapshot_id,
     const std::filesystem::path& dest_path) {
-    const auto entries = list_sync_snapshots(data_dir);
-    const auto it = std::find_if(entries.begin(), entries.end(), [&](const SyncSnapshotEntry& e) {
-        return e.id == snapshot_id;
-    });
-    if (it == entries.end()) {
-        return std::unexpected(std::format("Snapshot not found: {}", snapshot_id));
-    }
-    const auto archive_path = snapshots_dir(data_dir) / cbase::path_from_utf8(it->file_name);
-    auto zip_bytes = cbase::read_binary_file(archive_path);
-    if (!zip_bytes) {
-        return std::unexpected(std::format("Read snapshot archive: {}", zip_bytes.error()));
-    }
-    return cbase::write_binary_file_atomic(dest_path, *zip_bytes);
+    auto snapshot = read_sync_snapshot(data_dir, snapshot_id);
+    if (!snapshot) return std::unexpected(snapshot.error());
+    return cbase::write_binary_file_atomic(dest_path, snapshot->bytes);
 }
 
 std::expected<bool, std::string> delete_sync_snapshot(
     const std::filesystem::path& data_dir,
     std::string_view snapshot_id) {
-    auto entries = list_sync_snapshots(data_dir);
+    std::lock_guard guard(snapshots_mutex);
+    auto index = read_snapshot_index(data_dir);
+    if (!index) return std::unexpected(index.error());
+    auto& entries = *index;
     const auto it = std::find_if(entries.begin(), entries.end(), [&](const SyncSnapshotEntry& e) {
         return e.id == snapshot_id;
     });
@@ -434,11 +468,9 @@ std::expected<bool, std::string> delete_sync_snapshot(
 
     const auto archive_path = snapshots_dir(data_dir) / cbase::path_from_utf8(it->file_name);
     entries.erase(it);
+    if (auto wi = write_snapshot_index(data_dir, entries); !wi) return std::unexpected(wi.error());
     std::error_code ec;
     std::filesystem::remove(archive_path, ec);
-    if (auto wi = write_snapshot_index(data_dir, entries); !wi) {
-        return std::unexpected(wi.error());
-    }
     return true;
 }
 

@@ -51,8 +51,6 @@ AndroidPlatformHost::AndroidPlatformHost(
     engine::AndroidVpnKernelHooks vpn_hooks;
     vpn_hooks.start_vpn = actions_.start_vpn;
     vpn_hooks.stop_vpn = actions_.stop_vpn;
-    vpn_hooks.reload_vpn = actions_.reload_vpn;
-    vpn_hooks.is_running = actions_.is_vpn_running;
     engine::set_android_vpn_kernel_hooks(std::move(vpn_hooks));
 }
 
@@ -77,11 +75,8 @@ std::filesystem::path AndroidPlatformHost::geodata_dir() const {
 }
 
 std::optional<std::filesystem::path> AndroidPlatformHost::core_exe_path(
-    const std::filesystem::path& resolved_data_dir,
-    const std::optional<std::filesystem::path>& configured_path) const {
-    if (auto probed = engine::discover_existing_core(resolved_data_dir, configured_path)) {
-        return probed->path;
-    }
+    const std::filesystem::path&,
+    const std::optional<std::filesystem::path>&) const {
     return std::nullopt;
 }
 
@@ -103,7 +98,8 @@ void AndroidPlatformHost::update_tray_or_notification(app::HostTrayTelemetry tel
     }
 
     const auto now = std::chrono::steady_clock::now();
-    const bool state_changed = !last_notif_running_ || telemetry.active_node != last_notif_node_;
+    const bool state_changed = !last_notif_running_ || telemetry.active_node != last_notif_node_ ||
+                               telemetry.node_delay_ms != last_notif_delay_ms_;
     const bool elapsed_ok = last_notif_push_.time_since_epoch().count() == 0 ||
                             std::chrono::duration_cast<std::chrono::milliseconds>(now - last_notif_push_).count() >= 1200;
     if (!state_changed && !elapsed_ok) return;
@@ -111,11 +107,13 @@ void AndroidPlatformHost::update_tray_or_notification(app::HostTrayTelemetry tel
     last_notif_push_ = now;
     last_notif_running_ = true;
     last_notif_node_ = telemetry.active_node;
+    last_notif_delay_ms_ = telemetry.node_delay_ms;
     actions_.update_vpn_notification(
         telemetry.download_bps,
         telemetry.upload_bps,
         telemetry.active_connections,
-        telemetry.active_node);
+        telemetry.active_node,
+        telemetry.node_delay_ms);
 }
 
 void AndroidPlatformHost::notify_alert(

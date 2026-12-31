@@ -4,8 +4,10 @@
 #include <expected>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "cclash/domain/types.hpp"
 
@@ -16,8 +18,18 @@ struct WebDavRemoteMeta {
     std::string bundle_sha256;
     std::string device_name;
     uint32_t profile_count = 0;
+    std::string etag;
+    bool includes_selected_items = true;
 
+    void set_baseline(domain::WebDavConfig& cfg, std::string local_sha256) const;
     [[nodiscard]] bool operator==(const WebDavRemoteMeta&) const = default;
+};
+
+struct ProfileChange;
+
+struct WebDavArchive {
+    WebDavRemoteMeta meta;
+    std::vector<uint8_t> bytes;
 };
 
 struct WebDavPullResult {
@@ -30,6 +42,21 @@ struct WebDavPullResult {
     const domain::WebDavConfig& cfg,
     std::string_view plaintext_password,
     std::optional<uint16_t> local_proxy_port = std::nullopt);
+
+[[nodiscard]] std::expected<std::string, std::string> webdav_local_sha256(const ProfileChange& source);
+
+[[nodiscard]] std::expected<std::vector<uint8_t>, std::string> build_webdav_snapshot(
+    const ProfileChange& source, const WebDavRemoteMeta& meta, std::span<const uint8_t> downloaded = {});
+
+// A missing resource is nullopt. An unchanged resource (HTTP 304) has no body.
+[[nodiscard]] std::expected<std::optional<WebDavArchive>, std::string> download_webdav_archive(
+    const domain::WebDavConfig& cfg, std::optional<uint16_t> local_proxy_port,
+    bool check_for_updates = false);
+
+[[nodiscard]] std::expected<WebDavRemoteMeta, std::string> upload_webdav_archive(
+    const ProfileChange& source,
+    const std::optional<WebDavArchive>& previous,
+    std::optional<uint16_t> local_proxy_port);
 
 [[nodiscard]] std::expected<WebDavRemoteMeta, std::string> webdav_push(
     const std::filesystem::path& data_dir,

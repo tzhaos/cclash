@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -54,6 +55,10 @@ enum class TunScopeMode : std::uint8_t {
     Global = 0,
     Whitelist = 1,
     Blacklist = 2,
+};
+
+inline constexpr std::array<std::string_view, 7> kClientFingerprints{
+    "none", "chrome", "firefox", "safari", "ios", "edge", "random",
 };
 
 enum class TunStack : std::uint8_t {
@@ -753,6 +758,8 @@ struct WebDavConfig {
     std::string password_encrypted; // DPAPI-encrypted Base64 on disk; NEVER exported into sync ZIP!
     std::int64_t last_synced_unix = 0;
     std::string last_synced_sha256;
+    std::string last_synced_etag;
+    std::string last_local_sha256;
     bool scheduled_sync = false;
     std::uint32_t sync_interval_hours = 6;
     bool sync_profiles = true;
@@ -797,15 +804,13 @@ struct ProfileHealthStatus {
 [[nodiscard]] std::string default_windows_proxy_bypass();
 [[nodiscard]] std::vector<RulePackConfig> default_rule_pack_configs();
 
-struct AppSettings {
+// Settings that change the generated configuration or the system tunnel.
+struct KernelSettings {
     std::uint16_t mixed_port = 7897;
     bool allow_lan = false;
     ProxyMode mode = ProxyMode::Rule;
     bool tun_enabled = false;
     TunStack tun_stack = TunStack::Mixed;
-    bool system_proxy_enabled = false;
-    bool system_proxy_guard = true;
-    std::string system_proxy_bypass = default_windows_proxy_bypass();
     bool socks_port_enabled = false;
     std::uint16_t socks_port = 7898;
     bool http_port_enabled = false;
@@ -814,32 +819,17 @@ struct AppSettings {
     bool tcp_concurrent = true;
     bool sniffer_enabled = true;
     FindProcessMode find_process_mode = FindProcessMode::Strict;
-    std::string global_client_fingerprint = "chrome";
+    std::string global_client_fingerprint = "none";
     bool tun_strict_route = true;
     std::uint16_t tun_mtu = 9000;
     std::string latency_test_url = "https://www.gstatic.com/generate_204";
-    std::uint32_t latency_timeout_ms = 5000;
     bool unified_delay = true;
-    std::optional<std::filesystem::path> core_path;
     std::optional<std::string> active_profile_id;
-    bool auto_start_core = true;
-    bool close_to_tray = true;
-    bool autostart = false;
-    bool silent_start = false;
-    Language language = Language::System;
-    AppearanceMode appearance_mode = AppearanceMode::System;
-    std::string theme_preset = "Fluent";
-    SidebarMode sidebar_mode = SidebarMode::Expanded;
     std::vector<CustomRule> custom_rules;
     std::vector<RulePackConfig> rule_packs = default_rule_pack_configs();
     TunScopeMode tun_scope_mode = TunScopeMode::Global;
     std::vector<TunScopeEntry> tun_scope_entries;
     std::string yaml_override;
-    bool auto_close_old_connections = true;
-    bool hide_unavailable_nodes = false;
-    bool register_clash_scheme = false;
-    bool profiles_grid_view = false;
-    bool preflight_canary_enabled = true;
     bool multi_sub_fusion_enabled = false;
     StickyGuardMode sticky_guard_mode = StickyGuardMode::SameRegionFallback;
     RegionLockScope region_lock_scope = RegionLockScope::CurrentSubscription;
@@ -849,10 +839,36 @@ struct AppSettings {
     std::string primary_locked_region;
     std::string sticky_allowed_regions = "US,JP,SG,TW,KR,DE,GB";
     std::uint32_t smart_switch_tolerance_ms = 120;
-    // Explicit default-OFF subscription automation & backup failover switches
+    bool auto_failover_backup = false;
+    LogLevel core_log_level = LogLevel::Info;
+    DnsConfig dns;
+    bool custom_rules_enabled = true;
+    bool builtin_rules_enabled = true;
+    bool subscription_rules_enabled = true;
+
+    [[nodiscard]] bool operator==(const KernelSettings&) const = default;
+};
+
+struct AppSettings : KernelSettings {
+    bool system_proxy_enabled = false;
+    bool system_proxy_guard = true;
+    std::string system_proxy_bypass = default_windows_proxy_bypass();
+    std::uint32_t latency_timeout_ms = 5000;
+    std::optional<std::filesystem::path> core_path;
+    bool auto_start_core = true;
+    bool close_to_tray = true;
+    bool autostart = false;
+    bool silent_start = false;
+    Language language = Language::System;
+    AppearanceMode appearance_mode = AppearanceMode::System;
+    std::string theme_preset = "Fluent";
+    SidebarMode sidebar_mode = SidebarMode::Expanded;
+    bool auto_close_old_connections = false;
+    bool hide_unavailable_nodes = false;
+    bool register_clash_scheme = false;
+    bool preflight_canary_enabled = true;
     bool auto_update_subscriptions = false;
     std::uint32_t subscription_update_interval_hours = 24;
-    bool auto_failover_backup = false;
     bool auto_check_app_update = true;
     std::uint32_t app_update_interval_hours = 24;
     std::int64_t last_update_check_unix = 0;
@@ -860,19 +876,10 @@ struct AppSettings {
     std::string skipped_update_version;
     bool auto_update_geodata = false;
     std::uint32_t geodata_update_interval_hours = 72;
-    LogLevel core_log_level = LogLevel::Info;
-    DnsConfig dns;
-    // 3-Stage Rule Pipeline switches
-    bool custom_rules_enabled = true;
-    bool builtin_rules_enabled = true;
-    bool subscription_rules_enabled = true;
-    // UI & Term Localization
     bool localize_terms = true;
     BuiltinViewMode builtin_view_mode = BuiltinViewMode::Cards;
     BuiltinDetailLevel builtin_detail_level = BuiltinDetailLevel::Compact;
-    // First-run OOBE completion state (false on brand-new install, true on existing upgrade or after OOBE)
     bool onboarding_completed = false;
-    // Multi-device WebDAV Sync
     WebDavConfig webdav;
 
     [[nodiscard]] bool operator==(const AppSettings&) const = default;
@@ -1195,6 +1202,7 @@ struct KernelRuntimeState {
     bool tun_enabled = false;
     std::uint16_t mixed_port = 7897;
     std::string system_proxy_bypass = default_windows_proxy_bypass();
+    bool service_owned = false;
 
     [[nodiscard]] bool operator==(const KernelRuntimeState&) const = default;
 };

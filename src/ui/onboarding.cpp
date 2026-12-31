@@ -1,4 +1,5 @@
 #include "cclash/domain/i18n.hpp"
+#include "cclash/domain/text.hpp"
 #include "cclash/engine/control_ops.hpp"
 #include "cclash/ui/workbench_state.hpp"
 
@@ -26,7 +27,7 @@ using cclash::i18n::tr;
 // Right: 导入订阅 + Card 1 (订阅链接) + Card 2 (查找本机客户端) + 跳过
 // ============================================================================
 
-cgui::AnyElement render_onboarding(
+cgui::Div render_onboarding(
     const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
@@ -37,13 +38,12 @@ cgui::AnyElement render_onboarding(
     using namespace cgui;
     using namespace cgui::kit;
 
-    sync_port_and_url_focus_commit(handles, cbs, window, app);
-
     const auto vp = window.viewport_size();
-    const bool two_col = (vp.width.value >= 860.0f);
-    const float right_w = two_col
-                              ? std::clamp(vp.width.value - 450.0f, 440.0f, 496.0f)
-                              : std::clamp(vp.width.value - 64.0f, 400.0f, 496.0f);
+    const float right_w = std::clamp(vp.width.value * 0.472f, 440.0f, 604.0f);
+    const bool two_col = vp.width.value >= right_w + 284.0f + 48.0f + 64.0f;
+    if (!handles.onboarding_url.valid()) {
+        handles.onboarding_url = app.new_entity<InputState>([] { return InputState{}; });
+    }
 
     // 1) 36px Clean Titlebar
     auto onboarding_titlebar =
@@ -252,6 +252,7 @@ cgui::AnyElement render_onboarding(
                                   .child(brand_badge(p.accent, p.on_accent, 42.0f))));
 
     // 3) Right 2-Card Import Column (ART-WIN-01)
+    const bool has_url = !domain::trim_sv(handles.onboarding_url.read(app).value()).empty();
     auto card_url =
         div()
             .flex()
@@ -293,19 +294,12 @@ cgui::AnyElement render_onboarding(
                                   .flex_shrink_0()
                                   .rounded(px(8.0f))
                                   .bg(p.accent)
-                                  .cursor_pointer()
-                                  .on_click([ent = handles.onboarding_url,
-                                             on_imp = cbs.on_import_profile,
-                                             on_fin = cbs.on_onboarding_next_or_finish](
-                                                const ClickEvent&, Window&, App& a) {
-                                      if (on_imp && ent.valid()) {
-                                          const std::string raw = ent.read(a).value();
-                                          if (!raw.empty()) {
-                                              on_imp(raw, {});
-                                              ent.update(a, [](InputState& s, Context<InputState>&) { s.set_value(""); });
-                                              if (on_fin) on_fin();
-                                          }
-                                      }
+                                  .opacity(has_url ? 1.0f : 0.5f)
+                                  .when(has_url, [&](auto& d) {
+                                      d.cursor_pointer().on_click([ent = handles.onboarding_url, cb = cbs.on_import_profile](
+                                                                     const ClickEvent&, Window&, App& a) {
+                                          if (cb) cb(ent.read(a).value(), {});
+                                      });
                                   })
                                   .child(text(tr("导入", "Import"))
                                              .size(px(12.5f))
@@ -340,7 +334,7 @@ cgui::AnyElement render_onboarding(
                                              .weight(FontWeight::SemiBold)
                                              .color(p.text)
                                              .no_wrap()))
-                       .when(vm.external_scan_consented, [&](auto& d) {
+                       .when(vm.external_scan_consented && !vm.external_scan_busy, [&](auto& d) {
                            d.child(div()
                                        .id("onboarding-ext-rescan")
                                        .cursor_pointer()
@@ -403,6 +397,7 @@ cgui::AnyElement render_onboarding(
                              .border_color(p.card_border)
                              .overflow_y_scroll()
                              .track_scroll(handles.ext_import_scroll);
+        std::size_t selected_count = 0;
         if (vm.external_scan_busy) {
             list_wrap.child(div()
                                 .flex()
@@ -424,6 +419,7 @@ cgui::AnyElement render_onboarding(
         } else {
             for (std::size_t i = 0; i < vm.external_profiles.size(); ++i) {
                 const auto& item = vm.external_profiles[i];
+                if (item.selected && !item.already_exists) ++selected_count;
                 auto erow = div()
                                 .id(ElementId::indexed("onboarding-ext-row", i))
                                 .flex()
@@ -435,11 +431,13 @@ cgui::AnyElement render_onboarding(
                                 .px(px(12.0f))
                                 .gap(px(10.0f))
                                 .flex_shrink_0()
-                                .cursor_pointer()
-                                .hover([hv = p.subtle.with_alpha(0.5f)](auto& s) { s.bg(hv); })
-                                .on_click([id = item.id, next = !item.selected, cb = cbs.on_toggle_external_profile_select](
-                                              const ClickEvent&, Window&, App&) {
-                                    if (cb) cb(id, next);
+                                .when(!item.already_exists, [&](auto& d) {
+                                    d.cursor_pointer()
+                                        .hover([hv = p.subtle.with_alpha(0.5f)](auto& s) { s.bg(hv); })
+                                        .on_click([id = item.id, next = !item.selected, cb = cbs.on_toggle_external_profile_select](
+                                                      const ClickEvent&, Window&, App&) {
+                                            if (cb) cb(id, next);
+                                        });
                                 });
                 if (i > 0) erow.border_t_1().border_color(p.divider);
                 erow.child(div()
@@ -476,13 +474,9 @@ cgui::AnyElement render_onboarding(
             }
         }
 
-        std::size_t selected_cnt = 0;
-        for (const auto& item : vm.external_profiles) {
-            if (item.selected && !item.already_exists) ++selected_cnt;
-        }
         const std::string ext_btn_lbl =
-            selected_cnt > 0
-                ? (is_zh() ? std::format("导入选中 ({})", selected_cnt) : std::format("Import ({})", selected_cnt))
+            selected_count > 0
+                ? (is_zh() ? std::format("导入选中 ({})", selected_count) : std::format("Import ({})", selected_count))
                 : std::string(tr("导入", "Import"));
 
         card_local.child(std::move(list_wrap))
@@ -503,10 +497,12 @@ cgui::AnyElement render_onboarding(
                                   .bg(p.subtle)
                                   .border_1()
                                   .border_color(p.card_border)
-                                  .cursor_pointer()
-                                  .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
-                                  .on_click([cb = cbs.on_pick_external_clash_dir](const ClickEvent&, Window&, App&) {
-                                      if (cb) cb();
+                                  .when(!vm.external_scan_busy, [&](auto& d) {
+                                      d.cursor_pointer()
+                                          .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
+                                          .on_click([cb = cbs.on_pick_external_clash_dir](const ClickEvent&, Window&, App&) {
+                                              if (cb) cb();
+                                          });
                                   })
                                   .child(render_icon(UiIcon::Folder, p.text_secondary, 13.0f))
                                   .child(text(tr("选择目录...", "Choose Folder...")).size(px(11.5f)).color(p.text).no_wrap()))
@@ -518,17 +514,17 @@ cgui::AnyElement render_onboarding(
                                   .h(px(30.0f))
                                   .px(px(16.0f))
                                   .rounded(px(7.0f))
-                                  .bg(selected_cnt > 0 ? p.accent : p.subtle)
-                                  .cursor_pointer()
-                                  .on_click([cb = cbs.on_confirm_import_external_profiles,
-                                             on_fin = cbs.on_onboarding_next_or_finish](const ClickEvent&, Window&, App&) {
-                                      if (cb) cb();
-                                      if (on_fin) on_fin();
+                                  .bg(selected_count > 0 ? p.accent : p.subtle)
+                                  .when(selected_count > 0, [&](auto& d) {
+                                      d.cursor_pointer().on_click([cb = cbs.on_confirm_import_external_profiles](
+                                                                     const ClickEvent&, Window&, App&) {
+                                          if (cb) cb();
+                                      });
                                   })
                                   .child(text(ext_btn_lbl)
                                              .size(px(12.0f))
                                              .weight(FontWeight::SemiBold)
-                                             .color(selected_cnt > 0 ? p.on_accent : p.text_secondary)
+                                             .color(selected_count > 0 ? p.on_accent : p.text_secondary)
                                              .no_wrap())));
     }
 
@@ -593,26 +589,27 @@ cgui::AnyElement render_onboarding(
     auto body_stage =
         div()
             .flex()
-            .when(two_col, [](auto& d) { d.flex_row().items_center().justify_center().gap(px(64.0f)); })
-            .when(!two_col, [](auto& d) { d.flex_col().items_center().justify_center().gap(px(24.0f)); })
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(48.0f))
             .flex_1()
             .w_full()
             .px(px(32.0f))
             .pb(px(24.0f))
             .bg(p.canvas)
-            .child(std::move(illustration))
+            .when(two_col, [&](auto& d) { d.child(std::move(illustration)); })
             .child(std::move(right_col));
 
-    return into_any_element(
-        div()
-            .id("cclash-onboarding-root")
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(p.canvas)
-            .text_color(p.text)
-            .child(std::move(onboarding_titlebar))
-            .child(std::move(body_stage)));
+    return div()
+        .relative()
+        .flex()
+        .flex_col()
+        .size_full()
+        .bg(p.canvas)
+        .text_color(p.text)
+        .child(std::move(onboarding_titlebar))
+        .child(std::move(body_stage));
 }
 
 } // namespace cclash::ui

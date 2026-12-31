@@ -14,19 +14,18 @@ interface NativeHostDelegate {
     fun setClipboardText(text: String)
     fun getClipboardText(): String?
     fun startVpn(
+        replacing: Boolean,
+        forceReconnect: Boolean,
         runtimeYamlPath: String,
         controllerAddr: String,
         secret: String,
         scopeMode: Int,
         packagesCsv: String,
         ipv6Enabled: Boolean,
-        tunMtu: Int,
-        activeNode: String
-    ): String
-    fun stopVpn()
-    fun reloadVpn(runtimeYamlPath: String): String
-    fun isVpnRunning(): Boolean
-    fun updateVpnNotification(downBps: Long, upBps: Long, connCount: Int, activeNode: String)
+        tunMtu: Int
+    ): Array<String>
+    fun stopVpn(secret: String): String
+    fun updateVpnNotification(downBps: Long, upBps: Long, connCount: Int, activeNode: String, nodeDelayMs: Int)
     fun openPerAppPicker(mode: Int, packagesJson: String)
     fun openTextPrompt(promptId: String, title: String, hint: String, initialValue: String)
     fun openFilePicker()
@@ -136,30 +135,25 @@ class NativeBridge(private val delegate: NativeHostDelegate) {
 
     @Suppress("unused")
     fun startVpn(
+        replacing: Boolean,
+        forceReconnect: Boolean,
         runtimeYamlPath: String,
         controllerAddr: String,
         secret: String,
         scopeMode: Int,
         packagesCsv: String,
         ipv6Enabled: Boolean,
-        tunMtu: Int,
-        activeNode: String
-    ): String = delegate.startVpn(
-        runtimeYamlPath, controllerAddr, secret, scopeMode, packagesCsv, ipv6Enabled, tunMtu, activeNode
+        tunMtu: Int
+    ): Array<String> = delegate.startVpn(
+        replacing, forceReconnect, runtimeYamlPath, controllerAddr, secret, scopeMode, packagesCsv, ipv6Enabled, tunMtu
     )
 
     @Suppress("unused")
-    fun stopVpn() = delegate.stopVpn()
+    fun stopVpn(secret: String) = delegate.stopVpn(secret)
 
     @Suppress("unused")
-    fun reloadVpn(runtimeYamlPath: String): String = delegate.reloadVpn(runtimeYamlPath)
-
-    @Suppress("unused")
-    fun isVpnRunning(): Boolean = delegate.isVpnRunning()
-
-    @Suppress("unused")
-    fun updateVpnNotification(downBps: Long, upBps: Long, connCount: Int, activeNode: String) =
-        delegate.updateVpnNotification(downBps, upBps, connCount, activeNode)
+    fun updateVpnNotification(downBps: Long, upBps: Long, connCount: Int, activeNode: String, nodeDelayMs: Int) =
+        delegate.updateVpnNotification(downBps, upBps, connCount, activeNode, nodeDelayMs)
 
     @Suppress("unused")
     fun openPerAppPicker(mode: Int, packagesJson: String) = delegate.openPerAppPicker(mode, packagesJson)
@@ -213,7 +207,6 @@ class NativeBridge(private val delegate: NativeHostDelegate) {
     external fun nativeOnSystemDarkChanged(isDark: Boolean)
     external fun nativeOnVpnStateChanged(running: Boolean, ctrlAddr: String, secret: String, version: String)
     external fun nativeOnVpnLog(level: String, message: String)
-    external fun nativeOnTrafficTick(upBps: Long, downBps: Long, totalDl: Long, totalUl: Long, connCount: Int)
     external fun nativeOnPerAppResult(mode: Int, packagesJson: String)
     external fun nativeOnTextPromptResult(promptId: String, value: String)
     external fun nativeOnLocalYamlImported(name: String, yamlContent: String)

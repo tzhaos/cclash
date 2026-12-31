@@ -21,6 +21,7 @@
 #include "cbase/os.hpp"
 #include "cclash/domain/i18n.hpp"
 #include "cclash/engine/kernel_supervisor.hpp"
+#include "cclash/engine/runtime_config.hpp"
 #include "cclash/infra/net.hpp"
 #include "cclash/infra/os.hpp"
 #include "cclash/ui/tray_host.hpp"
@@ -53,28 +54,6 @@ HostElevationOutcome to_host_elevation(const infra::ElevationOutcome& eo) {
     }
     out.error = eo.error;
     return out;
-}
-
-ui::TrayStateSnapshot to_win32_tray_snapshot(const HostTrayTelemetry& t) {
-    ui::TrayStateSnapshot snap;
-    switch (t.mode) {
-        case domain::TrayMode::Idle:        snap.mode = domain::TrayMode::Idle; break;
-        case domain::TrayMode::SystemProxy: snap.mode = domain::TrayMode::SystemProxy; break;
-        case domain::TrayMode::Tun:         snap.mode = domain::TrayMode::Tun; break;
-        case domain::TrayMode::Dual:        snap.mode = domain::TrayMode::Dual; break;
-    }
-    snap.proxy_mode = t.proxy_mode;
-    snap.system_proxy = t.system_proxy;
-    snap.tun_enabled = t.tun_enabled;
-    snap.is_zh = t.is_zh;
-    snap.tooltip = t.tooltip;
-    snap.active_group = t.active_group;
-    snap.quick_nodes.reserve(t.quick_nodes.size());
-    for (const auto& qn : t.quick_nodes) {
-        snap.quick_nodes.push_back(ui::TrayQuickNode{
-            qn.group_name, qn.node_name, qn.label, qn.active});
-    }
-    return snap;
 }
 
 class Win32PlatformHost final : public PlatformHost {
@@ -133,26 +112,27 @@ public:
     }
 
     std::expected<void, std::string> reassert_system_proxy(
+        uint16_t previous_port,
         uint16_t port,
         std::string_view bypass) override {
-        return sys_proxy_.reassert(port, bypass);
+        return sys_proxy_.reassert(previous_port, port, bypass);
     }
 
     std::expected<void, std::string> disable_system_proxy(uint16_t port_hint) override {
         return sys_proxy_.disable_and_restore_for_port(port_hint);
     }
 
-    bool is_system_proxy_active() const noexcept override {
-        return sys_proxy_.is_active();
+    bool is_system_proxy_active(uint16_t port) const override {
+        return infra::SystemProxyController::owns_port(port);
     }
 
     bool is_system_proxy_drifted(uint16_t expected_port) const override {
         const auto live = infra::get_live_system_proxy();
-        return !live.enabled || !infra::is_loopback_proxy_server(live.server, expected_port);
+        return live && (!live->enabled || !infra::is_loopback_proxy_server(live->server, expected_port));
     }
 
-    void clear_stale_system_proxy(uint16_t port) override {
-        (void)infra::clear_stale_loopback_proxy(port);
+    std::expected<bool, std::string> clear_stale_system_proxy(uint16_t port) override {
+        return infra::clear_stale_loopback_proxy(port);
     }
 
     bool supports_tun_service() const noexcept override { return true; }
@@ -171,6 +151,12 @@ public:
 
     bool probe_tun_service_ipc() const override {
         return infra::client_probe_service().has_value();
+    }
+
+    bool service_core_exited(std::uint32_t pid) const override {
+        const auto health = infra::client_probe_service();
+        if (!health) return !is_tun_service_running();
+        return !health->running || !health->info || health->info->pid != pid;
     }
 
     HostElevationOutcome ensure_tun_ready(void* main_hwnd) override {
@@ -193,6 +179,10 @@ public:
         const domain::AppSettings& settings,
         std::span<const engine::SubscriptionSource> extra_sources,
         bool primary_health_unusable) override {
+        const auto home = engine::runtime_config_path(resolved_data_dir, true).parent_path();
+        if (auto prepared = engine::prepare_core_home(resolved_data_dir, home); !prepared) {
+            return std::unexpected(prepared.error());
+        }
         return infra::client_service_start_core(
             core_exe,
             resolved_data_dir,
@@ -202,27 +192,25 @@ public:
             primary_health_unusable);
     }
 
-    void stop_core_via_tun_service() override {
-        (void)infra::client_service_stop_core();
+    std::expected<void, std::string> stop_core_via_tun_service(std::uint32_t pid) override {
+        auto stopped = infra::client_service_stop_core(pid);
+        if (stopped) return {};
+        // If the stop reply was lost, the PID observed by the service
+        // determines whether the old listener can be restored.
+        const auto health = infra::client_probe_service();
+        if (health && (!health->running || (health->info && health->info->pid != pid))) return {};
+        return stopped;
     }
 
     void start_tray(
         void* main_hwnd,
-        HostTrayCallbacks callbacks,
+        ui::TrayCallbacks callbacks,
         HostTrayTelemetry initial) override {
-        ui::TrayCallbacks cbs;
-        cbs.on_show_main_window = std::move(callbacks.on_show_main_window);
-        cbs.on_toggle_system_proxy = std::move(callbacks.on_toggle_system_proxy);
-        cbs.on_toggle_tun = std::move(callbacks.on_toggle_tun);
-        cbs.on_set_proxy_mode = std::move(callbacks.on_set_proxy_mode);
-        cbs.on_select_quick_node = std::move(callbacks.on_select_quick_node);
-        cbs.on_system_resume = std::move(callbacks.on_system_resume);
-        cbs.on_quit = std::move(callbacks.on_quit);
-        (void)tray_.start(main_hwnd, std::move(cbs), to_win32_tray_snapshot(initial));
+        (void)tray_.start(main_hwnd, std::move(callbacks), std::move(initial));
     }
 
     void update_tray_or_notification(HostTrayTelemetry telemetry) override {
-        tray_.update_state(to_win32_tray_snapshot(telemetry));
+        tray_.update_state(std::move(telemetry));
     }
 
     void notify_alert(std::string_view title, std::string_view message, bool is_error) override {

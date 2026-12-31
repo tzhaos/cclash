@@ -152,10 +152,8 @@ AnyElement build_update_card(const ui::WorkbenchState& vm, const ui::WorkbenchCa
             is_primary = true;
             action = [&cbs]() { if (cbs.on_start_update_download) cbs.on_start_update_download(); };
         } else if constexpr (std::is_same_v<T, update_state::Downloading>) {
-            int pct_v = ctx.update_download_percent;
-            if (pct_v < 0 && st.total > 0) pct_v = static_cast<int>((st.downloaded * 100u) / st.total);
-            status_text = std::string{tr("正在下载更新")} +
-                          (pct_v >= 0 ? (" " + std::to_string(std::clamp(pct_v, 0, 100)) + "%") : std::string{});
+            status_text = std::string{tr("正在下载更新")};
+            if (st.total > 0) status_text += " " + std::to_string(st.downloaded * 100u / st.total) + "%";
             btn_label = std::string{tr("取消下载")};
             action = [&cbs]() { if (cbs.on_cancel_update_download) cbs.on_cancel_update_download(); };
         } else if constexpr (std::is_same_v<T, update_state::Ready>) {
@@ -193,7 +191,7 @@ AnyElement render_settings_tab(
         ? (vm.settings.kernel_version.empty() ? std::string{"Mihomo v1.19.36"} : vm.settings.kernel_version)
         : vm.kernel_version;
     const std::string app_ver = vm.settings.app_version.empty()
-        ? std::string{"cclash v0.2.4"}
+        ? std::string{"cclash v0.2.5"}
         : vm.settings.app_version;
     root.child(w::tab_header(tr("设置", "Settings"), p, ctx.safe_top, std::nullopt, false));
 
@@ -301,8 +299,7 @@ AnyElement render_settings_tab(
         into_any_element(ui::render_icon(ui::UiIcon::ChevronRight, p.muted, 15.0f)), p,
         [&ctx]() { ctx.navigate_subpage(SubPage::DiagnosticsLogs); }, true));
 
-    const std::string_view sync_val = vm.sync_page.connected ? tr("WebDAV", "WebDAV")
-                                      : (vm.sync_page.configured ? tr("WebDAV", "WebDAV") : tr("未配置", "Off"));
+    const std::string_view sync_val = vm.sync_page.configured ? "WebDAV" : tr("未配置", "Off");
     tools_card.child(grouped_icon_row(
         "set_row_sync", 2,
         into_any_element(ui::render_icon(ui::UiIcon::Sync, p.text_secondary, 17.0f)), p.subtle,
@@ -318,7 +315,7 @@ AnyElement render_settings_tab(
         [&ctx]() { ctx.navigate_subpage(SubPage::AdvancedNetwork); }, true));
     inner.child(std::move(tools_card));
 
-    // Quiet centered footer caption: cclash v0.2.4 · Mihomo v1.19.36
+    // Quiet centered footer caption: cclash v0.2.5 · Mihomo v1.19.36
     auto footer = div().flex().items_center().justify_center().w_full().pt(px(8.0f)).pb(px(12.0f));
     footer.child(text(app_ver + " · " + kernel_ver)
                      .size(px(12.0f)).color(p.muted));

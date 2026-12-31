@@ -38,13 +38,16 @@ val syncCoreGeoAssets = tasks.register<Sync>("syncCoreGeoAssets") {
 android {
     namespace = "dev.cclash.android"
     compileSdk = 36
+    buildFeatures {
+        aidl = true
+    }
 
     defaultConfig {
         applicationId = "dev.cclash.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.2.4"
+        versionCode = 7
+        versionName = "0.2.5"
         resourceConfigurations += listOf("zh", "en")
     }
 
@@ -75,11 +78,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = if (hasReleaseSigning) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

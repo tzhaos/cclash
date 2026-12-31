@@ -2,27 +2,20 @@ package dev.cclash.android
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.net.Uri
-import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
-import android.os.Message
-import android.os.Messenger
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -56,13 +49,12 @@ import dev.cclash.android.ui.FluentColors
 import dev.cclash.android.ui.PerAppPickerSheet
 import dev.cclash.android.ui.QrScanActivity
 import dev.cclash.android.vpn.CClashVpnService
+import dev.cclash.android.vpn.VpnClient
 import dev.cclash.android.work.CClashJobService
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -72,14 +64,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
     private val mainHandler = Handler(Looper.getMainLooper())
     private val vsyncScheduled = AtomicBoolean(false)
 
-    private external fun nativeUiReady(accent: Int, sort: Boolean, hide: Boolean, exempt: Boolean)
-    private external fun nativeRefreshConnections()
-    private external fun nativeUpdateProgress(percent: Int)
+    private external fun nativeUiReady(accent: Int, exempt: Boolean)
     private external fun nativeTouchAt(pointer: Int, action: Int, x: Float, y: Float, eventMs: Long)
 
-    private var connectionsVisible = false
-    private var updatesVisible = false
-    private var monitor: Job? = null
     private val preferences by lazy { getSharedPreferences("cclash_mobile", MODE_PRIVATE) }
     private var promptDialog: BottomSheetDialog? = null
     private var stylePrompt: (() -> Unit)? = null
@@ -90,10 +77,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
     private var safeBottomDp: Float = 0f
     private var imeBottomDp: Float = 0f
 
-    @Volatile
-    private var vpnRunning: Boolean = false
-    private var vpnServiceMessenger: Messenger? = null
-    private var pendingVpnStart: PendingVpnStart? = null
+    private val vpn = VpnClient(this, { nativeBridge }, ::maybeRequestNotificationPermission)
     private var pendingExportTempPath: String? = null
     private var notificationPermissionRequested: Boolean = false
 
@@ -102,61 +86,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
             if (!NativeBridge.loaded) return
             val taskMask = intent?.getIntExtra(CClashJobService.EXTRA_TASK_MASK, 0) ?: 0
             nativeBridge.nativeOnBackgroundTick(taskMask)
-        }
-    }
-
-    private data class PendingVpnStart(
-        val runtimeYamlPath: String,
-        val controllerAddr: String,
-        val secret: String,
-        val scopeMode: Int,
-        val packagesCsv: String,
-        val ipv6Enabled: Boolean,
-        val tunMtu: Int,
-        val activeNode: String
-    )
-
-    private val clientMessenger = Messenger(object : Handler(Looper.getMainLooper()) {
-        override fun handleMessage(msg: Message) {
-            when (msg.what) {
-                CClashVpnService.MSG_STATE_CHANGED -> {
-                    val b = msg.data
-                    vpnRunning = b.getBoolean(CClashVpnService.KEY_RUNNING, false)
-                    val ctrl = b.getString(CClashVpnService.KEY_CONTROLLER_ADDR).orEmpty()
-                    val sec = b.getString(CClashVpnService.KEY_SECRET).orEmpty()
-                    val ver = b.getString(CClashVpnService.KEY_VERSION).orEmpty()
-                    if (NativeBridge.loaded) {
-                        nativeBridge.nativeOnVpnStateChanged(vpnRunning, ctrl, sec, ver)
-                        if (connectionsVisible && hasWindowFocus()) monitorVisiblePage()
-                    }
-                }
-                CClashVpnService.MSG_LOG_LINE -> {
-                    val b = msg.data
-                    val lvl = b.getString(CClashVpnService.KEY_LOG_LEVEL).orEmpty()
-                    val text = b.getString(CClashVpnService.KEY_LOG_MSG).orEmpty()
-                    if (NativeBridge.loaded) {
-                        nativeBridge.nativeOnVpnLog(lvl, text)
-                    }
-                }
-                else -> super.handleMessage(msg)
-            }
-        }
-    })
-
-    private val vpnConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val m = Messenger(service)
-            vpnServiceMessenger = m
-            runCatching {
-                val reg = Message.obtain(null, CClashVpnService.MSG_REGISTER_CLIENT).apply {
-                    replyTo = clientMessenger
-                }
-                m.send(reg)
-            }
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            vpnServiceMessenger = null
         }
     }
 
@@ -178,22 +107,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
             }
         }
     }
-
-    private val vpnPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            val pending = pendingVpnStart
-            pendingVpnStart = null
-            if (result.resultCode == RESULT_OK && pending != null) {
-                launchVpnService(pending)
-                maybeRequestNotificationPermission()
-            } else {
-                showToast("未授予 VPN 权限，已取消启动")
-                if (NativeBridge.loaded) {
-                    nativeBridge.nativeOnVpnLog("error", "未授予 VPN 权限，已取消启动")
-                    nativeBridge.nativeOnVpnStateChanged(false, "", "", "")
-                }
-            }
-        }
 
     private val scanLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -217,62 +130,13 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
             }
         }
 
-    // DownloadManager exposes this application's own downloads only.
-    private fun updateProgress(): Int {
-        val manager = getSystemService(DOWNLOAD_SERVICE) as? DownloadManager ?: return -1
-        val query = DownloadManager.Query().setFilterByStatus(DownloadManager.STATUS_RUNNING)
-        manager.query(query)?.use { rows ->
-            val title = rows.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)
-            val total = rows.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-            val done = rows.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-            while (rows.moveToNext()) {
-                val name = rows.getString(title).orEmpty()
-                if (!name.startsWith("cclash", true) || !name.endsWith(".apk", true)) continue
-                val size = rows.getLong(total)
-                if (size > 0) return (rows.getLong(done) * 100.0 / size).toInt().coerceIn(0, 100)
-            }
-        }
-        return -1
-    }
-
-    private fun monitorVisiblePage() {
-        monitor?.cancel()
-        if (connectionsVisible && vpnRunning) {
-            monitor = lifecycleScope.launch {
-                while (vpnRunning) {
-                    delay(2000)
-                    nativeRefreshConnections()
-                }
-            }
-        } else if (updatesVisible) {
-            monitor = lifecycleScope.launch {
-                do {
-                    val percent = withContext(Dispatchers.IO) { runCatching { updateProgress() }.getOrDefault(-1) }
-                    nativeUpdateProgress(percent)
-                    if (percent >= 0) delay(1000)
-                } while (percent >= 0)
-            }
-        }
-    }
-
     @Keep
     private fun onNativeUiAction(action: String, value: Int) {
         when (action) {
-            "connections" -> {
-                connectionsVisible = value != 0
-                monitorVisiblePage()
-            }
-            "updates" -> {
-                updatesVisible = value != 0
-                monitorVisiblePage()
-            }
             "accent" -> {
                 accent = value
                 preferences.edit().putInt("accent", value).apply()
             }
-            "node_options" -> preferences.edit()
-                .putBoolean("sort", (value and 1) != 0)
-                .putBoolean("hide", (value and 2) != 0).apply()
             "scan" -> {
                 val intent = QrScanActivity.newIntent(this, activeDark, accent)
                 scanLauncher.launch(intent)
@@ -280,9 +144,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
             "battery" -> runCatching {
                 startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }.onFailure { showToast("无法打开电池优化设置") }
-            "update" -> runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName")))
-            }.onFailure { showToast("未找到应用商店，请通过安装来源检查更新") }
         }
     }
 
@@ -400,11 +261,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
             showToast("libcclash_android.so 加载失败")
         }
 
-        bindService(
-            Intent(this, CClashVpnService::class.java),
-            vpnConnection,
-            Context.BIND_AUTO_CREATE
-        )
+        vpn.bind()
 
         ContextCompat.registerReceiver(
             this,
@@ -456,14 +313,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
         super.onResume()
         if (NativeBridge.loaded) {
             val exempt = getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
-            nativeUiReady(accent, preferences.getBoolean("sort", true), preferences.getBoolean("hide", true), exempt)
-            monitorVisiblePage()
+            nativeUiReady(accent, exempt)
         }
-    }
-
-    override fun onPause() {
-        monitor?.cancel()
-        super.onPause()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -475,20 +326,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
     }
 
     override fun onDestroy() {
+        vpn.cancelCommands()
         promptDialog?.dismiss()
         stylePrompt = null
-        mainHandler.removeCallbacksAndMessages(null)
-        Choreographer.getInstance().removeFrameCallback(vsyncCallback)
-        runCatching {
-            vpnServiceMessenger?.send(Message.obtain(null, CClashVpnService.MSG_UNREGISTER_CLIENT).apply {
-                replyTo = clientMessenger
-            })
-        }
-        runCatching { unbindService(vpnConnection) }
         runCatching { unregisterReceiver(bgMaintReceiver) }
         if (NativeBridge.loaded) {
             nativeBridge.nativeShutdown()
         }
+        // The native command worker has now either published its revision or exited.
+        vpn.close()
+        mainHandler.removeCallbacksAndMessages(null)
+        Choreographer.getInstance().removeFrameCallback(vsyncCallback)
         super.onDestroy()
     }
 
@@ -598,88 +446,23 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback, NativeHostDele
     }
 
     override fun startVpn(
+        replacing: Boolean,
+        forceReconnect: Boolean,
         runtimeYamlPath: String,
         controllerAddr: String,
         secret: String,
         scopeMode: Int,
         packagesCsv: String,
         ipv6Enabled: Boolean,
-        tunMtu: Int,
-        activeNode: String
-    ): String {
-        if (vpnServiceMessenger == null) {
-            runCatching {
-                bindService(
-                    Intent(this, CClashVpnService::class.java),
-                    vpnConnection,
-                    Context.BIND_AUTO_CREATE
-                )
-            }
-        }
-        val req = PendingVpnStart(
-            runtimeYamlPath, controllerAddr, secret, scopeMode, packagesCsv, ipv6Enabled, tunMtu, activeNode
-        )
-        val prep = VpnService.prepare(this)
-        if (prep != null) {
-            pendingVpnStart = req
-            mainHandler.post { vpnPermissionLauncher.launch(prep) }
-            return ""
-        }
-        maybeRequestNotificationPermission()
-        launchVpnService(req)
-        return ""
-    }
+        tunMtu: Int
+    ) = vpn.start(
+        replacing, forceReconnect, runtimeYamlPath, controllerAddr, secret, scopeMode, packagesCsv, ipv6Enabled, tunMtu
+    )
 
-    private fun launchVpnService(req: PendingVpnStart) {
-        val intent = Intent(this, CClashVpnService::class.java).apply {
-            action = CClashVpnService.ACTION_START
-            putExtra(CClashVpnService.EXTRA_YAML_PATH, req.runtimeYamlPath)
-            putExtra(CClashVpnService.EXTRA_CONTROLLER_ADDR, req.controllerAddr)
-            putExtra(CClashVpnService.EXTRA_SECRET, req.secret)
-            putExtra(CClashVpnService.EXTRA_SCOPE_MODE, req.scopeMode)
-            putExtra(CClashVpnService.EXTRA_PACKAGES_CSV, req.packagesCsv)
-            putExtra(CClashVpnService.EXTRA_IPV6_ENABLED, req.ipv6Enabled)
-            putExtra(CClashVpnService.EXTRA_TUN_MTU, req.tunMtu)
-            putExtra(CClashVpnService.EXTRA_ACTIVE_NODE, req.activeNode)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
-    }
+    override fun stopVpn(secret: String) = vpn.stop(secret)
 
-    override fun stopVpn() {
-        val intent = Intent(this, CClashVpnService::class.java).apply {
-            action = CClashVpnService.ACTION_STOP
-        }
-        startService(intent)
-    }
-
-    override fun reloadVpn(runtimeYamlPath: String): String {
-        val intent = Intent(this, CClashVpnService::class.java).apply {
-            action = CClashVpnService.ACTION_RELOAD
-            putExtra(CClashVpnService.EXTRA_YAML_PATH, runtimeYamlPath)
-        }
-        startService(intent)
-        return ""
-    }
-
-    override fun isVpnRunning(): Boolean = vpnRunning
-
-    override fun updateVpnNotification(downBps: Long, upBps: Long, connCount: Int, activeNode: String) {
-        val m = vpnServiceMessenger ?: return
-        runCatching {
-            val msg = Message.obtain(null, CClashVpnService.MSG_UPDATE_NOTIFICATION).apply {
-                data = Bundle().apply {
-                    putLong(CClashVpnService.KEY_DOWN_BPS, downBps)
-                    putLong(CClashVpnService.KEY_UP_BPS, upBps)
-                    putInt(CClashVpnService.KEY_CONN_COUNT, connCount)
-                    putString(CClashVpnService.KEY_ACTIVE_NODE, activeNode)
-                }
-            }
-            m.send(msg)
-        }
+    override fun updateVpnNotification(downBps: Long, upBps: Long, connCount: Int, activeNode: String, nodeDelayMs: Int) {
+        vpn.updateNotification(downBps, upBps, connCount, activeNode, nodeDelayMs)
     }
 
     override fun openPerAppPicker(mode: Int, packagesJson: String) {

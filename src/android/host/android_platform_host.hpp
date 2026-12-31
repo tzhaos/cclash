@@ -69,6 +69,7 @@ private:
     std::string device_abi_;
     std::chrono::steady_clock::time_point last_notif_push_{};
     std::string last_notif_node_;
+    std::int32_t last_notif_delay_ms_ = 0;
     bool last_notif_running_ = false;
 };
 

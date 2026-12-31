@@ -27,10 +27,6 @@ namespace cclash::app {
     bool zh,
     int64_t now_unix);
 
-[[nodiscard]] std::string format_webdav_status_text(
-    const domain::WebDavConfig& cfg,
-    bool zh);
-
 [[nodiscard]] ui::UiCheckStatus to_ui_check_status(domain::CheckStatus st) noexcept;
 [[nodiscard]] std::string diag_check_label(std::string_view id, std::string_view title_key);
 [[nodiscard]] std::string diag_summary_headline(const domain::DiagnosisReport& report);
@@ -54,6 +50,8 @@ struct StaticProjectionInput {
     std::span<const engine::SyncSnapshotEntry> sync_snapshots = {};
     const std::optional<domain::ReleaseUpdateInfo>* last_update_info = nullptr;
 };
+
+void project_subscription_rules(ui::WorkbenchState& vm, std::string_view yaml, bool localize_zh);
 
 void project_rule_packs_and_tun_scope(
     ui::WorkbenchState& vm,
@@ -86,7 +84,6 @@ void project_groups(
 
 [[nodiscard]] HostTrayTelemetry build_tray_telemetry(
     const ui::WorkbenchState& vm,
-    const domain::AppSettings& settings,
     std::uint64_t download_bps = 0,
     std::uint64_t upload_bps = 0);
 

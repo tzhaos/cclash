@@ -1,0 +1,121 @@
+name: Release packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [windows-x64, android-unsigned]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: cclash
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tzhaos/cstd
+          ref: a01d0768dc5ed4a6172f64cfa033d8fb3619e201
+          path: cstd
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tzhaos/cbase
+          ref: 04782756520ff2b3e05dbacfe540130c7a1da477
+          path: cbase
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tzhaos/cgui
+          ref: afdcef1f0cc904ea0bb3cd53419213b694af46ce
+          path: cgui
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tzhaos/cgui_kit
+          ref: 9f796f8a651794a68459e4526e308104cc005220
+          path: cgui_kit
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Prepare build dependencies
+        working-directory: cclash
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install ninja -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          ./packaging/stage-geodata.ps1
+      - name: Package Windows installers and portable ZIP
+        if: matrix.target == 'windows-x64'
+        working-directory: cclash
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:DOTNET_ROLL_FORWARD = "Major"
+          $env:XMAKE_CONFIGDIR = ".xmake-win64"
+          xmake f -p windows -a x64 -m release -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          xmake build -r cclash_ui
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./packaging/package-windows.ps1 -Arch x64 -RequireMsi
+      - uses: actions/setup-java@v4
+        if: matrix.target == 'android-unsigned'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Package unsigned Android APKs
+        if: matrix.target == 'android-unsigned'
+        working-directory: cclash
+        shell: pwsh
+        run: |
+          # cstd a01d076 ships a stale pin. Use the independently verified,
+          # LF-normalized source from that commit in this disposable checkout.
+          $std = (Resolve-Path ../cstd/src/std.cppm).Path
+          $target = (Resolve-Path ../cstd/xmake/cstd_target.lua).Path
+          $pin = "E4026F54E10E081C63979165CC19493A3DA32A05DA3DFAB7370714612404D2B8"
+          $source = [IO.File]::ReadAllText($std).Replace("`r`n", "`n")
+          [IO.File]::WriteAllText($std, $source, [Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash $std).Hash -ne $pin) { throw "Unexpected cstd source" }
+          $rules = [IO.File]::ReadAllText($target).Replace("9E81D3A9C980F0F891A9B14C29FBF4597A8FD5E3723F02E67529922C0A664955", $pin)
+          [IO.File]::WriteAllText($target, $rules, [Text.UTF8Encoding]::new($false))
+          $ndkVersion = "30.0.16248370"
+          & "$env:ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager.bat" "ndk;$ndkVersion" "platforms;android-36" "build-tools;35.0.0"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./android/build-native.ps1 -NdkDir "$env:ANDROID_HOME/ndk/$ndkVersion" -Abis "arm64-v8a,x86_64"
+          Set-Location android
+          ./gradlew.bat --no-daemon assembleRelease
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path ../dist/release -Force | Out-Null
+          $lines = foreach ($abi in "arm64-v8a", "x86_64") {
+            $apk = "app-$abi-release-unsigned.apk"
+            Copy-Item -LiteralPath "app/build/outputs/apk/release/$apk" -Destination ../dist/release
+            "$((Get-FileHash "../dist/release/$apk").Hash.ToLowerInvariant())  $apk"
+          }
+          $lines | Set-Content ../dist/release/SHA256SUMS.txt -Encoding utf8NoBOM
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cclash-${{ matrix.target }}-${{ github.sha }}
+          path: cclash/dist/release/
+          if-no-files-found: error
+          compression-level: 0

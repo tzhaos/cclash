@@ -42,8 +42,6 @@ struct JniCache {
     jmethodID unprotect_secret_method = nullptr;
     jmethodID start_vpn_method = nullptr;
     jmethodID stop_vpn_method = nullptr;
-    jmethodID reload_vpn_method = nullptr;
-    jmethodID is_vpn_running_method = nullptr;
     jmethodID update_vpn_notification_method = nullptr;
     jmethodID open_per_app_picker_method = nullptr;
     jmethodID open_text_prompt_method = nullptr;

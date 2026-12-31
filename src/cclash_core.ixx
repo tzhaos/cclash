@@ -16,6 +16,7 @@ module;
 #include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/profile_manager.hpp"
 #include "cclash/engine/quota_monitor.hpp"
+#include "cclash/engine/runtime_config.hpp"
 #include "cclash/engine/sync_snapshots.hpp"
 #include "cclash/engine/traffic_stats.hpp"
 #include "cclash/engine/webdav_sync.hpp"
@@ -39,6 +40,7 @@ using ::cclash::domain::ElevationStatus;
 using ::cclash::domain::ProxyMode;
 using ::cclash::domain::TunScopeMode;
 using ::cclash::domain::TunStack;
+using ::cclash::domain::kClientFingerprints;
 using ::cclash::domain::RulePackMode;
 using ::cclash::domain::RulePackCategory;
 using ::cclash::domain::BuiltinViewMode;
@@ -115,6 +117,7 @@ using ::cclash::domain::WebDavConfig;
 using ::cclash::domain::SubscriptionSource;
 using ::cclash::domain::ProfileHealthStatus;
 using ::cclash::domain::default_windows_proxy_bypass;
+using ::cclash::domain::KernelSettings;
 using ::cclash::domain::AppSettings;
 using ::cclash::domain::SubscriptionUserInfo;
 using ::cclash::domain::ProfileEntry;
@@ -272,29 +275,41 @@ using ::cclash::engine::parse_clash_deep_link;
 using ::cclash::engine::extract_profile_name;
 using ::cclash::engine::percent_decode_utf8;
 
+// Runtime configuration and the Android VPN application filter
+using ::cclash::engine::KernelConfigSummary;
+using ::cclash::engine::AndroidTunScope;
+using ::cclash::engine::android_tun_scope;
+
 // Kernel REST RPC client
 using ::cclash::engine::percent_encode_path_segment;
 using ::cclash::engine::percent_encode_query_value;
-using ::cclash::engine::KernelConfigSummary;
 using ::cclash::engine::KernelRpcClient;
 
 // Profile store, settings persistence & backups
+using ::cclash::engine::ProfileHealthUpdate;
 using ::cclash::engine::ProfileStore;
+using ::cclash::engine::ProfilePublication;
+using ::cclash::engine::ControlUpdate;
+using ::cclash::engine::LocalState;
+using ::cclash::engine::SessionUpdate;
+using ::cclash::engine::VpnRevision;
+using ::cclash::engine::load_local_state;
 using ::cclash::engine::load_settings;
 using ::cclash::engine::save_settings;
-using ::cclash::engine::runtime_state_path;
 using ::cclash::engine::load_runtime_state;
 using ::cclash::engine::save_runtime_state;
 using ::cclash::engine::clear_runtime_state;
 using ::cclash::engine::export_backup_zip;
 using ::cclash::engine::import_backup_zip;
-using ::cclash::engine::FetchedSubscription;
-using ::cclash::engine::fetch_subscription_url;
 using ::cclash::engine::import_remote_profile;
 using ::cclash::engine::update_remote_profile;
-using ::cclash::engine::import_local_yaml_profile;
+using ::cclash::engine::ProfileChange;
+using ::cclash::engine::ProfileDraft;
+using ::cclash::engine::prepare_profile;
+using ::cclash::engine::fetch_remote_profile;
 using ::cclash::engine::parse_exit_ip_json;
 using ::cclash::engine::probe_exit_ip;
+using ::cclash::engine::has_local_geodata;
 using ::cclash::engine::update_geodata_files;
 using ::cclash::engine::parse_semver;
 using ::cclash::engine::is_newer_version;
@@ -372,8 +387,15 @@ using ::cclash::engine::KernelStartRequest;
 using ::cclash::engine::KernelEngine;
 
 // Kernel supervisor & Android VPN hooks
+#ifdef _WIN32
 using ::cclash::engine::KernelProbeResult;
 using ::cclash::engine::KernelSupervisor;
+#elif defined(__ANDROID__)
+using ::cclash::engine::AndroidVpnKernelHooks;
+using ::cclash::engine::set_android_vpn_kernel_hooks;
+using ::cclash::engine::reset_android_vpn_kernel_hooks;
+#endif
+using ::cclash::engine::CanaryContext;
 using ::cclash::engine::CanaryProbeReport;
 using ::cclash::engine::run_shadow_canary_probe;
 using ::cclash::engine::allocate_free_loopback_port;
@@ -381,10 +403,6 @@ using ::cclash::engine::generate_controller_secret;
 using ::cclash::engine::last_known_good_yaml_path;
 using ::cclash::engine::save_last_known_good_yaml;
 using ::cclash::engine::load_last_known_good_yaml;
-using ::cclash::engine::AndroidVpnKernelHooks;
-using ::cclash::engine::set_android_vpn_kernel_hooks;
-using ::cclash::engine::reset_android_vpn_kernel_hooks;
-using ::cclash::engine::get_android_vpn_kernel_hooks;
 
 // External importer types
 using ::cclash::engine::DiscoveredExternalProfile;

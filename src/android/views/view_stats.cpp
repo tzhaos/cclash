@@ -224,21 +224,6 @@ AnyElement render_stats_subpage(
     const auto& p = ctx.palette;
     const auto& st = vm.stats;
 
-    auto nav_back = [router = &ctx.router, host = &ctx.host, req = ctx.request_render]() {
-        const SubPage prev = router->current_subpage();
-        (void)router->pop_back();
-        if (host->ui_action) {
-            const SubPage next = router->current_subpage();
-            if ((prev == SubPage::Connections) != (next == SubPage::Connections)) {
-                host->ui_action("connections", next == SubPage::Connections ? 1 : 0);
-            }
-            if ((prev == SubPage::SystemIntegration) != (next == SubPage::SystemIntegration)) {
-                host->ui_action("updates", next == SubPage::SystemIntegration ? 1 : 0);
-            }
-        }
-        if (req) req();
-    };
-
     auto hdr_trail = div().flex().flex_row().items_center().gap(px(6.0f)).flex_shrink_0();
     hdr_trail.child(ui_widgets::status_badge(time_range_label(st.time_range), p.accent_soft, p.accent, p.accent_border));
     auto clr_hdr = div().id("stats_hdr_clear").flex().items_center().justify_center()
@@ -247,7 +232,7 @@ AnyElement render_stats_subpage(
     clr_hdr.child(ui::render_icon(ui::UiIcon::Trash, p.text_secondary, 14.0f));
     hdr_trail.child(std::move(clr_hdr));
     auto header = ui_widgets::subpage_header(
-        tr("流量统计与连接", "Traffic & Connections"), p, ctx.safe_top, nav_back, into_any_element(std::move(hdr_trail)));
+        tr("流量统计与连接", "Traffic & Connections"), p, ctx.safe_top, [&ctx]() { ctx.navigate_back(); }, into_any_element(std::move(hdr_trail)));
 
     // Top 1-tap switcher between Traffic Stats and Live Connections
     const std::array<std::string_view, 2> mode_tabs{{

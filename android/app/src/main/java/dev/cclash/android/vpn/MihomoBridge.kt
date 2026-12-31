@@ -46,17 +46,15 @@ object MihomoBridge {
     }.getOrNull()
 
     external fun nativeVersion(): String
-    external fun nativeStart(
+    external fun nativePrepare(
         homeDir: String,
         configYaml: String,
-        tunFd: Int,
         controllerAddr: String,
         secret: String
     ): String
-
-    external fun nativeReload(configYaml: String, tunFd: Int, controllerAddr: String, secret: String): String
-    external fun nativeStop(): String
-    external fun nativeTestConfig(homeDir: String, configYaml: String): String
+    external fun nativeApplyPrepared(): String
+    external fun nativeUsesDns(): Boolean
+    external fun nativeAttach(tunFd: Int, newInterface: Boolean): String
+    external fun nativeStop()
     external fun nativeNotifyNetworkChanged()
-    external fun nativeIsRunning(): Boolean
 }

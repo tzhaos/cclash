@@ -17,6 +17,10 @@
 
 namespace cclash::engine {
 
+[[nodiscard]] std::expected<uint16_t, std::string> allocate_free_loopback_port();
+[[nodiscard]] std::string generate_controller_secret();
+
+#ifdef _WIN32
 struct KernelProbeResult {
     std::filesystem::path path;
     std::string version;
@@ -39,8 +43,8 @@ void ensure_bundled_geodata_seeded(
     const std::filesystem::path& core_exe,
     const std::filesystem::path& data_dir);
 
-[[nodiscard]] std::expected<uint16_t, std::string> allocate_free_loopback_port();
-[[nodiscard]] std::string generate_controller_secret();
+[[nodiscard]] std::expected<void, std::string> prepare_core_home(
+    const std::filesystem::path& data_dir, const std::filesystem::path& home);
 
 class KernelSupervisor {
 public:
@@ -73,15 +77,20 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+#endif
 
-// Shadow Canary Live Verifier & Last-Known-Good Rollback
+struct CanaryContext {
+    std::span<const SubscriptionSource> extra;
+    bool primary_health_unusable = false;
+    std::optional<uint16_t> current_port = std::nullopt;
+};
+
 struct CanaryProbeReport {
     bool syntax_ok = false;
+    // Actual 204 responses through the candidate. Routing is decided by the
+    // profile, so these results describe reachability of the two target sets.
     bool direct_ok = false;
     bool proxy_ok = false;
-    bool host_offline = false;
-    std::optional<std::string> suggested_group;
-    std::optional<std::string> suggested_node;
     std::string failure_reason;
     uint32_t elapsed_ms = 0;
 
@@ -93,7 +102,7 @@ struct CanaryProbeReport {
     const std::filesystem::path& data_dir,
     std::string_view primary_yaml,
     const domain::AppSettings& settings,
-    std::span<const SubscriptionSource> extra_sources = {},
+    CanaryContext context = {},
     bool run_network_probes = true);
 
 [[nodiscard]] std::filesystem::path last_known_good_yaml_path(const std::filesystem::path& data_dir);
@@ -103,6 +112,7 @@ struct CanaryProbeReport {
 [[nodiscard]] std::optional<std::string> load_last_known_good_yaml(
     const std::filesystem::path& data_dir);
 
+#ifdef _WIN32
 // Convenience wrappers wiring KernelSupervisor into Layer 2 Service IPC server.
 [[nodiscard]] std::expected<void, std::string> run_tun_service_ipc_server(
     std::shared_ptr<std::atomic<bool>> stop_flag);
@@ -112,29 +122,22 @@ struct CanaryProbeReport {
     const std::filesystem::path& token_path,
     std::shared_ptr<std::atomic<bool>> stop_flag);
 
-// Pluggable Android VpnService kernel lifecycle hooks (injected by Kotlin :vpn process).
+#elif defined(__ANDROID__)
+// The kernel worker waits for VpnService to confirm each transition.
 struct AndroidVpnKernelHooks {
     std::function<std::expected<domain::KernelRunningInfo, std::string>(
-        const std::filesystem::path& data_dir,
+        bool replacing,
+        bool force_reconnect,
         const std::filesystem::path& runtime_yaml_path,
         std::string_view controller_addr,
         std::string_view secret,
         const domain::AppSettings& settings)>
         start_vpn;
-    std::function<void()> stop_vpn;
-    std::function<std::expected<void, std::string>(
-        const std::filesystem::path& runtime_yaml_path)>
-        reload_vpn;
-    std::function<bool()> is_running;
-    std::function<std::optional<uint16_t>()> active_mixed_port;
-    std::function<std::expected<void, std::string>(
-        const std::filesystem::path& data_dir,
-        const std::filesystem::path& yaml_path)>
-        test_config;
+    std::function<std::expected<void, std::string>(std::string_view secret)> stop_vpn;
 };
 
 void set_android_vpn_kernel_hooks(AndroidVpnKernelHooks hooks);
 void reset_android_vpn_kernel_hooks();
-[[nodiscard]] AndroidVpnKernelHooks get_android_vpn_kernel_hooks();
+#endif
 
 } // namespace cclash::engine

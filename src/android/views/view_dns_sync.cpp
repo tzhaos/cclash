@@ -232,9 +232,9 @@ AnyElement render_sync_subpage(
 
     std::string_view st_lbl = tr("未配置");
     Hsla st_fg = p.muted, st_bg = p.subtle, st_bd = p.card_border;
-    if (sy.busy) { st_lbl = tr("测试中..."); st_fg = p.accent; st_bg = p.accent_soft; st_bd = p.accent_border; }
-    else if (sy.connected) { st_lbl = tr("已连接", "Connected"); st_fg = p.success; st_bg = p.success_bg; st_bd = p.success_border; }
-    else if (sy.configured) { st_lbl = tr("异常"); st_fg = p.warn; st_bg = p.warn_bg; st_bd = p.warning_border; }
+    if (sy.busy) { st_lbl = tr("处理中", "Working"); st_fg = p.accent; st_bg = p.accent_soft; st_bd = p.accent_border; }
+    else if (sy.connected) { st_lbl = tr("已同步", "Synced"); st_fg = p.success; st_bg = p.success_bg; st_bd = p.success_border; }
+    else if (sy.configured) { st_lbl = tr("已配置", "Configured"); }
     page.child(subpage_header(
         tr("WebDAV 多端同步", "WebDAV Sync"), p, ctx.safe_top, [&ctx]() { ctx.navigate_back(); },
         status_badge(st_lbl, st_bg, st_fg, st_bd)));
@@ -273,7 +273,7 @@ AnyElement render_sync_subpage(
         std::nullopt, 32.0f));
     cred_row.child(std::move(cred_l));
     cred_row.child(pill_button(
-        "sync_btn_test", 2, sy.busy ? tr("测试中...") : tr("测试连接"),
+        "sync_btn_test", 2, tr("测试连接"),
         p.accent_soft, p.accent, p.accent_border,
         [u = vm.settings.webdav_url, usr = vm.settings.webdav_username, cb = cbs.on_test_webdav_config]() {
             if (cb) cb(u, usr, {});

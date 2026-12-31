@@ -3,7 +3,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <Windows.h>
-#include <aclapi.h>
+#include <bcrypt.h>
+#include <iphlpapi.h>
 #include <sddl.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
@@ -12,10 +13,12 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <format>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include <ankerl/unordered_dense.h>
 
@@ -30,13 +33,14 @@ namespace cclash::infra {
 namespace {
 
 constexpr size_t kMaxIpcBodyBytes = 8 * 1024 * 1024;
+constexpr std::string_view kServiceParameters = R"(SYSTEM\CurrentControlSet\Services\cclashTunService\Parameters)";
 
 const cbase::AppIdentity& cclash_app_identity() {
     static const cbase::AppIdentity kId{
         "cclash",
         "cclash",
         "ArtCraft",
-        "0.2.4",
+        "0.2.5",
         "cclash.exe",
         "cclash-setup.exe",
         "cclash — Native C++23 Proxy Client",
@@ -46,10 +50,12 @@ const cbase::AppIdentity& cclash_app_identity() {
     return kId;
 }
 
-std::string generate_service_token() {
-    const auto now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
-    const std::string seed = std::format("cclash-tun-service-v1:{}:{}", now_ns, GetCurrentProcessId());
-    return sha256_hex(seed).value_or("cclashservicetoken0000000000000000000000000000000000000000000001");
+std::expected<std::string, std::string> generate_service_token() {
+    std::array<std::uint8_t, 32> bytes{};
+    if (BCryptGenRandom(nullptr, bytes.data(), static_cast<ULONG>(bytes.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+        return std::unexpected("Failed to generate service token");
+    }
+    return cbase::sha256_hex(bytes);
 }
 
 std::optional<std::string> read_service_token(const std::filesystem::path& token_path) {
@@ -69,18 +75,19 @@ bool send_all_sock(SOCKET s, const char* data, size_t len) {
     return true;
 }
 
-void write_ipc_json_response(SOCKET s, uint16_t status, const json::Value& payload) {
+bool write_ipc_json_response(SOCKET s, uint16_t status, const json::Value& payload) {
     const std::string body = payload.dump();
     const char* reason = "Internal Server Error";
     if (status == 200) reason = "OK";
     else if (status == 400) reason = "Bad Request";
     else if (status == 401) reason = "Unauthorized";
     else if (status == 404) reason = "Not Found";
+    else if (status == 409) reason = "Conflict";
 
     const std::string resp = std::format(
         "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         status, reason, body.size(), body);
-    send_all_sock(s, resp.data(), resp.size());
+    return send_all_sock(s, resp.data(), resp.size());
 }
 
 struct ParsedHttpReq {
@@ -158,11 +165,16 @@ std::optional<ParsedHttpReq> read_ipc_http_request(SOCKET s) {
     return out;
 }
 
+struct CloseProcess {
+    void operator()(HANDLE process) const noexcept { CloseHandle(process); }
+};
+using ProcessHandle = std::unique_ptr<void, CloseProcess>;
+
 void handle_ipc_connection(
     SOCKET client,
     const std::string& expected_token,
     const ServiceCoreCallbacks& callbacks,
-    std::optional<domain::KernelRunningInfo>& running_info) {
+    std::optional<domain::KernelRunningInfo>& running_info, ProcessHandle& owner) {
     auto req = read_ipc_http_request(client);
     if (!req) {
         write_ipc_json_response(client, 400, json::Value::object({
@@ -181,7 +193,10 @@ void handle_ipc_connection(
 
     if (req->method == "GET" && req->path == "/health") {
         const bool alive = callbacks.is_core_running ? callbacks.is_core_running() : false;
-        if (!alive) running_info.reset();
+        if (!alive) {
+            running_info.reset();
+            owner.reset();
+        }
         write_ipc_json_response(client, 200, json::Value::object({
             {"ok", true},
             {"data", json::Value::object({
@@ -204,6 +219,20 @@ void handle_ipc_connection(
             }));
             return;
         }
+        if (callbacks.is_core_running && callbacks.is_core_running()) {
+            write_ipc_json_response(client, 409, json::Value::object({
+                {"ok", false}, {"error", "The service already has a running core"},
+            }));
+            return;
+        }
+        const auto pid = static_cast<DWORD>(parsed->at_or_null("owner_pid").as_u64());
+        ProcessHandle requested_owner(OpenProcess(SYNCHRONIZE, FALSE, pid));
+        if (!requested_owner || WaitForSingleObject(requested_owner.get(), 0) != WAIT_TIMEOUT) {
+            write_ipc_json_response(client, 400, json::Value::object({
+                {"ok", false}, {"error", "The desktop session has ended"},
+            }));
+            return;
+        }
         const std::filesystem::path core_exe(utf8_to_wide(parsed->at_or_null("core_exe").as_string()));
         const std::filesystem::path data_dir(utf8_to_wide(parsed->at_or_null("data_dir").as_string()));
         const std::string profile_yaml = parsed->at_or_null("profile_yaml").as_string();
@@ -220,19 +249,40 @@ void handle_ipc_connection(
         auto res = callbacks.start_core(
             core_exe, data_dir, profile_yaml, settings, extra_sources, primary_health_unusable);
         if (res) {
+            owner = std::move(requested_owner);
             running_info = *res;
-            write_ipc_json_response(client, 200, json::Value::object({
-                {"ok", true}, {"data", json::to_json(*res)}, {"error", nullptr},
-            }));
+            if (WaitForSingleObject(owner.get(), 0) != WAIT_TIMEOUT ||
+                !write_ipc_json_response(client, 200, json::Value::object({
+                    {"ok", true}, {"data", json::to_json(*res)}, {"error", nullptr},
+                }))) {
+                callbacks.stop_core();
+                running_info.reset();
+                owner.reset();
+            }
         } else {
-            running_info.reset();
+            if (!callbacks.is_core_running || !callbacks.is_core_running()) running_info.reset();
             write_ipc_json_response(client, 500, json::Value::object({
                 {"ok", false}, {"data", nullptr}, {"error", res.error()},
             }));
         }
     } else if (req->method == "POST" && req->path == "/stop") {
+        const auto parsed = json::parse(req->body);
+        if (!parsed || !parsed->at_or_null("expected_pid").is_int()) {
+            write_ipc_json_response(client, 400, json::Value::object({
+                {"ok", false}, {"error", "Invalid stop payload"},
+            }));
+            return;
+        }
+        const auto expected = parsed->at_or_null("expected_pid").as_u64();
+        if (expected && running_info && running_info->pid != expected) {
+            write_ipc_json_response(client, 409, json::Value::object({
+                {"ok", false}, {"error", "The service is running a different core"},
+            }));
+            return;
+        }
         if (callbacks.stop_core) callbacks.stop_core();
         running_info.reset();
+        owner.reset();
         write_ipc_json_response(client, 200, json::Value::object({
             {"ok", true}, {"data", nullptr}, {"error", nullptr},
         }));
@@ -342,165 +392,256 @@ std::expected<std::string, std::string> read_text_file(const std::filesystem::pa
     return cbase::read_text_file(path);
 }
 
+void RuntimeLock::Release::operator()(void* mutex) const noexcept {
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+}
+
+std::expected<RuntimeLock, std::string> RuntimeLock::acquire(const std::atomic<bool>* cancelled) {
+    // Elevated and ordinary desktop commands share this mutex. Service IPC
+    // dispatch is serialized independently and never takes the desktop lock.
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:(A;;GA;;;SY)(A;;0x00100001;;;AU)", SDDL_REVISION_1, &descriptor, nullptr)) {
+        return std::unexpected(std::format("Create runtime mutex permissions failed (Win32 error {})", GetLastError()));
+    }
+    SECURITY_ATTRIBUTES sa{sizeof(sa), descriptor, FALSE};
+    HANDLE mutex = CreateMutexExW(&sa, L"Global\\cclash_runtime", 0, SYNCHRONIZE | MUTEX_MODIFY_STATE);
+    const auto error = GetLastError();
+    LocalFree(descriptor);
+    if (!mutex) return std::unexpected(std::format("Open runtime mutex failed (Win32 error {})", error));
+    // An owner notification is sent before a CLI write. Keep observing it
+    // through a slow reload or process death, but allow the desktop to close.
+    DWORD result;
+    do {
+        result = WaitForSingleObject(mutex, cancelled ? 250 : 15000);
+    } while (result == WAIT_TIMEOUT && cancelled && !cancelled->load());
+    if (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED) return RuntimeLock(mutex);
+    CloseHandle(mutex);
+    return std::unexpected("Could not acquire cclash runtime lock");
+}
+
 // ============================================================================
 // WinINet System Proxy Fuse
 // ============================================================================
 
-SystemProxySnapshot get_live_system_proxy() {
-    SystemProxySnapshot snap;
-
-    INTERNET_PER_CONN_OPTIONW opts[4]{};
-    opts[0].dwOption = INTERNET_PER_CONN_FLAGS;
+std::expected<SystemProxySnapshot, std::string> get_live_system_proxy() {
+    struct Query {
+        INTERNET_PER_CONN_OPTIONW opts[4]{};
+        ~Query() {
+            for (size_t i = 1; i < 4; ++i) GlobalFree(opts[i].Value.pszValue);
+        }
+    } query;
+    auto& opts = query.opts;
+    opts[0].dwOption = INTERNET_PER_CONN_FLAGS_UI;
     opts[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
     opts[2].dwOption = INTERNET_PER_CONN_PROXY_BYPASS;
     opts[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
 
     INTERNET_PER_CONN_OPTION_LISTW list{};
     list.dwSize = sizeof(list);
-    list.pszConnection = nullptr;
     list.dwOptionCount = 4;
-    list.dwOptionError = 0;
     list.pOptions = opts;
-
-    DWORD list_size = sizeof(list);
-    if (InternetQueryOptionW(nullptr, INTERNET_OPTION_PER_CONNECTION_OPTION, &list, &list_size)) {
-        snap.raw_flags = opts[0].Value.dwValue;
-        snap.enabled = (snap.raw_flags & PROXY_TYPE_PROXY) != 0;
-        if (opts[1].Value.pszValue) {
-            snap.server = wide_to_utf8(opts[1].Value.pszValue);
-            GlobalFree(opts[1].Value.pszValue);
-        }
-        if (opts[2].Value.pszValue) {
-            snap.bypass = wide_to_utf8(opts[2].Value.pszValue);
-            GlobalFree(opts[2].Value.pszValue);
-        }
-        if (opts[3].Value.pszValue) {
-            snap.auto_config_url = wide_to_utf8(opts[3].Value.pszValue);
-            GlobalFree(opts[3].Value.pszValue);
-        }
+    DWORD size = sizeof(list);
+    if (!InternetQueryOptionW(nullptr, INTERNET_OPTION_PER_CONNECTION_OPTION, &list, &size)) {
+        return std::unexpected(std::format("Read WinINet proxy settings failed (Win32 error {})", GetLastError()));
     }
+
+    SystemProxySnapshot snap;
+    snap.raw_flags = opts[0].Value.dwValue;
+    snap.enabled = (snap.raw_flags & PROXY_TYPE_PROXY) != 0;
+    if (opts[1].Value.pszValue) snap.server = wide_to_utf8(opts[1].Value.pszValue);
+    if (opts[2].Value.pszValue) snap.bypass = wide_to_utf8(opts[2].Value.pszValue);
+    if (opts[3].Value.pszValue) snap.auto_config_url = wide_to_utf8(opts[3].Value.pszValue);
     return snap;
 }
 
-std::expected<void, std::string> set_system_proxy(
-    bool enabled,
-    std::string_view server,
-    std::string_view bypass) {
-    std::wstring server_w = utf8_to_wide(server);
-    std::wstring bypass_w = utf8_to_wide(bypass);
+namespace {
 
-    INTERNET_PER_CONN_OPTIONW opts[3]{};
-    opts[0].dwOption = INTERNET_PER_CONN_FLAGS;
-    opts[0].Value.dwValue = enabled ? (PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY) : PROXY_TYPE_DIRECT;
-
-    opts[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
-    opts[1].Value.pszValue = enabled ? server_w.data() : const_cast<LPWSTR>(L"");
-
-    opts[2].dwOption = INTERNET_PER_CONN_PROXY_BYPASS;
-    opts[2].Value.pszValue = enabled ? bypass_w.data() : const_cast<LPWSTR>(L"");
-
-    INTERNET_PER_CONN_OPTION_LISTW list{};
-    list.dwSize = sizeof(list);
-    list.pszConnection = nullptr;
-    list.dwOptionCount = 3;
-    list.dwOptionError = 0;
-    list.pOptions = opts;
-
-    if (!InternetSetOptionW(nullptr, INTERNET_OPTION_PER_CONNECTION_OPTION, &list, sizeof(list))) {
-        return std::unexpected(std::format("InternetSetOptionW failed (Win32 error {})", GetLastError()));
+uint16_t loopback_proxy_port(std::string_view server) {
+    uint16_t port = 0;
+    // Mixed protocol mappings belong to someone else if even one endpoint differs.
+    while (!server.empty()) {
+        const auto end = server.find(';');
+        auto entry = domain::trim_sv(server.substr(0, end));
+        if (!entry.empty()) {
+            if (const auto eq = entry.find('='); eq != std::string_view::npos) {
+                entry = domain::trim_sv(entry.substr(eq + 1));
+            }
+            if (domain::istarts_with(entry, "http://")) entry.remove_prefix(7);
+            if (entry.ends_with('/')) entry.remove_suffix(1);
+            const auto colon = entry.rfind(':');
+            if (colon == std::string_view::npos) return 0;
+            const auto host = entry.substr(0, colon);
+            if (host != "127.0.0.1" && !domain::iequals(host, "localhost")) return 0;
+            entry.remove_prefix(colon + 1);
+            uint16_t value = 0;
+            const auto [ptr, ec] = std::from_chars(entry.data(), entry.data() + entry.size(), value);
+            if (ec != std::errc{} || ptr != entry.data() + entry.size() || !value || (port && port != value)) {
+                return 0;
+            }
+            port = value;
+        }
+        if (end == std::string_view::npos) break;
+        server.remove_prefix(end + 1);
     }
-    InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
-    InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
-    return {};
+    return port;
 }
 
-std::expected<void, std::string> restore_system_proxy(const SystemProxySnapshot& snapshot) {
-    std::wstring server_w = utf8_to_wide(snapshot.server);
-    std::wstring bypass_w = utf8_to_wide(snapshot.bypass);
-    std::wstring pac_w = utf8_to_wide(snapshot.auto_config_url);
-
-    DWORD flags = snapshot.raw_flags;
-    if (flags == 0) {
-        flags = snapshot.enabled ? (PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY) : PROXY_TYPE_DIRECT;
-    }
-
+std::expected<void, std::string> write_system_proxy(const SystemProxySnapshot& snap) {
+    auto server = utf8_to_wide(snap.server);
+    auto bypass = utf8_to_wide(snap.bypass);
+    auto pac = utf8_to_wide(snap.auto_config_url);
     INTERNET_PER_CONN_OPTIONW opts[4]{};
     opts[0].dwOption = INTERNET_PER_CONN_FLAGS;
-    opts[0].Value.dwValue = flags;
-
+    opts[0].Value.dwValue = snap.raw_flags;
     opts[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
-    opts[1].Value.pszValue = server_w.data();
-
+    opts[1].Value.pszValue = server.data();
     opts[2].dwOption = INTERNET_PER_CONN_PROXY_BYPASS;
-    opts[2].Value.pszValue = bypass_w.data();
-
+    opts[2].Value.pszValue = bypass.data();
     opts[3].dwOption = INTERNET_PER_CONN_AUTOCONFIG_URL;
-    opts[3].Value.pszValue = pac_w.data();
+    opts[3].Value.pszValue = pac.data();
 
     INTERNET_PER_CONN_OPTION_LISTW list{};
     list.dwSize = sizeof(list);
-    list.pszConnection = nullptr;
     list.dwOptionCount = 4;
-    list.dwOptionError = 0;
     list.pOptions = opts;
-
     if (!InternetSetOptionW(nullptr, INTERNET_OPTION_PER_CONNECTION_OPTION, &list, sizeof(list))) {
-        return std::unexpected(std::format("InternetSetOptionW restore failed (Win32 error {})", GetLastError()));
+        return std::unexpected(std::format("Write WinINet proxy settings failed (Win32 error {})", GetLastError()));
     }
     InternetSetOptionW(nullptr, INTERNET_OPTION_SETTINGS_CHANGED, nullptr, 0);
     InternetSetOptionW(nullptr, INTERNET_OPTION_REFRESH, nullptr, 0);
     return {};
 }
 
-bool is_loopback_proxy_server(std::string_view server, uint16_t port) {
-    if (port == 0) return false;
-    std::string s = domain::to_lower_ascii(domain::trim_sv(server));
-    if (s.starts_with("http://")) s.erase(0, 7);
-    if (!s.empty() && s.back() == '/') s.pop_back();
+// There is one WinINet proxy, hence one original configuration. Record both
+// endpoints before a move. The live WinINet value tells us which side of the
+// write a crash interrupted without requiring another metadata commit.
+struct ProxyLease {
+    uint16_t previous = 0;
+    uint16_t target = 0;
+    SystemProxySnapshot original;
 
-    const std::string p1 = std::format("127.0.0.1:{}", port);
-    const std::string p2 = std::format("localhost:{}", port);
-    if (s == p1 || s == p2) return true;
-
-    size_t pos = 0;
-    while (pos <= s.size()) {
-        const size_t semi = s.find(';', pos);
-        const std::string_view part = (semi == std::string::npos)
-                                          ? std::string_view(s).substr(pos)
-                                          : std::string_view(s).substr(pos, semi - pos);
-        const auto eq = part.find('=');
-        std::string_view val = domain::trim_sv((eq == std::string_view::npos) ? part : part.substr(eq + 1));
-        if (val.starts_with("http://")) val.remove_prefix(7);
-        if (!val.empty() && val.back() == '/') val.remove_suffix(1);
-        if (val == p1 || val == p2) return true;
-        if (semi == std::string::npos) break;
-        pos = semi + 1;
+    bool contains(uint16_t port) const {
+        return port && (port == target || port == previous);
     }
-    return false;
+};
+
+std::filesystem::path proxy_snapshot_path() {
+    return default_data_dir() / "wininet.dpapi";
+}
+
+std::expected<void, std::string> save_proxy_snapshot(const ProxyLease& lease) {
+    const auto& snap = lease.original;
+    const auto json_text = json::Value::object({
+        {"previous", lease.previous}, {"target", lease.target}, {"flags", snap.raw_flags},
+        {"server", snap.server}, {"bypass", snap.bypass}, {"pac", snap.auto_config_url}
+    }).dump();
+    auto encrypted = cbase::dpapi_protect_to_base64(json_text);
+    if (!encrypted) return std::unexpected(encrypted.error());
+    return cbase::write_text_file_atomic(proxy_snapshot_path(), *encrypted);
+}
+
+void discard_proxy_snapshot() {
+    std::error_code ec;
+    std::filesystem::remove(proxy_snapshot_path(), ec);
+}
+
+bool uses_automatic_proxy(const SystemProxySnapshot& snap) {
+    return (snap.raw_flags & (PROXY_TYPE_AUTO_PROXY_URL | PROXY_TYPE_AUTO_DETECT)) != 0;
+}
+
+void remove_manual_proxy(SystemProxySnapshot& snap) {
+    snap.enabled = false;
+    snap.server.clear();
+    snap.bypass.clear();
+    snap.raw_flags &= ~static_cast<uint32_t>(PROXY_TYPE_PROXY);
+    if (!snap.raw_flags) snap.raw_flags = PROXY_TYPE_DIRECT;
+}
+
+std::expected<std::optional<ProxyLease>, std::string> read_proxy_snapshot() {
+    const auto path = proxy_snapshot_path();
+    std::error_code ec;
+    const bool saved = std::filesystem::exists(path, ec);
+    if (ec) return std::unexpected(std::format("Read proxy snapshot: {}", ec.message()));
+    if (!saved) return std::nullopt;
+    auto encrypted = cbase::read_text_file(path);
+    if (!encrypted) return std::unexpected(encrypted.error());
+    auto text = cbase::dpapi_unprotect_from_base64(*encrypted);
+    if (!text) return std::unexpected(text.error());
+    const auto doc = json::parse(*text);
+    if (!doc || !doc->at_or_null("flags").is_int()) return std::unexpected("Invalid WinINet proxy snapshot");
+    const auto previous = doc->at_or_null("previous").as_u64();
+    const auto target = doc->at_or_null("target").as_u64();
+    if (previous > 65535 || !target || target > 65535) return std::unexpected("Invalid WinINet proxy port");
+    ProxyLease lease;
+    lease.previous = static_cast<uint16_t>(previous);
+    lease.target = static_cast<uint16_t>(target);
+    auto& snap = lease.original;
+    snap.raw_flags = static_cast<uint32_t>(doc->at_or_null("flags").as_u64());
+    snap.enabled = (snap.raw_flags & PROXY_TYPE_PROXY) != 0;
+    snap.server = doc->at_or_null("server").as_string();
+    snap.bypass = doc->at_or_null("bypass").as_string();
+    snap.auto_config_url = doc->at_or_null("pac").as_string();
+    return lease;
+}
+
+std::expected<bool, std::string> restore_proxy(uint16_t port_hint, bool stale_only) {
+    auto guard = RuntimeLock::acquire();
+    if (!guard) return std::unexpected(guard.error());
+    auto live = get_live_system_proxy();
+    if (!live) return std::unexpected(live.error());
+    auto saved = read_proxy_snapshot();
+    if (!saved) return std::unexpected(saved.error());
+    const auto& lease = *saved;
+    const auto port = live->enabled ? loopback_proxy_port(live->server) : uint16_t{0};
+    const bool ours = lease && lease->contains(port);
+    if (!ours && lease) {
+        // The user selected another proxy, or the first write never happened.
+        discard_proxy_snapshot();
+        return false;
+    }
+    if (stale_only) {
+        if (!port || (!ours && port != port_hint)) return false;
+        if (wait_for_local_port(port, std::chrono::milliseconds(250))) return false;
+    } else if (!ours || port != port_hint) {
+        return false;
+    }
+    // Preserve PAC/auto-detect configured externally after cclash took control.
+    if (ours && !uses_automatic_proxy(*live)) *live = lease->original;
+    else remove_manual_proxy(*live);
+    if (auto result = write_system_proxy(*live); !result) return std::unexpected(result.error());
+    discard_proxy_snapshot();
+    return true;
+}
+
+} // namespace
+
+bool is_loopback_proxy_server(std::string_view server, uint16_t port) {
+    return port && loopback_proxy_port(server) == port;
 }
 
 std::expected<bool, std::string> clear_stale_loopback_proxy(uint16_t port) {
-    if (port == 0) return false;
-    const auto snap = get_live_system_proxy();
-    if (snap.enabled && is_loopback_proxy_server(snap.server, port)) {
-        auto res = set_system_proxy(false, "", "");
-        if (!res) return std::unexpected(res.error());
-        return true;
-    }
-    return false;
+    return restore_proxy(port, true);
 }
 
 bool wait_for_local_port(uint16_t port, std::chrono::milliseconds timeout) {
     if (port == 0) return false;
     WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+    struct WinsockGuard {
+        ~WinsockGuard() { WSACleanup(); }
+    } guard;
 
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (true) {
         SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (s != INVALID_SOCKET) {
             u_long nonblock = 1;
-            ioctlsocket(s, FIONBIO, &nonblock);
+            if (ioctlsocket(s, FIONBIO, &nonblock) == SOCKET_ERROR) {
+                closesocket(s);
+                return false;
+            }
 
             sockaddr_in addr{};
             addr.sin_family = AF_INET;
@@ -515,7 +656,9 @@ bool wait_for_local_port(uint16_t port, std::chrono::milliseconds timeout) {
                 WSAPOLLFD pfd{};
                 pfd.fd = s;
                 pfd.events = POLLWRNORM;
-                const int pr = WSAPoll(&pfd, 1, 80);
+                const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now());
+                const int pr = WSAPoll(&pfd, 1, static_cast<int>(std::clamp<int64_t>(remaining.count(), 1, 80)));
                 if (pr > 0 && (pfd.revents & POLLWRNORM) && !(pfd.revents & (POLLERR | POLLHUP))) {
                     int so_err = 0;
                     int so_len = sizeof(so_err);
@@ -528,9 +671,42 @@ bool wait_for_local_port(uint16_t port, std::chrono::milliseconds timeout) {
             closesocket(s);
             if (ok) return true;
         }
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return false;
+        std::this_thread::sleep_until(std::min(deadline, now + std::chrono::milliseconds(25)));
     }
+}
+
+std::expected<bool, std::string> has_proxy_clients(
+    uint32_t pid, std::span<const uint16_t> listener_ports) {
+    // Match accepted sockets, including idle keep-alives and clients still
+    // negotiating CONNECT. Mihomo's /connections only lists routed streams.
+    std::vector<unsigned char> buffer(16 * 1024);
+    const auto active = [&]<class Table>(ULONG family) -> std::expected<bool, std::string> {
+        DWORD bytes = static_cast<DWORD>(buffer.size());
+        const auto read_table = [&] {
+            return GetExtendedTcpTable(buffer.data(), &bytes, FALSE, family, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        };
+        auto status = read_table();
+        if (status == ERROR_INSUFFICIENT_BUFFER) {
+            buffer.resize(bytes);
+            status = read_table();
+        }
+        if (status != NO_ERROR) {
+            return std::unexpected(std::format("Read active TCP clients failed (Win32 error {})", status));
+        }
+        const auto* table = reinterpret_cast<const Table*>(buffer.data());
+        for (DWORD i = 0; i < table->dwNumEntries; ++i) {
+            const auto& row = table->table[i];
+            if (row.dwOwningPid != pid || row.dwState == MIB_TCP_STATE_CLOSED ||
+                row.dwState == MIB_TCP_STATE_TIME_WAIT || row.dwState == MIB_TCP_STATE_DELETE_TCB) continue;
+            if (std::ranges::contains(listener_ports, ntohs(static_cast<uint16_t>(row.dwLocalPort)))) return true;
+        }
+        return false;
+    };
+    auto ipv4 = active.operator()<MIB_TCPTABLE_OWNER_PID>(AF_INET);
+    if (!ipv4 || *ipv4) return ipv4;
+    return active.operator()<MIB_TCP6TABLE_OWNER_PID>(AF_INET6);
 }
 
 bool is_process_elevated() {
@@ -538,126 +714,71 @@ bool is_process_elevated() {
 }
 
 SystemProxyController::~SystemProxyController() {
-    if (active_) {
-        (void)disable_and_restore();
-    }
+    if (is_active()) (void)disable_and_restore_for_port(active_port_);
 }
 
-SystemProxyController::SystemProxyController(SystemProxyController&& other) noexcept
-    : original_snapshot_(std::move(other.original_snapshot_)),
-      active_(other.active_),
-      active_port_(other.active_port_) {
-    other.active_ = false;
-    other.active_port_ = 0;
-    other.original_snapshot_.reset();
-}
-
-SystemProxyController& SystemProxyController::operator=(SystemProxyController&& other) noexcept {
-    if (this != &other) {
-        if (active_) {
-            (void)disable_and_restore();
-        }
-        original_snapshot_ = std::move(other.original_snapshot_);
-        active_ = other.active_;
-        active_port_ = other.active_port_;
-        other.active_ = false;
-        other.active_port_ = 0;
-        other.original_snapshot_.reset();
-    }
-    return *this;
+uint16_t SystemProxyController::owned_port() {
+    const auto saved = read_proxy_snapshot();
+    if (!saved || !*saved) return 0;
+    const auto live = get_live_system_proxy();
+    if (!live || !live->enabled) return 0;
+    const auto port = loopback_proxy_port(live->server);
+    return (**saved).contains(port) ? port : 0;
 }
 
 std::expected<void, std::string> SystemProxyController::enable(uint16_t port, std::string_view bypass) {
-    if (port == 0) {
-        return std::unexpected("Invalid mixed proxy port: 0");
-    }
-    if (!active_ && !original_snapshot_) {
-        auto snap = get_live_system_proxy();
-        if (snap.enabled && is_loopback_proxy_server(snap.server, port)) {
-            snap.enabled = false;
-            snap.server.clear();
-            snap.bypass.clear();
-            snap.raw_flags &= ~static_cast<uint32_t>(PROXY_TYPE_PROXY);
-        }
-        original_snapshot_ = std::move(snap);
-    }
-    const std::string server = std::format("127.0.0.1:{}", port);
-    if (auto res = set_system_proxy(true, server, bypass); !res) {
-        return std::unexpected(res.error());
-    }
-    active_ = true;
-    active_port_ = port;
-    return {};
+    return apply(0, port, bypass);
 }
 
-std::expected<void, std::string> SystemProxyController::reassert(uint16_t port, std::string_view bypass) {
-    if (port == 0) {
-        return std::unexpected("Invalid mixed proxy port: 0");
-    }
-    if (!original_snapshot_) {
-        auto snap = get_live_system_proxy();
-        if (snap.enabled && is_loopback_proxy_server(snap.server, port)) {
-            snap.enabled = false;
-            snap.server.clear();
-            snap.bypass.clear();
-            snap.raw_flags &= ~static_cast<uint32_t>(PROXY_TYPE_PROXY);
-        }
-        original_snapshot_ = std::move(snap);
-    }
-    const auto live = get_live_system_proxy();
-    if (live.enabled && is_loopback_proxy_server(live.server, port)) {
-        (void)set_system_proxy(false, "", "");
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    const std::string server = std::format("127.0.0.1:{}", port);
-    if (auto res = set_system_proxy(true, server, bypass); !res) {
-        return std::unexpected(res.error());
-    }
-    active_ = true;
-    active_port_ = port;
-    return {};
+std::expected<void, std::string> SystemProxyController::reassert(
+    uint16_t previous_port, uint16_t port, std::string_view bypass) {
+    return apply(previous_port, port, bypass);
 }
 
-std::expected<void, std::string> SystemProxyController::disable_and_restore() {
-    return disable_and_restore_for_port(active_port_);
+std::expected<void, std::string> SystemProxyController::apply(
+    uint16_t previous_port, uint16_t port, std::string_view bypass) {
+    if (!port) return std::unexpected("Invalid mixed proxy port: 0");
+    auto guard = RuntimeLock::acquire();
+    if (!guard) return std::unexpected(guard.error());
+    auto live = get_live_system_proxy();
+    if (!live) return std::unexpected(live.error());
+    auto saved = read_proxy_snapshot();
+    if (!saved) return std::unexpected(saved.error());
+    const auto& lease = *saved;
+    const auto current = live->enabled ? loopback_proxy_port(live->server) : uint16_t{0};
+    const bool ours = lease && lease->contains(current);
+    if (previous_port && (!lease || !lease->contains(previous_port) || (ours && previous_port != current))) {
+        return std::unexpected("System proxy control was released");
+    }
+    if (lease && ((live->enabled && !ours) || uses_automatic_proxy(*live))) {
+        if (!ours) {
+            discard_proxy_snapshot();
+            disarm();
+        }
+        return std::unexpected("Another proxy is active. Its settings were left unchanged.");
+    }
+
+    if (!ours || current != port) {
+        ProxyLease next{ours ? current : uint16_t{0}, port, lease ? lease->original : *live};
+        if (is_loopback_proxy_server(next.original.server, port)) remove_manual_proxy(next.original);
+        if (auto written = save_proxy_snapshot(next); !written) return written;
+    }
+
+    const SystemProxySnapshot target{
+        true, std::format("127.0.0.1:{}", port), std::string(bypass), {}, PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY};
+    if (auto written = write_system_proxy(target); !written) {
+        if (!lease) discard_proxy_snapshot();
+        return written;
+    }
+    active_port_ = port;
+    return {};
 }
 
 std::expected<void, std::string> SystemProxyController::disable_and_restore_for_port(uint16_t port_hint) {
-    const uint16_t port = (active_port_ != 0) ? active_port_ : port_hint;
-    if (!active_ && !original_snapshot_) {
-        (void)clear_stale_loopback_proxy(port);
-        return {};
-    }
-    std::expected<void, std::string> res;
-    if (original_snapshot_) {
-        auto snap = std::move(*original_snapshot_);
-        original_snapshot_.reset();
-        if (snap.enabled && is_loopback_proxy_server(snap.server, port)) {
-            res = set_system_proxy(false, "", "");
-        } else {
-            res = restore_system_proxy(snap);
-        }
-    } else {
-        res = set_system_proxy(false, "", "");
-    }
-    active_ = false;
-    active_port_ = 0;
-    return res;
-}
-
-bool SystemProxyController::reconcile_external_state(uint16_t port) {
-    if (port == 0) return false;
-    const auto snap = get_live_system_proxy();
-    const bool points_to_us = snap.enabled && is_loopback_proxy_server(snap.server, port);
-    if (points_to_us == active_) return false;
-    active_ = points_to_us;
-    if (points_to_us) {
-        active_port_ = port;
-    } else {
-        active_port_ = 0;
-        original_snapshot_.reset();
-    }
-    return true;
+    const auto result = restore_proxy(port_hint, false);
+    if (!result) return std::unexpected(result.error());
+    disarm();
+    return {};
 }
 
 // ============================================================================
@@ -665,19 +786,32 @@ bool SystemProxyController::reconcile_external_state(uint16_t port) {
 // ============================================================================
 
 std::filesystem::path service_token_path() {
-    wchar_t buf[MAX_PATH]{};
-    const DWORD n = GetEnvironmentVariableW(L"ProgramData", buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        return std::filesystem::path(buf) / L"cclash" / L"service.token";
-    }
-    std::error_code ec;
-    return std::filesystem::temp_directory_path(ec) / L"cclash" / L"service.token";
+    // Keep the credential in the installing user's profile even for portable installations.
+    auto identity = cclash_app_identity();
+    identity.portable_marker.clear();
+    return cbase::resolve_app_data_dir(identity) / L"service.token";
 }
 
 std::expected<void, std::string> run_service_ipc_server(
     std::shared_ptr<std::atomic<bool>> stop_flag,
     ServiceCoreCallbacks callbacks) {
-    return run_service_ipc_server_on(kServiceIpcAddr, service_token_path(), std::move(stop_flag), std::move(callbacks));
+    const auto owner = cbase::registry_read_string(cbase::RegistryHive::LocalMachine, kServiceParameters, "Owner");
+    if (!owner) return std::unexpected("Missing service registration");
+    const auto config = json::parse(*owner);
+    if (!config) return std::unexpected(config.error());
+    const auto token = cbase::path_from_utf8(config->at_or_null("token").as_string());
+    const auto home = cbase::path_from_utf8(config->at_or_null("data").as_string());
+    const auto core = current_executable_path().parent_path() / L"resources" / L"core" / L"mihomo.exe";
+    if (!home.is_absolute() || !token.is_absolute()) return std::unexpected("Invalid service registration");
+    auto start = std::move(callbacks.start_core);
+    callbacks.start_core = [core, home, start = std::move(start)](
+        const auto& exe, const auto& dir, auto&&... args) -> std::expected<domain::KernelRunningInfo, std::string> {
+        if (exe != core || dir != home) {
+            return std::unexpected("The TUN service requires the installed core and its registered data directory");
+        }
+        return start(core, home, std::forward<decltype(args)>(args)...);
+    };
+    return run_service_ipc_server_on(kServiceIpcAddr, token, std::move(stop_flag), std::move(callbacks));
 }
 
 std::expected<void, std::string> run_service_ipc_server_on(
@@ -686,49 +820,22 @@ std::expected<void, std::string> run_service_ipc_server_on(
     std::shared_ptr<std::atomic<bool>> stop_flag,
     ServiceCoreCallbacks callbacks) {
     WSADATA wsa{};
-    WSAStartup(MAKEWORD(2, 2), &wsa);
-
-    const std::string token = generate_service_token();
-    if (auto wr = write_atomic_string(token_path, token); !wr) {
-        return std::unexpected(std::format("Write service token: {}", wr.error()));
-    }
-    // Grant SYSTEM & Administrators Full Access and Authenticated Users Read on service.token
-    // so non-elevated GUI processes can always authenticate against the TUN service IPC.
-    if (is_process_elevated()) {
-        PSECURITY_DESCRIPTOR sd = nullptr;
-        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;AU)",
-                SDDL_REVISION_1,
-                &sd,
-                nullptr) && sd) {
-            BOOL dacl_present = FALSE;
-            BOOL dacl_defaulted = FALSE;
-            PACL dacl = nullptr;
-            if (GetSecurityDescriptorDacl(sd, &dacl_present, &dacl, &dacl_defaulted) &&
-                dacl_present && dacl) {
-                std::wstring path_w = token_path.wstring();
-                (void)SetNamedSecurityInfoW(
-                    path_w.data(),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    nullptr,
-                    nullptr,
-                    dacl,
-                    nullptr);
-            }
-            LocalFree(sd);
-        }
-    }
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return std::unexpected("Initialize Winsock failed");
+    struct WinsockGuard {
+        ~WinsockGuard() { WSACleanup(); }
+    } guard;
+    const auto token = generate_service_token();
+    if (!token) return std::unexpected(token.error());
 
     const auto colon = bind_addr.rfind(':');
-    if (colon == std::string_view::npos) {
+    if (colon == std::string_view::npos || bind_addr.substr(0, colon) != "127.0.0.1") {
         return std::unexpected("Invalid service IPC bind address");
     }
-    const std::string host(bind_addr.substr(0, colon));
     uint16_t port = 0;
-    try {
-        port = static_cast<uint16_t>(std::stoul(std::string(bind_addr.substr(colon + 1))));
-    } catch (...) {
+    const auto number = bind_addr.substr(colon + 1);
+    const auto end = number.data() + number.size();
+    const auto parsed = std::from_chars(number.data(), end, port);
+    if (!port || parsed.ec != std::errc{} || parsed.ptr != end) {
         return std::unexpected("Invalid service IPC port");
     }
 
@@ -736,41 +843,54 @@ std::expected<void, std::string> run_service_ipc_server_on(
     if (listen_sock == INVALID_SOCKET) {
         return std::unexpected("Create service IPC socket failed");
     }
-    int reuse = 1;
-    setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
-
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
-    inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
-    if (bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+    const int exclusive = 1;
+    if (setsockopt(listen_sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                   reinterpret_cast<const char*>(&exclusive), sizeof(exclusive)) != 0 ||
+        bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
         listen(listen_sock, SOMAXCONN) != 0) {
         const int err = WSAGetLastError();
         closesocket(listen_sock);
         return std::unexpected(std::format("Bind/listen service IPC failed (WSA {})", err));
     }
+    if (auto wr = write_atomic_string(token_path, *token); !wr) {
+        closesocket(listen_sock);
+        return std::unexpected(std::format("Write service token: {}", wr.error()));
+    }
 
     std::optional<domain::KernelRunningInfo> running_info;
+    ProcessHandle owner;
 
-    while (!stop_flag || !stop_flag->load(std::memory_order_acquire)) {
+    for (;;) {
         WSAPOLLFD pfd{};
         pfd.fd = listen_sock;
         pfd.events = POLLRDNORM;
         const int pr = WSAPoll(&pfd, 1, 60);
+        if (pr == SOCKET_ERROR || (stop_flag && stop_flag->load(std::memory_order_acquire))) break;
+        // Reap a departed owner before answering a new desktop's first
+        // health or start request, even if it arrived during WSAPoll.
+        if (owner && WaitForSingleObject(owner.get(), 0) == WAIT_OBJECT_0) {
+            if (callbacks.stop_core) callbacks.stop_core();
+            running_info.reset();
+            owner.reset();
+        }
         if (pr > 0 && (pfd.revents & POLLRDNORM)) {
             SOCKET client = accept(listen_sock, nullptr, nullptr);
             if (client != INVALID_SOCKET) {
-                handle_ipc_connection(client, token, callbacks, running_info);
+                handle_ipc_connection(client, *token, callbacks, running_info, owner);
                 closesocket(client);
             }
         }
     }
 
-    closesocket(listen_sock);
     if (callbacks.stop_core) callbacks.stop_core();
     std::error_code ec;
     std::filesystem::remove(token_path, ec);
+    closesocket(listen_sock);
     return {};
 }
 
@@ -788,6 +908,7 @@ std::optional<ServiceHealth> client_probe_service_on(
     req.method = "GET";
     req.url = std::format("http://{}/health", addr);
     req.proxy_kind = HttpProxyKind::BypassProxy;
+    req.max_redirects = 0;
     req.timeout_ms = 500;
     req.headers.emplace_back("Authorization", std::format("Bearer {}", *token));
 
@@ -838,11 +959,14 @@ std::expected<domain::KernelRunningInfo, std::string> client_service_start_core_
         extra_arr.push_back(json::to_json(src));
     }
 
+    domain::AppSettings core_settings;
+    static_cast<domain::KernelSettings&>(core_settings) = settings;
     const json::Value body = json::Value::object({
+        {"owner_pid", GetCurrentProcessId()},
         {"core_exe", wide_to_utf8(core_exe.wstring())},
         {"data_dir", wide_to_utf8(data_dir.wstring())},
         {"profile_yaml", std::string(profile_yaml)},
-        {"settings", json::to_json(settings)},
+        {"settings", json::to_json(core_settings)},
         {"extra_sources", std::move(extra_arr)},
         {"primary_health_unusable", primary_health_unusable},
     });
@@ -851,7 +975,8 @@ std::expected<domain::KernelRunningInfo, std::string> client_service_start_core_
     req.method = "POST";
     req.url = std::format("http://{}/start", addr);
     req.proxy_kind = HttpProxyKind::BypassProxy;
-    req.timeout_ms = 12000;
+    req.max_redirects = 0;
+    req.timeout_ms = 15000;
     req.body = body.dump();
     req.headers.emplace_back("Authorization", std::format("Bearer {}", *token));
     req.headers.emplace_back("Content-Type", "application/json");
@@ -860,7 +985,7 @@ std::expected<domain::KernelRunningInfo, std::string> client_service_start_core_
     if (!resp) return std::unexpected(std::format("Service IPC /start failed: {}", resp.error().message));
     auto parsed = json::parse(resp->body);
     if (!parsed) return std::unexpected(std::format("Parse service IPC response: {}", parsed.error()));
-    if (parsed->at_or_null("ok").as_bool(false)) {
+    if (resp->status_code == 200 && parsed->at_or_null("ok").as_bool(false)) {
         if (auto info = json::kernel_running_info_from_json(parsed->at_or_null("data"))) {
             return *info;
         }
@@ -868,13 +993,14 @@ std::expected<domain::KernelRunningInfo, std::string> client_service_start_core_
     return std::unexpected(parsed->at_or_null("error").as_string("Service failed to start core"));
 }
 
-std::expected<void, std::string> client_service_stop_core() {
-    return client_service_stop_core_on(kServiceIpcAddr, service_token_path());
+std::expected<void, std::string> client_service_stop_core(uint32_t expected_pid) {
+    return client_service_stop_core_on(kServiceIpcAddr, service_token_path(), expected_pid);
 }
 
 std::expected<void, std::string> client_service_stop_core_on(
     std::string_view addr,
-    const std::filesystem::path& token_path) {
+    const std::filesystem::path& token_path,
+    uint32_t expected_pid) {
     auto token = read_service_token(token_path);
     if (!token) return std::unexpected("TUN service token not found");
 
@@ -882,11 +1008,19 @@ std::expected<void, std::string> client_service_stop_core_on(
     req.method = "POST";
     req.url = std::format("http://{}/stop", addr);
     req.proxy_kind = HttpProxyKind::BypassProxy;
+    req.max_redirects = 0;
     req.timeout_ms = 2500;
+    req.body = json::Value::object({{"expected_pid", expected_pid}}).dump();
+    req.headers.emplace_back("Content-Type", "application/json");
     req.headers.emplace_back("Authorization", std::format("Bearer {}", *token));
 
     auto resp = http_request(req);
     if (!resp) return std::unexpected(std::format("Service IPC /stop failed: {}", resp.error().message));
+    auto parsed = json::parse(resp->body);
+    if (!parsed) return std::unexpected(std::format("Parse service IPC response: {}", parsed.error()));
+    if (resp->status_code != 200 || !parsed->at_or_null("ok").as_bool(false)) {
+        return std::unexpected(parsed->at_or_null("error").as_string("Service failed to stop core"));
+    }
     return {};
 }
 
@@ -922,8 +1056,21 @@ std::expected<void, std::string> install_and_start_tun_service(const std::filesy
     SC_HANDLE svc = OpenServiceW(scm, name.c_str(),
                                  SERVICE_ALL_ACCESS | SERVICE_CHANGE_CONFIG | SERVICE_START | SERVICE_QUERY_STATUS);
     if (svc) {
-        ChangeServiceConfigW(svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
-                             bin_cmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, display.c_str());
+        // Replacing registration while the previous owner is still online
+        // would make SCM's next launch use a different directory and token.
+        SERVICE_STATUS running{};
+        if (!QueryServiceStatus(svc, &running) || running.dwCurrentState != SERVICE_STOPPED) {
+            CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+            return std::unexpected("The existing TUN service must stop before changing registration");
+        }
+        if (!ChangeServiceConfigW(svc, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
+                                  bin_cmd.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr, display.c_str())) {
+            const auto error = GetLastError();
+            CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+            return std::unexpected(std::format("ChangeServiceConfigW failed (Win32 error {})", error));
+        }
     } else {
         svc = CreateServiceW(scm, name.c_str(), display.c_str(), SERVICE_ALL_ACCESS,
                              SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
@@ -935,6 +1082,16 @@ std::expected<void, std::string> install_and_start_tun_service(const std::filesy
         return std::unexpected(std::format("CreateServiceW failed (Win32 error {})", err));
     }
 
+    const auto owner = json::Value::object({
+        {"token", cbase::path_to_utf8(service_token_path())},
+        {"data", cbase::path_to_utf8(default_data_dir())},
+    }).dump();
+    if (auto bound = cbase::registry_write_string(cbase::RegistryHive::LocalMachine,
+                                                  kServiceParameters, "Owner", owner); !bound) {
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        return bound;
+    }
     SERVICE_STATUS st{};
     QueryServiceStatus(svc, &st);
     if (st.dwCurrentState != SERVICE_RUNNING) {

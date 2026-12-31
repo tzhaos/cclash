@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,26 +11,10 @@
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
-#include <yyjson.h>
 
 #include "cclash/domain/types.hpp"
 
 namespace cclash::infra::json {
-
-struct YyDocDeleter {
-    void operator()(yyjson_doc* doc) const noexcept {
-        if (doc) yyjson_doc_free(doc);
-    }
-};
-
-struct YyMutDocDeleter {
-    void operator()(yyjson_mut_doc* doc) const noexcept {
-        if (doc) yyjson_mut_doc_free(doc);
-    }
-};
-
-using YyDocPtr = std::unique_ptr<yyjson_doc, YyDocDeleter>;
-using YyMutDocPtr = std::unique_ptr<yyjson_mut_doc, YyMutDocDeleter>;
 
 class Value {
 public:

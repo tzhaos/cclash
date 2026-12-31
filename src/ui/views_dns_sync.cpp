@@ -1,13 +1,11 @@
 #include "cclash/domain/text.hpp"
 #include "cclash/domain/i18n.hpp"
-#include "cclash/engine/control_ops.hpp"
 #include "cclash/ui/workbench_state.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -25,13 +23,6 @@ using cclash::i18n::is_zh;
 using cclash::i18n::tr;
 
 namespace {
-
-std::string infer_dns_protocol(std::string_view raw) {
-    const auto trimmed = domain::trim_sv(raw);
-    if (trimmed.size() >= 8 && domain::iequals(trimmed.substr(0, 8), "https://")) return "DoH";
-    if (trimmed.size() >= 6 && domain::iequals(trimmed.substr(0, 6), "tls://")) return "DoT";
-    return "UDP";
-}
 
 std::string infer_dns_name(std::string_view raw) {
     std::string_view s = domain::trim_sv(raw);
@@ -381,13 +372,12 @@ cgui::AnyElement render_dns_view(
                                if (!input_ent.valid()) return;
                                const std::string raw = std::string{domain::trim_sv(input_ent.read(a).value())};
                                if (raw.empty()) return;
-                               const std::string proto = infer_dns_protocol(raw);
                                const std::string name = infer_dns_name(raw);
                                input_ent.update(a, [](InputState& s, Context<InputState>& cx) {
                                    s.set_value("");
                                    cx.notify();
                                });
-                               if (cb) cb(is_domestic, name, raw, proto);
+                               if (cb) cb(is_domestic, name, raw, {});
                                w.refresh();
                            })
                            .child(text(tr("添加")).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap())));
@@ -528,8 +518,6 @@ cgui::AnyElement render_dns_view(
                                              })
                                              .child(text(tr("添加")).size(px(11.5f)).weight(FontWeight::SemiBold).color(p.accent).no_wrap()))));
 
-    const std::string kernel_ver = vm.settings.kernel_version.empty() ? std::string("Mihomo v1.19.36") : vm.settings.kernel_version;
-    const std::string footer_ver = std::format("cclash v{} · {}", engine::kAppVersion, kernel_ver);
     (void)app;
     return into_any_element(
         div()
@@ -546,15 +534,7 @@ cgui::AnyElement render_dns_view(
             .child(std::move(top_bar))
             .child(std::move(pools_row))
             .child(std::move(fakeip_card))
-            .child(div()
-                       .flex()
-                       .flex_row()
-                       .items_center()
-                       .gap(px(7.0f))
-                       .pt(px(6.0f))
-                       .pb(px(18.0f))
-                       .child(render_icon(UiIcon::Logs, p.muted, 13.0f))
-                       .child(text(footer_ver).size(px(12.0f)).color(p.muted).no_wrap())));
+            .child(version_footer(vm.settings, p).pb(px(18.0f))));
 }
 
 // ============================================================================
@@ -572,9 +552,7 @@ cgui::AnyElement render_sync_view(
     using namespace cgui;
     using namespace cgui::kit;
 
-    sync_port_and_url_focus_commit(handles, cbs, window, app);
     (void)rl;
-    (void)app;
 
     const auto& sp = vm.sync_page;
     const Hsla dot_col = animate_color(
@@ -1027,17 +1005,7 @@ cgui::AnyElement render_sync_view(
         }
     }
 
-    const std::string kernel_ver = vm.settings.kernel_version.empty() ? std::string("Mihomo v1.19.36") : vm.settings.kernel_version;
-    const std::string footer_ver = std::format("cclash v{} · {}", engine::kAppVersion, kernel_ver);
-    col.child(
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(7.0f))
-            .pt(px(6.0f))
-            .child(render_icon(UiIcon::Logs, p.muted, 13.0f))
-            .child(text(footer_ver).size(px(12.0f)).color(p.muted).no_wrap()));
+    col.child(version_footer(vm.settings, p));
 
     return into_any_element(
         div()

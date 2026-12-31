@@ -51,6 +51,23 @@ inline constexpr std::string_view kSingleInstancePipe = R"(\\.\pipe\cclash_singl
 [[nodiscard]] std::expected<std::string, std::string> read_text_file(
     const std::filesystem::path& path);
 
+// Serializes a desktop/CLI runtime change, including WinINet and the restore point.
+class RuntimeLock {
+public:
+    [[nodiscard]] static std::expected<RuntimeLock, std::string> acquire(const std::atomic<bool>* cancelled = nullptr);
+
+private:
+#ifdef _WIN32
+    struct Release {
+        void operator()(void* mutex) const noexcept;
+    };
+    explicit RuntimeLock(void* mutex) : mutex_(mutex) {}
+    std::unique_ptr<void, Release> mutex_;
+#else
+    RuntimeLock() = default;
+#endif
+};
+
 // WinINet system proxy fuse
 struct SystemProxySnapshot {
     bool enabled = false;
@@ -62,17 +79,15 @@ struct SystemProxySnapshot {
     [[nodiscard]] bool operator==(const SystemProxySnapshot&) const = default;
 };
 
-[[nodiscard]] SystemProxySnapshot get_live_system_proxy();
-[[nodiscard]] std::expected<void, std::string> set_system_proxy(
-    bool enabled,
-    std::string_view server,
-    std::string_view bypass);
-[[nodiscard]] std::expected<void, std::string> restore_system_proxy(
-    const SystemProxySnapshot& snapshot);
+[[nodiscard]] std::expected<SystemProxySnapshot, std::string> get_live_system_proxy();
 
 [[nodiscard]] bool is_loopback_proxy_server(std::string_view server, uint16_t port);
 [[nodiscard]] std::expected<bool, std::string> clear_stale_loopback_proxy(uint16_t port);
 [[nodiscard]] bool wait_for_local_port(uint16_t port, std::chrono::milliseconds timeout);
+#ifdef _WIN32
+[[nodiscard]] std::expected<bool, std::string> has_proxy_clients(
+    uint32_t pid, std::span<const uint16_t> listener_ports);
+#endif
 [[nodiscard]] bool is_process_elevated();
 
 class SystemProxyController {
@@ -81,29 +96,22 @@ public:
     ~SystemProxyController();
     SystemProxyController(const SystemProxyController&) = delete;
     SystemProxyController& operator=(const SystemProxyController&) = delete;
-    SystemProxyController(SystemProxyController&& other) noexcept;
-    SystemProxyController& operator=(SystemProxyController&& other) noexcept;
-
-    [[nodiscard]] bool is_active() const noexcept { return active_; }
-    [[nodiscard]] uint16_t active_port() const noexcept { return active_port_; }
-    [[nodiscard]] const std::optional<SystemProxySnapshot>& original_snapshot() const noexcept {
-        return original_snapshot_;
-    }
+    [[nodiscard]] bool is_active() const noexcept { return active_port_ != 0; }
+    [[nodiscard]] static uint16_t owned_port();
+    [[nodiscard]] static bool owns_port(uint16_t port) { return port && owned_port() == port; }
 
     [[nodiscard]] std::expected<void, std::string> enable(uint16_t port, std::string_view bypass);
-    [[nodiscard]] std::expected<void, std::string> reassert(uint16_t port, std::string_view bypass);
-    [[nodiscard]] std::expected<void, std::string> disable_and_restore();
+    [[nodiscard]] std::expected<void, std::string> reassert(
+        uint16_t previous_port, uint16_t port, std::string_view bypass);
     [[nodiscard]] std::expected<void, std::string> disable_and_restore_for_port(uint16_t port_hint);
-    [[nodiscard]] bool reconcile_external_state(uint16_t port);
 
     // Disarms RAII restore on destruction (used by one-shot CLI `proxy on`).
-    void disarm() noexcept { active_ = false; }
-
-    [[nodiscard]] static bool is_elevated() { return is_process_elevated(); }
+    void disarm() noexcept { active_port_ = 0; }
 
 private:
-    std::optional<SystemProxySnapshot> original_snapshot_;
-    bool active_ = false;
+#ifdef _WIN32
+    std::expected<void, std::string> apply(uint16_t previous_port, uint16_t port, std::string_view bypass);
+#endif
     uint16_t active_port_ = 0;
 };
 
@@ -164,10 +172,11 @@ struct ServiceCoreCallbacks {
     std::span<const domain::SubscriptionSource> extra_sources = {},
     bool primary_health_unusable = false);
 
-[[nodiscard]] std::expected<void, std::string> client_service_stop_core();
+[[nodiscard]] std::expected<void, std::string> client_service_stop_core(uint32_t expected_pid = 0);
 [[nodiscard]] std::expected<void, std::string> client_service_stop_core_on(
     std::string_view addr,
-    const std::filesystem::path& token_path);
+    const std::filesystem::path& token_path,
+    uint32_t expected_pid = 0);
 
 [[nodiscard]] domain::TunServiceStatus query_tun_service_status();
 [[nodiscard]] std::expected<void, std::string> install_and_start_tun_service(

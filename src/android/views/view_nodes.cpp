@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,7 +13,7 @@
 
 #include "cclash/domain/i18n.hpp"
 #include "cclash/domain/text.hpp"
-#include "cclash/ui/workbench_state.hpp"
+#include "cclash/ui/node_list.hpp"
 #include "host/android_host_actions.hpp"
 
 import std;
@@ -62,11 +63,6 @@ AnyElement make_flag_box(std::string_view code, const ui::UiPalette& p, float w 
     return into_any_element(std::move(box));
 }
 
-bool is_node_testing(const std::vector<std::string>& testing, std::string_view name) noexcept {
-    return std::any_of(testing.begin(), testing.end(), [name](const std::string& s) { return s == name; });
-}
-
-// Track #6 (Staggered Reveal + FLIP Reorder + Color Morph) & Track #7 (Testing Pulse + Latency Reveal)
 AnyElement build_node_card(
     const ui::UiNodeCard& node,
     std::size_t idx,
@@ -102,7 +98,7 @@ AnyElement build_node_card(
     auto card = div().id("node_card", nid)
                     .animate_bounds(std::chrono::milliseconds{180})
                     .flex().flex_row().items_center().justify_between().gap(px(12.0f)).w_full()
-                    .px(px(14.0f)).py(px(13.0f)).rounded(px(16.0f))
+                    .px(px(14.0f)).py(px(10.0f)).rounded(px(14.0f))
                     .bg(card_bg).border_1().border_color(card_bd)
                     .paint_offset({px(0.0f), px(10.0f * (1.0f - enter_p))})
                     .opacity(enter_p)
@@ -112,10 +108,8 @@ AnyElement build_node_card(
                         if (cb) cb(grp, nm);
                     });
 
-    auto left = div().flex().flex_row().items_start().gap(px(12.0f)).flex_1().min_w_0();
-    auto flag_wrap = div().pt(px(2.0f)).flex_shrink_0();
-    flag_wrap.child(make_flag_box(node.region_code, p, 24.0f, 17.0f));
-    left.child(std::move(flag_wrap));
+    auto left = div().flex().flex_row().items_center().gap(px(12.0f)).flex_1().min_w_0();
+    left.child(make_flag_box(node.region_code, p));
 
     auto info = div().flex().flex_col().flex_1().min_w_0().gap(px(6.0f));
     info.child(text(title).size(px(14.5f)).weight(FontWeight::Bold)
@@ -127,12 +121,8 @@ AnyElement build_node_card(
         if (const auto dot_pos = proto.find(" · "); dot_pos != std::string_view::npos) {
             proto = proto.substr(0, dot_pos);
         }
-        auto proto_pill = div().px(px(8.0f)).py(px(2.0f)).rounded(px(6.0f))
-                              .bg(node.selected ? p.card.with_alpha(0.7f) : p.subtle)
-                              .border_1().border_color(node.selected ? p.accent_border : hsla(0, 0, 0, 0));
-        proto_pill.child(text(std::string{proto}).size(px(10.5f)).weight(FontWeight::SemiBold)
-                             .color(node.selected ? p.accent : p.text_secondary).no_wrap());
-        meta_row.child(std::move(proto_pill));
+        meta_row.child(text(std::string{proto}).font_family(p.font_mono).size(px(10.5f))
+                           .color(p.text_secondary).no_wrap());
     }
     if (node.is_backup_sub) {
         meta_row.child(ui_widgets::status_badge(tr("备用"), p.warn_bg, p.warn, p.warning_border));
@@ -141,8 +131,8 @@ AnyElement build_node_card(
     left.child(std::move(info));
     card.child(std::move(left));
 
-    // Right side: latency (animated color + pulse while testing) + blue check circle when selected
     auto right = div().flex().flex_row().items_center().gap(px(10.0f)).flex_shrink_0();
+    if (node.selected) right.child(ui::render_icon(ui::UiIcon::Check, p.accent, 14.0f));
     const std::string delay_lbl = testing ? std::string{tr("测速中")} : format_delay_text(node.delay_ms);
     const Hsla target_lat_fg = testing ? p.accent : latency_color(node.delay_ms, p);
     const Hsla lat_fg = ctx.window
@@ -168,13 +158,6 @@ AnyElement build_node_card(
             }));
     } else {
         right.child(std::move(delay_btn));
-    }
-
-    if (node.selected) {
-        auto chk = div().flex().items_center().justify_center()
-                       .w(px(24.0f)).h(px(24.0f)).rounded(px(12.0f)).bg(p.accent).flex_shrink_0();
-        chk.child(ui::render_icon(ui::UiIcon::Check, p.on_accent, 13.0f));
-        right.child(std::move(chk));
     }
 
     card.child(std::move(right));
@@ -215,15 +198,14 @@ AnyElement build_speedtest_fab(
                     const float r = std::min(b.size.width.value, b.size.height.value) * 0.40f;
                     const float start_ang = delta * 2.0f * std::numbers::pi_v<float>;
                     const float sweep = 4.4f; // ~250 deg
-                    constexpr int kSegs = 20;
-                    std::vector<Point<Pixels>> pts;
-                    pts.reserve(kSegs + 1);
-                    for (int i = 0; i <= kSegs; ++i) {
+                    constexpr std::size_t kSegs = 20;
+                    std::array<Point<Pixels>, kSegs + 1> pts{};
+                    for (std::size_t i = 0; i <= kSegs; ++i) {
                         const float ang = start_ang + sweep * (static_cast<float>(i) / static_cast<float>(kSegs));
-                        pts.push_back({
+                        pts[i] = {
                             px(ctr.x.value + std::cos(ang) * r),
                             px(ctr.y.value + std::sin(ang) * r),
-                        });
+                        };
                     }
                     paint.stroke_polyline(pts, px(2.2f), fg);
                 });
@@ -259,54 +241,28 @@ AnyElement render_nodes_tab(
     }
     if (!active_grp && !vm.groups.empty()) active_grp = &vm.groups.front();
 
-    std::vector<const ui::UiNodeCard*> visible_nodes;
-    if (active_grp) {
-        visible_nodes.reserve(active_grp->nodes.size());
-        for (const auto& n : active_grp->nodes) {
-            if (!vm.region_filter.empty() && !domain::iequals(n.region_code, vm.region_filter)) continue;
-            if (vm.hide_timeout_nodes && n.delay_ms < 0) continue;
-            if (!vm.nodes_search.empty()) {
-                const bool m = domain::icontains(n.display_name, vm.nodes_search) ||
-                               domain::icontains(n.name, vm.nodes_search) ||
-                               domain::icontains(n.region_code, vm.nodes_search) ||
-                               domain::icontains(n.protocol, vm.nodes_search);
-                if (!m) continue;
-            }
-            visible_nodes.push_back(&n);
-        }
-    }
+    const auto visible_nodes = active_grp ? ui::visible_nodes(active_grp->nodes, vm, vm.nodes_search)
+                                          : std::vector<const ui::UiNodeCard*>{};
+    const bool lock_on = vm.settings.region_lock_scope != domain::RegionLockScope::Off &&
+                         !vm.settings.primary_locked_region.empty();
+    const bool filter_active = !vm.nodes_search.empty() || !vm.region_filter.empty() || vm.hide_timeout_nodes ||
+                               lock_on || vm.sort_mode != domain::SortMode::Latency;
 
-    const std::string locked_reg = !vm.settings.primary_locked_region.empty()
-                                       ? vm.settings.primary_locked_region
-                                       : vm.settings.sticky_target_region;
-    const bool lock_on = (vm.settings.region_lock_scope != domain::RegionLockScope::Off && !locked_reg.empty());
-    const bool filter_active = !vm.nodes_search.empty() || !vm.region_filter.empty() || vm.hide_timeout_nodes || lock_on;
-
-    const std::string cnt_str = active_grp
-        ? (visible_nodes.size() == active_grp->nodes.size()
-               ? std::to_string(active_grp->nodes.size())
-               : (std::to_string(visible_nodes.size()) + "/" + std::to_string(active_grp->nodes.size())))
-        : std::string{"0"};
-
-    auto count_pill = div().px(px(9.0f)).py(px(3.0f)).rounded(px(999.0f))
-                          .bg(p.subtle).flex_shrink_0();
-    count_pill.child(text(cnt_str).size(px(12.0f)).weight(FontWeight::SemiBold).color(p.text_secondary).no_wrap());
-
-    // Top-right circular Filter icon button with active dot (Artboard 04)
     auto filter_btn = div().id("nodes_filter_btn").relative()
                           .flex().items_center().justify_center()
                           .w(px(36.0f)).h(px(36.0f)).rounded(px(18.0f))
                           .bg(p.card).border_1().border_color(filter_active ? p.accent_border : p.card_border)
                           .flex_shrink_0()
                           .active([&p](StyleRefinement& s) { s.bg(p.subtle); })
-                          .on_click([&ctx, &vm, locked_reg, lock_on](const ClickEvent&, Window&, App&) {
+                          .on_click([&ctx, &vm](const ClickEvent&, Window&, App&) {
                               NodesFilterSheet sheet;
                               sheet.search = vm.nodes_search;
                               sheet.region = vm.region_filter;
                               sheet.sort_mode = vm.sort_mode;
                               sheet.hide_timeout = vm.hide_timeout_nodes;
-                              sheet.locked_region = locked_reg;
-                              sheet.lock_region_enabled = lock_on;
+                              if (vm.settings.region_lock_scope != domain::RegionLockScope::Off) {
+                                  sheet.locked_region = vm.settings.primary_locked_region;
+                              }
                               sheet.strict_block =
                                   (vm.settings.region_lock_exhausted == domain::RegionLockExhaustedPolicy::StrictBlock);
                               ctx.router.open_sheet(std::move(sheet));
@@ -320,9 +276,7 @@ AnyElement render_nodes_tab(
 
     auto header = ui_widgets::tab_header(
         tr("节点"), p, ctx.safe_top,
-        into_any_element(std::move(filter_btn)),
-        false,
-        into_any_element(std::move(count_pill)));
+        into_any_element(std::move(filter_btn)), false);
 
     auto page = div().relative().flex().flex_col().size_full().overflow_hidden().bg(p.canvas);
     page.child(std::move(header));
@@ -444,7 +398,7 @@ AnyElement render_nodes_tab(
             const auto& n = *visible_nodes[i];
             inner.child(build_node_card(
                 n, i, reveal_key, active_grp->name,
-                is_node_testing(vm.testing_nodes, n.name), p, ctx,
+                vm.testing_nodes.contains(n.name), p, ctx,
                 cbs.on_select_node, cbs.on_test_single_node));
         }
     }
@@ -452,15 +406,9 @@ AnyElement render_nodes_tab(
     list.child(std::move(inner));
     page.child(std::move(list));
 
-    // Single floating bottom-right Speedtest Pill FAB (ZERO bottom dock!)
-    if (active_grp) {
-        const std::string grp_for_test = active_grp->name;
-        page.child(build_speedtest_fab(
-            vm.speedtest_running, p,
-            [grp_for_test, on_grp = cbs.on_test_group_latency, on_all = cbs.on_test_all_groups]() {
-                if (!grp_for_test.empty() && on_grp) on_grp(grp_for_test);
-                else if (on_all) on_all();
-            }));
+    if (!visible_nodes.empty()) {
+        page.child(build_speedtest_fab(vm.speedtest_running, p,
+            active_grp->name.empty() ? cbs.on_test_all_groups : cbs.on_test_active_view));
     }
 
     return into_any_element(std::move(page));

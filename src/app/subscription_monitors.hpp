@@ -13,9 +13,11 @@
 #include <ankerl/unordered_dense.h>
 
 #include "cclash/domain/types.hpp"
-#include "cclash/engine/webdav_sync.hpp"
+#include "cclash/engine/profile_manager.hpp"
 
 namespace cclash::app {
+
+enum class WebDavOperation { Push, Pull, Check, Scheduled };
 
 struct MonitorSnapshot {
     std::filesystem::path data_dir;
@@ -25,26 +27,22 @@ struct MonitorSnapshot {
     bool core_running = false;
     bool isolated = false;
     bool system_proxy_active = false;
+    std::uint16_t active_port = 0;
+};
+
+struct ProfileActivation {
+    std::string id;
+    std::string alert_title;
+    std::string alert_message;
 };
 
 struct MonitorHostHooks {
     std::function<MonitorSnapshot()> get_snapshot;
-    std::function<void(
-        std::string profile_id,
-        std::optional<domain::SubscriptionUserInfo> userinfo,
-        domain::ProfileHealthStatus health,
-        std::optional<std::string> remote_error)>
-        on_profile_health_updated;
-    std::function<void(std::string target_profile_id, std::string alert_title, std::string alert_message)>
-        on_trigger_auto_failover;
+    std::function<void(std::string, std::vector<engine::ProfileHealthUpdate>)> on_health_sweep;
     std::function<void(std::string title, std::string message, bool is_error)>
         on_notify_tray_alert;
-    std::function<void(std::string profile_id)>
-        on_scheduled_refresh_profile;
-    std::function<void(engine::WebDavRemoteMeta meta)>
-        on_webdav_auto_pushed;
-    std::function<void(engine::WebDavPullResult pulled)>
-        on_webdav_auto_pulled;
+    std::function<void(std::vector<std::string> ids)> on_scheduled_refresh;
+    std::function<void(WebDavOperation)> on_webdav;
     std::function<void()> on_scheduled_geodata_update;
     std::function<void()> on_scheduled_app_update_check;
     std::function<bool(uint16_t mixed_port)> is_system_proxy_drifted;
@@ -64,15 +62,16 @@ public:
 
     void notify_system_resume();
     void notify_proxy_failure();
+    void notify_scheduled_jobs(bool refresh, bool sync);
     void notify_config_mutated();
     void reset_failover_history();
+    std::optional<std::string> select_backup(const MonitorSnapshot& snap, const engine::ProfileHealthUpdate& active);
+    void report_health(const engine::ProfileHealthUpdate& active, const std::optional<std::string>& backup);
 
 private:
     void worker_loop();
     void run_quota_health_sweep(bool active_only);
     void run_scheduled_subscription_refresh();
-    void run_webdav_remote_check();
-    void run_webdav_debounced_push();
     void run_scheduled_webdav_sync();
     void run_scheduled_geodata_update();
     void run_scheduled_app_update_check();
@@ -86,6 +85,8 @@ private:
 
     bool startup_pending_ = false;
     bool resume_pending_ = false;
+    bool scheduled_refresh_pending_ = false;
+    bool scheduled_sync_pending_ = false;
     std::optional<std::chrono::steady_clock::time_point> startup_update_check_at_;
     std::optional<std::chrono::steady_clock::time_point> failure_probe_at_;
     std::optional<std::chrono::steady_clock::time_point> webdav_push_at_;

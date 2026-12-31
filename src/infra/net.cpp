@@ -189,7 +189,7 @@ std::expected<PreparedWinHttp, HttpError> open_and_send_winhttp(const HttpReques
         path_and_query.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
     }
 
-    std::wstring user_agent = L"cclash/0.2.4";
+    std::wstring user_agent = L"cclash/0.2.5";
     for (const auto& [k, v] : req.headers) {
         if (domain::iequals(k, "User-Agent")) {
             user_agent = utf8_to_wide(v);
@@ -250,8 +250,11 @@ std::expected<PreparedWinHttp, HttpError> open_and_send_winhttp(const HttpReques
     for (const auto& [k, v] : req.headers) {
         if (domain::iequals(k, "User-Agent")) continue;
         const std::wstring hdr = utf8_to_wide(std::format("{}: {}\r\n", k, v));
-        WinHttpAddRequestHeaders(out.request.h, hdr.c_str(), static_cast<DWORD>(hdr.size()),
-                                 WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+        if (!WinHttpAddRequestHeaders(out.request.h, hdr.c_str(), static_cast<DWORD>(hdr.size()),
+                                      WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE)) {
+            const DWORD err = GetLastError();
+            return std::unexpected(HttpError{std::format("Cannot set HTTP header {} ({})", k, err), false, err});
+        }
     }
 
     LPVOID body_ptr = req.body.empty() ? WINHTTP_NO_REQUEST_DATA : const_cast<char*>(req.body.data());
@@ -317,7 +320,7 @@ cbase::HttpRequest to_cbase_http_request(const HttpRequest& req) {
     cbase::HttpRequest out{};
     out.method = req.method.empty() ? "GET" : req.method;
     out.url = req.url;
-    out.user_agent = "cclash/0.2.4";
+    out.user_agent = "cclash/0.2.5";
     out.body = req.body;
     out.timeout_ms = req.timeout_ms;
     out.allow_loopback_http = !req.https_only;

@@ -714,7 +714,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                 if (auto ver = api->get_version()) {
                     if (auto cfg = api->get_configs_summary()) {
                         signals.mode = cfg->mode;
-                        signals.tun_active = cfg->tun_enabled;
+                        signals.tun_active = input.tun_verified.value_or(cfg->tun_enabled);
                     }
                     version_label = *ver;
                     signals.core_running = true;
@@ -747,7 +747,11 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
         chk.id = "system_proxy";
         chk.layer = "local";
         chk.title_key = tx("系统代理与路由", "System Proxy & Route");
-        if (input.skip_os_proxy) {
+        if (input.tun_verified.has_value()) {
+            chk.title_key = tx("VPN 接口", "VPN interface");
+            chk.status = *input.tun_verified ? CheckStatus::Pass : CheckStatus::Warning;
+            chk.detail = *input.tun_verified ? tx("已连接", "Connected") : tx("未连接", "Disconnected");
+        } else if (input.skip_os_proxy) {
             signals.sys_proxy_active = input.settings.system_proxy_enabled;
             chk.status = CheckStatus::Skipped;
             chk.detail = tx("已跳过", "Skipped");
@@ -760,8 +764,11 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
             }
             const auto snap = infra::get_live_system_proxy();
             const uint16_t port = input.settings.mixed_port;
-            if (snap.enabled) {
-                const std::string srv = trim_copy(snap.server);
+            if (!snap) {
+                chk.status = CheckStatus::Fail;
+                chk.detail = snap.error();
+            } else if (snap->enabled) {
+                const std::string srv = trim_copy(snap->server);
                 if (infra::is_loopback_proxy_server(srv, port)) {
                     signals.sys_proxy_active = true;
                     if (signals.mixed_port_open) {
@@ -911,7 +918,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
             req.proxy_kind = infra::HttpProxyKind::BypassProxy;
             req.max_redirects = 0;
             req.timeout_ms = 2500;
-            req.headers.emplace_back("User-Agent", "cclash/0.2.4");
+            req.headers.emplace_back("User-Agent", "cclash/0.2.5");
             const auto t0 = std::chrono::steady_clock::now();
             if (auto resp = infra::http_request(req)) {
                 const auto ms = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -956,7 +963,7 @@ domain::DiagnosisReport run_network_diagnosis_with_progress(
                 req.proxy_kind = infra::HttpProxyKind::BypassProxy;
                 req.max_redirects = 1;
                 req.timeout_ms = 3000;
-                req.headers.emplace_back("User-Agent", "cclash/0.2.4");
+                req.headers.emplace_back("User-Agent", "cclash/0.2.5");
                 const auto t0 = std::chrono::steady_clock::now();
                 auto resp = infra::http_request(req);
                 if (resp) {

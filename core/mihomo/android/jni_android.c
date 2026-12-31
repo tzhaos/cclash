@@ -4,7 +4,6 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "callback.h"
 #include "_cgo_export.h"
@@ -12,8 +11,6 @@
 static JavaVM* vm;
 static pthread_key_t env_key;
 static pthread_mutex_t cache_mu = PTHREAD_MUTEX_INITIALIZER;
-// Stop clears both Go callbacks. Keep it out of the registration/start sequence.
-static pthread_mutex_t start_stop_mu = PTHREAD_MUTEX_INITIALIZER;
 static jclass bridge;
 static jmethodID protect_socket;
 static jmethodID resolve_package;
@@ -66,7 +63,7 @@ static int jni_cache_callbacks(JNIEnv* env) {
     return ready;
 }
 
-static int jni_protect_callback(int fd) {
+int cclash_call_protect(int fd) {
     JNIEnv* env = jni_get_env();
     if (env == NULL) return 0;
     jboolean ok = (*env)->CallStaticBooleanMethod(env, bridge, protect_socket, (jint)fd);
@@ -77,8 +74,8 @@ static int jni_protect_callback(int fd) {
     return ok == JNI_TRUE;
 }
 
-static char* jni_pkg_resolver_callback(int protocol, const char* src_ip, int src_port,
-                                       const char* dst_ip, int dst_port, int uid) {
+char* cclash_call_pkg_resolver(int protocol, const char* src_ip, int src_port,
+                               const char* dst_ip, int dst_port, int uid) {
     JNIEnv* env = jni_get_env();
     if (env == NULL) return NULL;
     char* result = NULL;
@@ -136,37 +133,31 @@ static jstring jni_result(JNIEnv* env, char* text) {
     return result;
 }
 
-static jstring jni_failure(JNIEnv* env, jint fd, const char* message) {
-    if (fd > 0) close(fd);
+static jstring jni_failure(JNIEnv* env, const char* message) {
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     return (*env)->NewStringUTF(env, message);
 }
 
 JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeVersion(
-    JNIEnv* env, jclass cls) {
-    (void)cls;
+    JNIEnv* env, jobject instance) {
+    (void)instance;
     return jni_result(env, MihomoVersion());
 }
 
-JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeStart(
-    JNIEnv* env, jclass cls, jstring homeDir, jstring configYaml, jint tunFd,
+JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativePrepare(
+    JNIEnv* env, jobject instance, jstring homeDir, jstring configYaml,
     jstring controllerAddr, jstring secret) {
-    (void)cls;
-    if (!jni_cache_callbacks(env)) return jni_failure(env, tunFd, "Missing VPN callbacks");
+    (void)instance;
+    if (!jni_cache_callbacks(env)) return jni_failure(env, "Missing VPN callbacks");
     char* home = jni_utf8(env, homeDir);
     char* yaml = home ? jni_utf8(env, configYaml) : NULL;
     char* addr = yaml ? jni_utf8(env, controllerAddr) : NULL;
     char* key = addr ? jni_utf8(env, secret) : NULL;
     jstring result;
     if (key != NULL) {
-        pthread_mutex_lock(&start_stop_mu);
-        MihomoSetProtectCallback(jni_protect_callback);
-        MihomoSetPackageResolverCallback(jni_pkg_resolver_callback);
-        char* error = MihomoStart(home, yaml, addr, key, tunFd);
-        pthread_mutex_unlock(&start_stop_mu);
-        result = jni_result(env, error);
+        result = jni_result(env, MihomoPrepare(home, yaml, addr, key));
     } else {
-        result = jni_failure(env, tunFd, "Invalid start arguments");
+        result = jni_failure(env, "Invalid start arguments");
     }
     free(home);
     free(yaml);
@@ -175,52 +166,35 @@ JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeStart(
     return result;
 }
 
-JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeReload(
-    JNIEnv* env, jclass cls, jstring configYaml, jint tunFd, jstring controllerAddr, jstring secret) {
-    (void)cls;
-    if (!jni_cache_callbacks(env)) return jni_failure(env, tunFd, "Missing VPN callbacks");
-    char* yaml = jni_utf8(env, configYaml);
-    char* addr = yaml ? jni_utf8(env, controllerAddr) : NULL;
-    char* key = addr ? jni_utf8(env, secret) : NULL;
-    jstring result = key ? jni_result(env, MihomoReload(yaml, addr, key, tunFd))
-                         : jni_failure(env, tunFd, "Invalid reload arguments");
-    free(yaml);
-    free(addr);
-    free(key);
-    return result;
+JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeApplyPrepared(
+    JNIEnv* env, jobject instance) {
+    (void)instance;
+    return jni_result(env, MihomoApplyPrepared());
 }
 
-JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeStop(
-    JNIEnv* env, jclass cls) {
-    (void)cls;
-    pthread_mutex_lock(&start_stop_mu);
+JNIEXPORT jboolean JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeUsesDns(
+    JNIEnv* env, jobject instance) {
+    (void)env;
+    (void)instance;
+    return MihomoUsesDNS() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeAttach(
+    JNIEnv* env, jobject instance, jint tunFd, jboolean newInterface) {
+    (void)instance;
+    return jni_result(env, MihomoAttach(tunFd, newInterface));
+}
+
+JNIEXPORT void JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeStop(
+    JNIEnv* env, jobject instance) {
+    (void)env;
+    (void)instance;
     MihomoStop();
-    pthread_mutex_unlock(&start_stop_mu);
-    return (*env)->NewStringUTF(env, "");
-}
-
-JNIEXPORT jstring JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeTestConfig(
-    JNIEnv* env, jclass cls, jstring homeDir, jstring configYaml) {
-    (void)cls;
-    char* home = jni_utf8(env, homeDir);
-    char* yaml = home ? jni_utf8(env, configYaml) : NULL;
-    jstring result = yaml ? jni_result(env, MihomoTestConfig(home, yaml))
-                          : jni_failure(env, -1, "Invalid test arguments");
-    free(home);
-    free(yaml);
-    return result;
 }
 
 JNIEXPORT void JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeNotifyNetworkChanged(
-    JNIEnv* env, jclass cls) {
+    JNIEnv* env, jobject instance) {
     (void)env;
-    (void)cls;
+    (void)instance;
     MihomoNotifyNetworkChanged();
-}
-
-JNIEXPORT jboolean JNICALL Java_dev_cclash_android_vpn_MihomoBridge_nativeIsRunning(
-    JNIEnv* env, jclass cls) {
-    (void)env;
-    (void)cls;
-    return MihomoIsRunning() ? JNI_TRUE : JNI_FALSE;
 }

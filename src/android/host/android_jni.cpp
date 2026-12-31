@@ -48,7 +48,7 @@ bool decode_image(std::span<const std::uint8_t> bytes, std::uint32_t target_size
 
 cclash::android::AndroidHostActions make_host_actions() {
     cclash::android::AndroidHostActions actions;
-    actions.start_vpn = [](const std::filesystem::path&, const std::filesystem::path& yaml_path,
+    actions.start_vpn = [](bool replacing, bool force_reconnect, const std::filesystem::path& yaml_path,
                            std::string_view controller_addr, std::string_view secret,
                            const cclash::domain::AppSettings& settings)
         -> std::expected<cclash::domain::KernelRunningInfo, std::string> {
@@ -56,64 +56,53 @@ cclash::android::AndroidHostActions make_host_actions() {
         if (!jni.env || !g_jni.bridge_object || !g_jni.start_vpn_method) {
             return std::unexpected("VPN bridge unavailable");
         }
-        std::string packages_csv;
-        for (std::size_t i = 0; i < settings.tun_scope_entries.size(); ++i) {
-            if (i > 0) packages_csv += ',';
-            packages_csv += settings.tun_scope_entries[i].value;
-        }
+        const auto scope = cclash::engine::android_tun_scope(settings);
         auto java_yaml = to_jstring(jni.env, cbase::path_to_utf8(yaml_path));
         auto java_ctrl = to_jstring(jni.env, controller_addr);
         auto java_secret = to_jstring(jni.env, secret);
-        auto java_packages = to_jstring(jni.env, packages_csv);
-        auto java_node = to_jstring(jni.env, g_controller ? g_controller->active_node_display_name() : std::string{});
-        LocalRef<jstring> java_error(jni.env, static_cast<jstring>(jni.env->CallObjectMethod(
-            g_jni.bridge_object, g_jni.start_vpn_method, java_yaml.get(), java_ctrl.get(), java_secret.get(),
-            static_cast<jint>(settings.tun_scope_mode), java_packages.get(),
-            settings.ipv6_enabled ? JNI_TRUE : JNI_FALSE, static_cast<jint>(settings.tun_mtu), java_node.get())));
-        clear_jni_exception(jni.env, "startVpn");
-        if (std::string error = from_jstring(jni.env, java_error.get()); !error.empty()) {
-            return std::unexpected(error);
+        auto java_packages = to_jstring(jni.env, scope.packages);
+        LocalRef<jobjectArray> reply(jni.env, static_cast<jobjectArray>(jni.env->CallObjectMethod(
+            g_jni.bridge_object, g_jni.start_vpn_method, replacing ? JNI_TRUE : JNI_FALSE,
+            force_reconnect ? JNI_TRUE : JNI_FALSE, java_yaml.get(), java_ctrl.get(), java_secret.get(),
+            static_cast<jint>(scope.mode), java_packages.get(),
+            settings.ipv6_enabled ? JNI_TRUE : JNI_FALSE, static_cast<jint>(settings.tun_mtu))));
+        if (jni.env->ExceptionCheck() || !reply) {
+            clear_jni_exception(jni.env, "startVpn");
+            return std::unexpected("VPN service could not be started");
         }
+        auto field = [&](jsize index) {
+            LocalRef<jstring> value(jni.env, static_cast<jstring>(jni.env->GetObjectArrayElement(reply.get(), index)));
+            return from_jstring(jni.env, value.get());
+        };
+        if (auto error = field(0); !error.empty()) return std::unexpected(error);
         return cclash::domain::KernelRunningInfo{
-            "Mihomo v1.19.36", std::string{controller_addr}, std::string{secret}, 0, yaml_path};
+            field(1), std::string{controller_addr}, std::string{secret}, 0, yaml_path};
     };
-    actions.stop_vpn = []() {
+    actions.stop_vpn = [](std::string_view secret) -> std::expected<void, std::string> {
         ScopedJni jni(g_jni.jvm);
-        if (jni.env && g_jni.bridge_object && g_jni.stop_vpn_method) {
-            jni.env->CallVoidMethod(g_jni.bridge_object, g_jni.stop_vpn_method);
+        if (!jni.env || !g_jni.bridge_object || !g_jni.stop_vpn_method) {
+            return std::unexpected("VPN bridge unavailable");
+        }
+        auto java_secret = to_jstring(jni.env, secret);
+        LocalRef<jstring> result(jni.env, static_cast<jstring>(
+            jni.env->CallObjectMethod(g_jni.bridge_object, g_jni.stop_vpn_method, java_secret.get())));
+        if (jni.env->ExceptionCheck() || !result) {
             clear_jni_exception(jni.env, "stopVpn");
+            return std::unexpected("VPN service could not be stopped");
         }
-    };
-    actions.reload_vpn = [](const std::filesystem::path& yaml_path) -> std::expected<void, std::string> {
-        ScopedJni jni(g_jni.jvm);
-        if (!jni.env || !g_jni.bridge_object || !g_jni.reload_vpn_method) {
-            return std::unexpected("Reload bridge unavailable");
-        }
-        auto java_yaml = to_jstring(jni.env, cbase::path_to_utf8(yaml_path));
-        LocalRef<jstring> java_error(jni.env, static_cast<jstring>(
-            jni.env->CallObjectMethod(g_jni.bridge_object, g_jni.reload_vpn_method, java_yaml.get())));
-        clear_jni_exception(jni.env, "reloadVpn");
-        if (std::string error = from_jstring(jni.env, java_error.get()); !error.empty()) {
-            return std::unexpected(error);
-        }
+        if (auto error = from_jstring(jni.env, result.get()); !error.empty()) return std::unexpected(error);
         return {};
     };
-    actions.is_vpn_running = []() -> bool {
-        ScopedJni jni(g_jni.jvm);
-        if (!jni.env || !g_jni.bridge_object || !g_jni.is_vpn_running_method) return false;
-        const jboolean running = jni.env->CallBooleanMethod(g_jni.bridge_object, g_jni.is_vpn_running_method);
-        clear_jni_exception(jni.env, "isVpnRunning");
-        return running == JNI_TRUE;
-    };
     actions.update_vpn_notification = [](std::uint64_t download_bps, std::uint64_t upload_bps,
-                                         std::uint32_t conn_count, std::string_view active_node) {
+                                         std::uint32_t conn_count, std::string_view active_node,
+                                         std::int32_t node_delay_ms) {
         ScopedJni jni(g_jni.jvm);
         if (!jni.env || !g_jni.bridge_object || !g_jni.update_vpn_notification_method) return;
         auto java_node = to_jstring(jni.env, active_node);
         jni.env->CallVoidMethod(
             g_jni.bridge_object, g_jni.update_vpn_notification_method,
             static_cast<jlong>(download_bps), static_cast<jlong>(upload_bps),
-            static_cast<jint>(conn_count), java_node.get());
+            static_cast<jint>(conn_count), java_node.get(), static_cast<jint>(node_delay_ms));
         clear_jni_exception(jni.env, "updateVpnNotification");
     };
     actions.open_per_app_picker = [](int mode, std::string_view packages_json) {
@@ -328,11 +317,9 @@ JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeInit(
     g_jni.http_download_method = get_method(g_jni.bridge_class, "httpDownload", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;II)Ldev/cclash/android/HttpBridgeResult;");
     g_jni.protect_secret_method = get_method(g_jni.bridge_class, "protectSecret", "(Ljava/lang/String;)Ljava/lang/String;");
     g_jni.unprotect_secret_method = get_method(g_jni.bridge_class, "unprotectSecret", "(Ljava/lang/String;)Ljava/lang/String;");
-    g_jni.start_vpn_method = get_method(g_jni.bridge_class, "startVpn", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;ZILjava/lang/String;)Ljava/lang/String;");
-    g_jni.stop_vpn_method = get_method(g_jni.bridge_class, "stopVpn", "()V");
-    g_jni.reload_vpn_method = get_method(g_jni.bridge_class, "reloadVpn", "(Ljava/lang/String;)Ljava/lang/String;");
-    g_jni.is_vpn_running_method = get_method(g_jni.bridge_class, "isVpnRunning", "()Z");
-    g_jni.update_vpn_notification_method = get_method(g_jni.bridge_class, "updateVpnNotification", "(JJILjava/lang/String;)V");
+    g_jni.start_vpn_method = get_method(g_jni.bridge_class, "startVpn", "(ZZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;ZI)[Ljava/lang/String;");
+    g_jni.stop_vpn_method = get_method(g_jni.bridge_class, "stopVpn", "(Ljava/lang/String;)Ljava/lang/String;");
+    g_jni.update_vpn_notification_method = get_method(g_jni.bridge_class, "updateVpnNotification", "(JJILjava/lang/String;I)V");
     g_jni.open_per_app_picker_method = get_method(g_jni.bridge_class, "openPerAppPicker", "(ILjava/lang/String;)V");
     g_jni.open_text_prompt_method = get_method(g_jni.bridge_class, "openTextPrompt", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
     g_jni.open_file_picker_method = get_method(g_jni.bridge_class, "openFilePicker", "()V");
@@ -378,23 +365,14 @@ JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeInit(
 }
 
 JNIEXPORT void JNICALL Java_dev_cclash_android_MainActivity_nativeUiReady(
-    JNIEnv* env, jobject activity, jint accent, jboolean sort_by_delay, jboolean hide_timeout, jboolean battery_exempt) {
+    JNIEnv* env, jobject activity, jint accent, jboolean battery_exempt) {
     if (!g_controller) return;
     if (g_jni.activity_ref) env->DeleteWeakGlobalRef(g_jni.activity_ref);
     g_jni.activity_ref = env->NewWeakGlobalRef(activity);
     LocalRef<jclass> activity_class(env, env->GetObjectClass(activity));
     g_jni.on_native_ui_action_method = env->GetMethodID(activity_class.get(), "onNativeUiAction", "(Ljava/lang/String;I)V");
     clear_jni_exception(env, "onNativeUiAction_mid");
-    g_controller->set_mobile_preferences(
-        accent, sort_by_delay == JNI_TRUE, hide_timeout == JNI_TRUE, battery_exempt == JNI_TRUE);
-}
-
-JNIEXPORT void JNICALL Java_dev_cclash_android_MainActivity_nativeRefreshConnections(JNIEnv*, jobject) {
-    if (g_controller) g_controller->refresh_connections();
-}
-
-JNIEXPORT void JNICALL Java_dev_cclash_android_MainActivity_nativeUpdateProgress(JNIEnv*, jobject, jint percent) {
-    if (g_controller) g_controller->on_update_progress(percent);
+    g_controller->set_mobile_preferences(accent, battery_exempt == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL Java_dev_cclash_android_MainActivity_nativeTouchAt(
@@ -485,16 +463,6 @@ JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeOnVpnStateChan
 JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeOnVpnLog(
     JNIEnv* env, jobject, jstring level, jstring message) {
     if (g_controller) g_controller->on_vpn_log(from_jstring(env, level), from_jstring(env, message));
-}
-
-JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeOnTrafficTick(
-    JNIEnv*, jobject, jlong upload_bps, jlong download_bps, jlong total_download, jlong total_upload, jint conn_count) {
-    if (g_controller) {
-        g_controller->on_traffic_tick(
-            static_cast<std::uint64_t>(upload_bps), static_cast<std::uint64_t>(download_bps),
-            static_cast<std::uint64_t>(total_download), static_cast<std::uint64_t>(total_upload),
-            static_cast<std::uint32_t>(conn_count));
-    }
 }
 
 JNIEXPORT void JNICALL Java_dev_cclash_android_NativeBridge_nativeOnPerAppResult(

@@ -53,6 +53,8 @@ bool is_settings_family_tab(UiTab tab) noexcept {
 bool fuzzy_match_ci(std::string_view text, std::string_view query) noexcept {
     if (query.empty()) return true;
     if (domain::icontains(text, query)) return true;
+    // Subsequence matching UTF-8 bytes can combine unrelated characters.
+    if (std::any_of(query.begin(), query.end(), [](unsigned char c) { return c >= 0x80; })) return false;
     std::size_t qi = 0;
     for (std::size_t ti = 0; ti < text.size() && qi < query.size(); ++ti) {
         if (domain::to_lower_char(text[ti]) == domain::to_lower_char(query[qi])) {
@@ -60,6 +62,18 @@ bool fuzzy_match_ci(std::string_view text, std::string_view query) noexcept {
         }
     }
     return qi == query.size();
+}
+
+struct PreviousCommand {};
+struct NextCommand {};
+struct RunCommand {};
+
+void dismiss_palette(detail::HandlesState& handles, cgui::Window& window) {
+    handles.command_palette_input = {};
+    handles.command_palette_index = 0;
+    window.set_focus_trap({});
+    window.focus_tree().blur();
+    window.refresh();
 }
 
 cgui::AnyElement render_command_palette(
@@ -74,26 +88,12 @@ cgui::AnyElement render_command_palette(
     using namespace cgui;
     using namespace cgui::kit;
 
-    const std::string query =
-        handles.command_palette_input.valid()
-            ? domain::trim_copy(handles.command_palette_input.read(app).value())
-            : std::string{};
-
-    auto close_palette = [&handles, &app](Window& w) {
-        handles.command_palette_open = false;
-        if (handles.command_palette_input.valid()) {
-            handles.command_palette_input.update(app, [](InputState& s, Context<InputState>& cx) {
-                s.set_value("");
-                cx.notify();
-            });
-        }
-        w.refresh();
-    };
+    const auto query = domain::trim_sv(handles.command_palette_input.read(app).value());
+    const std::size_t max_show = query.empty() ? 6u : 8u;
 
     struct PaletteEntry {
         std::string id;
         std::string label;
-        std::string search_text;
         std::string region_code;
         std::int32_t delay_ms = 0;
         UiIcon icon = UiIcon::Command;
@@ -102,36 +102,19 @@ cgui::AnyElement render_command_palette(
     };
 
     std::vector<PaletteEntry> entries;
+    entries.reserve(max_show);
 
-    // 1. Active group nodes (China-prefixed display names + vector flags)
-    const UiGroupItem* active_grp = nullptr;
-    for (const auto& g : vm.groups) {
-        if (g.name == vm.selected_group && g.name != "固定地区") {
-            active_grp = &g;
-            break;
-        }
-    }
-    if (!active_grp) {
-        for (const auto& g : vm.groups) {
-            if (g.name != "固定地区") {
-                active_grp = &g;
-                break;
-            }
-        }
-    }
-    if (active_grp) {
-        std::size_t added_nodes = 0;
+    const auto active_grp = std::ranges::find(vm.groups, vm.selected_group, &UiGroupItem::name);
+    if (core_ready(vm) && active_grp != vm.groups.end()) {
         const std::size_t max_nodes = query.empty() ? 2u : 6u;
         for (const auto& n : active_grp->nodes) {
-            const std::string raw_disp = n.display_name.empty() ? n.name : n.display_name;
-            const std::string disp = domain::normalize_china_display_name(raw_disp);
-            const std::string reg_disp = std::string(domain::region_display_name(n.region_code, is_zh()));
-            const std::string hay = disp + " " + n.name + " " + n.region_code + " " + reg_disp;
-            if (!fuzzy_match_ci(hay, query)) continue;
+            const auto& disp = n.display_name.empty() ? n.name : n.display_name;
+            if (!fuzzy_match_ci(disp, query) && !fuzzy_match_ci(n.name, query) &&
+                !fuzzy_match_ci(n.region_code, query) &&
+                !fuzzy_match_ci(domain::region_display_name(n.region_code, is_zh()), query)) continue;
             entries.push_back(PaletteEntry{
                 "cp-node-" + n.name,
                 disp,
-                hay,
                 n.region_code,
                 n.delay_ms,
                 UiIcon::Nodes,
@@ -140,34 +123,46 @@ cgui::AnyElement render_command_palette(
                     if (cb) cb(gname, nname);
                 },
             });
-            if (++added_nodes >= max_nodes) break;
+            if (entries.size() == max_nodes) break;
         }
     }
 
-    // 2. Proxy modes & Quick actions & Pages
-    auto add_action = [&](std::string id, std::string_view lbl, std::string kw, UiIcon ic, std::function<void()> fn) {
-        const std::string hay = std::string(lbl) + " " + kw;
-        if (fuzzy_match_ci(hay, query)) {
-            entries.push_back(PaletteEntry{std::move(id), std::string(lbl), hay, {}, 0, ic, false, std::move(fn)});
+    auto add_action = [&](std::string_view id, std::string_view lbl, std::string_view kw, UiIcon ic, auto fn) {
+        if (entries.size() < max_show && (fuzzy_match_ci(lbl, query) || fuzzy_match_ci(kw, query))) {
+            entries.push_back(PaletteEntry{std::string(id), std::string(lbl), {}, 0, ic, false, std::move(fn)});
         }
     };
 
-    add_action("cp-mode-global", tr("切换全局模式", "Switch to Global Mode"), "global mode 全局 模式", UiIcon::Nodes,
-               [cb = cbs.on_set_proxy_mode]() { if (cb) cb(domain::ProxyMode::Global); });
+    if (!core_starting(vm)) {
+        add_action("cp-mode-global", tr("切换全局模式", "Switch to Global Mode"), "global mode 全局 模式", UiIcon::Nodes,
+                   [cb = cbs.on_set_proxy_mode]() { if (cb) cb(domain::ProxyMode::Global); });
+    }
+    add_action("cp-page-connections", tr("打开连接", "Open Connections"), "connections 连接", UiIcon::Connections,
+               [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Connections); });
+    add_action("cp-page-stats", tr("打开统计", "Open Stats"), "stats traffic 统计 流量", UiIcon::Stats,
+               [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Stats); });
     add_action("cp-copy-env", tr("复制终端代理", "Copy Terminal Proxy"), "proxy env terminal powershell bash 复制 终端 代理", UiIcon::Logs,
                [cb = cbs.on_copy_proxy_env]() { if (cb) cb("powershell"); });
+    if (core_ready(vm) && !vm.refreshing_exit_ip) {
+        add_action("cp-exit-ip", tr("检测出口 IP", "Check Exit IP"), "exit ip 地址 出口", UiIcon::Globe,
+                   cbs.on_refresh_exit_ip);
+    }
     add_action("cp-page-dns", tr("打开 DNS 设置", "Open DNS Settings"), "dns settings 设置", UiIcon::Dns,
                [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Dns); });
-    add_action("cp-test-all", tr("测速", "Run Speedtest"), "speedtest latency ping 测速 延迟", UiIcon::Bolt,
-               [cb = cbs.on_test_all_groups]() { if (cb) cb(); });
+    if (core_ready(vm) && !vm.speedtest_running && !vm.groups.empty()) {
+        add_action("cp-test-all", tr("测速", "Run Speedtest"), "speedtest latency ping 测速 延迟", UiIcon::Bolt,
+                   cbs.on_test_all_groups);
+    }
     add_action("cp-upd-subs", tr("更新全部订阅", "Update All Subscriptions"), "update refresh profiles 订阅 更新", UiIcon::Refresh,
                [cb = cbs.on_update_all_profiles]() { if (cb) cb(); });
     add_action("cp-send-phone", tr("传到手机", "Send to Phone"), "qr phone lan transfer 手机 二维码 同步", UiIcon::PhoneTransfer,
                [cb = cbs.on_start_lan_qr_transfer]() { if (cb) cb(); });
-    add_action("cp-mode-rule", tr("切换规则模式", "Switch to Rule Mode"), "rule mode 规则 模式", UiIcon::Rules,
-               [cb = cbs.on_set_proxy_mode]() { if (cb) cb(domain::ProxyMode::Rule); });
-    add_action("cp-mode-direct", tr("切换直连模式", "Switch to Direct Mode"), "direct mode 直连 模式", UiIcon::Direct,
-               [cb = cbs.on_set_proxy_mode]() { if (cb) cb(domain::ProxyMode::Direct); });
+    if (!core_starting(vm)) {
+        add_action("cp-mode-rule", tr("切换规则模式", "Switch to Rule Mode"), "rule mode 规则 模式", UiIcon::Rules,
+                   [cb = cbs.on_set_proxy_mode]() { if (cb) cb(domain::ProxyMode::Rule); });
+        add_action("cp-mode-direct", tr("切换直连模式", "Switch to Direct Mode"), "direct mode 直连 模式", UiIcon::Direct,
+                   [cb = cbs.on_set_proxy_mode]() { if (cb) cb(domain::ProxyMode::Direct); });
+    }
     add_action("cp-page-overview", tr("打开概览", "Open Overview"), "overview 概览", UiIcon::Overview,
                [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Overview); });
     add_action("cp-page-nodes", tr("打开节点", "Open Nodes"), "nodes 节点", UiIcon::Nodes,
@@ -176,10 +171,6 @@ cgui::AnyElement render_command_palette(
                [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Profiles); });
     add_action("cp-page-rules", tr("打开规则", "Open Rules"), "rules 规则", UiIcon::Rules,
                [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Rules); });
-    add_action("cp-page-connections", tr("打开连接", "Open Connections"), "connections 连接", UiIcon::Connections,
-               [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Connections); });
-    add_action("cp-page-stats", tr("打开统计", "Open Stats"), "stats traffic 统计 流量", UiIcon::Stats,
-               [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Stats); });
     add_action("cp-page-diagnostics", tr("打开诊断", "Open Diagnostics"), "diagnostics probe 诊断 测速", UiIcon::Diagnostics,
                [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Diagnostics); });
     add_action("cp-page-logs", tr("打开日志", "Open Logs"), "logs 日志", UiIcon::Logs,
@@ -189,12 +180,10 @@ cgui::AnyElement render_command_palette(
     add_action("cp-page-settings", tr("打开设置", "Open Settings"), "settings 设置", UiIcon::Settings,
                [cb = cbs.on_select_tab]() { if (cb) cb(UiTab::Settings); });
 
-    const std::size_t max_show = query.empty() ? 5u : 8u;
-    if (entries.size() > max_show) {
-        entries.resize(max_show);
-    }
+    if (handles.command_palette_index >= entries.size()) handles.command_palette_index = 0;
 
-    auto results_col = div().flex().flex_col().w_full().p(px(8.0f)).gap(px(2.0f));
+    std::function<void()> selected_action;
+    auto results_col = div().flex().flex_col().w_full().p(px(10.0f)).gap(px(1.0f));
     if (entries.empty()) {
         results_col.child(
             div()
@@ -207,7 +196,8 @@ cgui::AnyElement render_command_palette(
     } else {
         for (std::size_t i = 0; i < entries.size(); ++i) {
             const auto& e = entries[i];
-            const bool highlighted = (i == 0u);
+            const bool highlighted = (i == handles.command_palette_index);
+            if (highlighted) selected_action = e.action;
             auto row = div()
                            .id(ElementId::from_string(e.id))
                            .flex()
@@ -215,14 +205,14 @@ cgui::AnyElement render_command_palette(
                            .items_center()
                            .justify_between()
                            .w_full()
-                           .h(px(38.0f))
+                           .h(px(entries.size() <= 6u ? 50.0f : 38.0f))
                            .px(px(12.0f))
                            .rounded(px(8.0f))
                            .bg(highlighted ? p.nav_active : transparent_black())
                            .cursor_pointer()
                            .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
-                           .on_click([act = e.action, close_palette](const ClickEvent&, Window& w, App&) {
-                               close_palette(w);
+                           .on_click([act = e.action, &handles](const ClickEvent&, Window& w, App&) {
+                               dismiss_palette(handles, w);
                                if (act) act();
                            });
 
@@ -255,7 +245,20 @@ cgui::AnyElement render_command_palette(
             .id("cclash-command-palette")
             .flex()
             .flex_col()
-            .w(px(480.0f))
+            .w(px(540.0f))
+            .track_focus(handles.command_palette_focus)
+            .key_context("cclash_palette")
+            .on_action<PreviousCommand>([&handles, count = entries.size()](const auto&, Window&, App&) {
+                if (count) handles.command_palette_index = (handles.command_palette_index + count - 1) % count;
+            })
+            .on_action<NextCommand>([&handles, count = entries.size()](const auto&, Window&, App&) {
+                if (count) handles.command_palette_index = (handles.command_palette_index + 1) % count;
+            })
+            .on_action<RunCommand>([&handles, action = std::move(selected_action)](const auto&, Window& w, App&) {
+                if (!action) return;
+                dismiss_palette(handles, w);
+                action();
+            })
             .rounded(px(12.0f))
             .bg(p.card)
             .border_1()
@@ -270,7 +273,7 @@ cgui::AnyElement render_command_palette(
                        .flex_row()
                        .items_center()
                        .w_full()
-                       .h(px(46.0f))
+                       .h(px(62.0f))
                        .px(px(14.0f))
                        .gap(px(10.0f))
                        .border_b_1()
@@ -299,7 +302,7 @@ cgui::AnyElement render_command_palette(
             .pt(px(top_off))
             .bg(p.backdrop)
             .occlude()
-            .on_mouse_down([close_palette](const MouseDownEvent&, Window& w, App&) { close_palette(w); })
+            .on_mouse_down([&handles](const MouseDownEvent&, Window& w, App&) { dismiss_palette(handles, w); })
             .child(std::move(card)));
 }
 
@@ -311,8 +314,7 @@ cgui::AnyElement render_endpoint_popover(
     const cgui::kit::Theme& t,
     float ep_p) {
     using namespace cgui;
-    auto close_fn = [&handles]() { handles.endpoint_popover_open = false; };
-    auto row = [&](std::string_view id, UiIcon ic, std::string_view lbl, std::function<void()> fn) {
+    auto menu_item = [&](std::string_view id, UiIcon ic, std::string_view lbl) {
         return div()
             .id(id)
             .flex()
@@ -324,13 +326,15 @@ cgui::AnyElement render_endpoint_popover(
             .rounded(px(6.0f))
             .cursor_pointer()
             .hover([hv = p.nav_active](auto& s) { s.bg(hv); })
-            .on_click([fn = std::move(fn), close_fn](const ClickEvent&, Window& w, App&) {
-                close_fn();
-                if (fn) fn();
-                w.refresh();
-            })
             .child(render_icon(ic, p.text_secondary, 14.0f))
             .child(text(lbl).size(px(12.0f)).color(p.text).no_wrap());
+    };
+    auto row = [&](std::string_view id, UiIcon ic, std::string_view lbl, std::function<void()> fn) {
+        return menu_item(id, ic, lbl).on_click([fn = std::move(fn), &handles](const ClickEvent&, Window& w, App&) {
+            handles.endpoint_popover_open = false;
+            if (fn) fn();
+            w.refresh();
+        });
     };
 
     const std::string port_hdr = "127.0.0.1:" + std::to_string(vm.mixed_port);
@@ -371,12 +375,30 @@ cgui::AnyElement render_endpoint_popover(
             .child(row("ep-cmd", UiIcon::Copy, tr("复制 CMD 代理变量"), [cb = cbs.on_copy_proxy_env]() {
                 if (cb) cb("cmd");
             }))
-            .child(div().h(px(1.0f)).mx(px(6.0f)).my(px(2.0f)).bg(p.divider))
-            .child(row("ep-sys", UiIcon::Direct,
-                       vm.system_proxy ? tr("关闭系统代理") : tr("开启系统代理"),
-                       [cur = vm.system_proxy, cb = cbs.on_toggle_system_proxy]() {
-                           if (cb) cb(!cur);
-                       })));
+            .when(core_ready(vm), [&](auto& menu) {
+                if (vm.refreshing_exit_ip) {
+                    menu.child(div().flex().flex_row().items_center().h(px(30.0f)).px(px(10.0f)).gap(px(8.0f))
+                        .child(cclash_spinner("ep-exit-ip-spin", 13.0f, 1.6f, p.accent))
+                        .child(text(tr("正在检测出口 IP", "Checking exit IP")).size(px(12.0f)).color(p.muted)));
+                    return;
+                }
+                menu.child(menu_item("ep-exit-ip", UiIcon::Globe, tr("检测出口 IP", "Check Exit IP"))
+                    .on_click([cb = cbs.on_refresh_exit_ip](const ClickEvent&, Window&, App&) {
+                        if (cb) cb();
+                    }));
+                if (vm.exit_ip_text != "--") {
+                    menu.child(div().px(px(10.0f)).child(
+                        text(vm.exit_ip_text).size(px(11.0f)).color(p.text_secondary).ellipsis()));
+                }
+            })
+            .when(!core_starting(vm) && (vm.core_running || vm.system_proxy), [&](auto& menu) {
+                menu.child(div().h(px(1.0f)).mx(px(6.0f)).my(px(2.0f)).bg(p.divider))
+                    .child(row("ep-sys", UiIcon::Direct,
+                               vm.system_proxy ? tr("关闭系统代理") : tr("开启系统代理"),
+                               [cur = vm.system_proxy, cb = cbs.on_toggle_system_proxy]() {
+                                   if (cb) cb(!cur);
+                               }));
+            }));
 }
 
 cgui::AnyElement render_context_menu(
@@ -444,19 +466,15 @@ cgui::AnyElement render_context_menu(
                     .on_mouse_down_out([dismiss](const MouseDownEvent&, Window&, App&) { dismiss(); });
 
     if (cm.kind == UiContextMenuKind::Connection) {
-        std::string domain_str = cm.target_label;
-        if (const auto colon = domain_str.find(':'); colon != std::string::npos) {
-            domain_str = domain_str.substr(0, colon);
+        if (!cm.target_secondary.empty() && cm.target_secondary != "-") {
+            menu.child(mrow("ctx-c-direct-app", UiIcon::Overview, p.text_secondary, tr("直连该应用", "Direct App"), false, true,
+                            [proc = cm.target_secondary, cb = cbs.on_direct_app_from_connection]() {
+                                if (cb) cb(proc);
+                            }));
         }
-        menu.child(mrow("ctx-c-direct-app", UiIcon::Overview, p.text_secondary, tr("直连该应用", "Direct App"), false, true,
-                        [proc = cm.target_secondary, cb = cbs.on_direct_app_from_connection, fb = cbs.on_quick_add_rule]() {
-                            if (cb) cb(proc);
-                            else if (fb) fb("PROCESS-NAME", proc, "DIRECT");
-                        }));
         menu.child(mrow("ctx-c-direct-dom", UiIcon::Nodes, p.text_secondary, tr("直连该域名", "Direct Domain"), false, false,
-                        [domain_str, cb = cbs.on_direct_domain_from_connection, fb = cbs.on_quick_add_rule]() {
-                            if (cb) cb(domain_str);
-                            else if (fb) fb("DOMAIN-SUFFIX", domain_str, "DIRECT");
+                        [host = cm.target_label, cb = cbs.on_direct_domain_from_connection]() {
+                            if (cb) cb(host);
                         }));
         menu.child(mrow("ctx-c-close", UiIcon::Close, p.danger, tr("断开连接", "Close Connection"), true, false,
                         [id = cm.target_id, cb = cbs.on_close_connection]() {
@@ -464,18 +482,25 @@ cgui::AnyElement render_context_menu(
                         }));
     } else if (cm.kind == UiContextMenuKind::Node) {
         const std::string grp = cm.target_secondary.empty() ? vm.selected_group : cm.target_secondary;
-        menu.child(mrow("ctx-n-test", UiIcon::Bolt, p.text_secondary, tr("测速", "Test Latency"), false, false,
-                        [id = cm.target_id, cb = cbs.on_test_single_node]() {
-                            if (cb) cb(id);
-                        }));
-        menu.child(mrow("ctx-n-pin", UiIcon::Lock, p.text, tr("固定该节点", "Pin Node"), false, true,
+        const auto group = std::ranges::find(vm.groups, grp, &UiGroupItem::name);
+        if (!core_ready(vm) || group == vm.groups.end()) return {};
+        if (!vm.speedtest_running && !vm.testing_nodes.contains(cm.target_id)) {
+            menu.child(mrow("ctx-n-test", UiIcon::Bolt, p.text_secondary, tr("测速", "Test Latency"), false, false,
+                            [id = cm.target_id, cb = cbs.on_test_single_node]() {
+                                if (cb) cb(id);
+                            }));
+        }
+        menu.child(mrow("ctx-n-pin", group->is_auto ? UiIcon::Lock : UiIcon::Nodes, p.text,
+                        group->is_auto ? tr("固定该节点", "Pin Node") : tr("选择该节点", "Select Node"), false, true,
                         [grp, id = cm.target_id, cb = cbs.on_select_node]() {
                             if (cb) cb(grp, id);
                         }));
-        menu.child(mrow("ctx-n-auto", UiIcon::Refresh, p.text_secondary, tr("恢复自动", "Restore Auto"), false, false,
-                        [grp, cb = cbs.on_clear_fixed_node]() {
-                            if (cb) cb(grp);
-                        }));
+        if (!group->fixed_node.empty()) {
+            menu.child(mrow("ctx-n-auto", UiIcon::Refresh, p.text_secondary, tr("恢复自动", "Restore Auto"), false, false,
+                            [grp, cb = cbs.on_clear_fixed_node]() {
+                                if (cb) cb(grp);
+                            }));
+        }
     } else if (cm.kind == UiContextMenuKind::Profile) {
         menu.child(mrow("ctx-p-edit", UiIcon::Settings, p.text_secondary, tr("编辑"), false, true,
                         [id = cm.target_id, nm = cm.target_label, url = cm.target_secondary, cb = cbs.on_open_modal]() {
@@ -620,6 +645,56 @@ cgui::AnyElement render_context_menu(
     return into_any_element(std::move(menu));
 }
 
+void append_toast(
+    cgui::Div& pane,
+    const UiToast& toast,
+    const WorkbenchCallbacks& cbs,
+    const UiPalette& p,
+    const cgui::kit::Theme& t,
+    cgui::Window& window) {
+    using namespace cgui;
+    using namespace cgui::kit;
+
+    const std::uint64_t key = (toast.visible && !toast.message.empty())
+                                  ? (ElementId::from_string(toast.message).hash | 1ull)
+                                  : 0ull;
+    const float progress = animate_presence(
+        window, ElementId::from_string("__cclash_toast_presence"), key, std::chrono::milliseconds{135});
+    if (key == 0) return;
+
+    pane.child(
+        div()
+            .absolute()
+            .left(px(16.0f))
+            .right(px(16.0f))
+            .bottom(px(22.0f))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(div()
+                       .id("cclash-toast-pill")
+                       .flex()
+                       .flex_row()
+                       .items_center()
+                       .gap(px(8.0f))
+                       .h(px(36.0f))
+                       .px(px(14.0f))
+                       .rounded(px(18.0f))
+                       .bg(p.card)
+                       .border_1()
+                       .border_color(toast.is_error ? p.danger_border : p.card_border)
+                       .shadow(t.shadow_sheet())
+                       .opacity(0.2f + 0.8f * progress)
+                       .paint_offset({px(0.0f), px((1.0f - progress) * 5.0f)})
+                       .cursor_pointer()
+                       .on_click([cb = cbs.on_dismiss_toast](const ClickEvent&, Window&, App&) {
+                           if (cb) cb();
+                       })
+                       .child(render_icon(toast.is_error ? UiIcon::AlertCircle : UiIcon::CheckCircle,
+                                          toast.is_error ? p.danger : p.success, 16.0f))
+                       .child(text(toast.message).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).ellipsis())));
+}
+
 cgui::AnyElement render_workbench_impl(
     const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
@@ -629,15 +704,16 @@ cgui::AnyElement render_workbench_impl(
     using namespace cgui;
     using namespace cgui::kit;
 
-    init_handles_state(handles, app, vm, cbs);
-
     const Theme& t = cgui::kit::theme(app);
     const UiPalette p = make_palette(t);
 
-    // Full-Window Windows 11 OOBE Initialization Canvas (CCL-22, CCL-16, CCL-17)
     if (vm.onboarding_active) {
-        return render_onboarding(vm, cbs, handles, p, t, window, app);
+        auto onboarding = render_onboarding(vm, cbs, handles, p, t, window, app);
+        append_toast(onboarding, vm.toast, cbs, p, t, window);
+        return into_any_element(std::move(onboarding));
     }
+    handles.onboarding_url = {};
+    sync_workbench_inputs(handles, window, app, vm, cbs);
 
     // Strictly 2 Sidebar Modes: 172px Expanded vs 56px Icon-Only Rail (NEVER 0px!)
     const float target_sb_w = (vm.sidebar_mode == domain::SidebarMode::Rail) ? 56.0f : 172.0f;
@@ -1013,15 +1089,17 @@ cgui::AnyElement render_workbench_impl(
                               .w(px(16.0f))
                               .h(px(16.0f))
                               .flex_shrink_0()
-                              .child(div()
-                                         .flex()
-                                         .items_center()
-                                         .justify_center()
-                                         .w(px(12.0f))
-                                         .h(px(12.0f))
-                                         .rounded_full()
-                                         .bg(ep_dot.with_alpha(0.22f))
-                                         .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(ep_dot))))
+                              .child(vm.refreshing_exit_ip || core_starting(vm)
+                                         ? cclash_spinner("sb-endpoint-busy", 13.0f, 1.6f, p.accent)
+                                         : into_any_element(div()
+                                               .flex()
+                                               .items_center()
+                                               .justify_center()
+                                               .w(px(12.0f))
+                                               .h(px(12.0f))
+                                               .rounded_full()
+                                               .bg(ep_dot.with_alpha(0.22f))
+                                               .child(div().w(px(7.0f)).h(px(7.0f)).rounded_full().bg(ep_dot)))))
                    .when(!is_rail, [&](auto& d) {
                        d.child(div()
                                    .flex()
@@ -1270,6 +1348,7 @@ cgui::AnyElement render_workbench_impl(
                             if (cb) cb(UiTab::Sync);
                         } else {
                             handles.settings_section = si;
+                            handles.settings_scroll.set_offset({});
                             if (cur_tab != UiTab::Settings && cb) {
                                 cb(UiTab::Settings);
                             } else {
@@ -1308,11 +1387,11 @@ cgui::AnyElement render_workbench_impl(
             case UiTab::Overview:    active_view = render_overview_view(vm, cbs, handles, p, rl, window, app); break;
             case UiTab::Nodes:       active_view = render_nodes_view(vm, cbs, handles, p, rl, anim_sb_w, window, app); break;
             case UiTab::Profiles:    active_view = render_profiles_view(vm, cbs, handles, p, rl, window, app); break;
-            case UiTab::Rules:       active_view = render_rules_view(vm, cbs, handles, p, rl, window, app); break;
-            case UiTab::Connections: active_view = render_connections_view(vm, cbs, handles, p, rl, window, app); break;
+            case UiTab::Rules:       active_view = render_rules_view(vm, cbs, handles, p, rl, window); break;
+            case UiTab::Connections: active_view = render_connections_view(vm, cbs, handles, p, rl); break;
             case UiTab::Stats:       active_view = render_stats_view(vm, cbs, handles, p, rl, window, app); break;
             case UiTab::Diagnostics: active_view = render_diagnostics_view(vm, cbs, handles, p, rl, window, app); break;
-            case UiTab::Logs:        active_view = render_logs_view(vm, cbs, handles, p, rl, window, app); break;
+            case UiTab::Logs:        active_view = render_logs_view(vm, cbs, handles, p, rl, window); break;
             default:                 active_view = render_overview_view(vm, cbs, handles, p, rl, window, app); break;
         }
     }
@@ -1322,15 +1401,6 @@ cgui::AnyElement render_workbench_impl(
         ElementId::from_string("__cclash_tab_presence"),
         static_cast<std::uint64_t>(vm.active_tab),
         std::chrono::milliseconds{180});
-
-    const std::uint64_t toast_key = (vm.toast.visible && !vm.toast.message.empty())
-                                        ? (ElementId::from_string(vm.toast.message).hash | 1ull)
-                                        : 0ull;
-    const float toast_p = animate_presence(
-        window,
-        ElementId::from_string("__cclash_toast_presence"),
-        toast_key,
-        std::chrono::milliseconds{135});
 
     const float ep_p = animate_presence(
         window,
@@ -1363,7 +1433,7 @@ cgui::AnyElement render_workbench_impl(
     const float pal_p = animate_presence(
         window,
         ElementId::from_string("__cclash_pal_presence"),
-        handles.command_palette_open ? 1ull : 0ull,
+        handles.command_palette_input.valid() ? 1ull : 0ull,
         std::chrono::milliseconds{135});
 
     auto right_pane =
@@ -1387,39 +1457,7 @@ cgui::AnyElement render_workbench_impl(
                        .paint_offset({px(0.0f), px((1.0f - tab_p) * 7.0f)})
                        .child(std::move(active_view)));
 
-    if (vm.toast.visible && !vm.toast.message.empty()) {
-        right_pane.child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(22.0f))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div()
-                           .id("cclash-toast-pill")
-                           .flex()
-                           .flex_row()
-                           .items_center()
-                           .gap(px(8.0f))
-                           .h(px(36.0f))
-                           .px(px(14.0f))
-                           .rounded(px(18.0f))
-                           .bg(p.card)
-                           .border_1()
-                           .border_color(vm.toast.is_error ? p.danger_border : p.card_border)
-                           .shadow(t.shadow_sheet())
-                           .opacity(0.2f + 0.8f * toast_p)
-                           .paint_offset({px(0.0f), px((1.0f - toast_p) * 5.0f)})
-                           .cursor_pointer()
-                           .on_click([cb = cbs.on_dismiss_toast](const ClickEvent&, Window&, App&) {
-                               if (cb) cb();
-                           })
-                           .child(render_icon(vm.toast.is_error ? UiIcon::AlertCircle : UiIcon::CheckCircle,
-                                        vm.toast.is_error ? p.danger : p.success, 16.0f))
-                           .child(text(vm.toast.message).size(px(12.0f)).weight(FontWeight::Medium).color(p.text).no_wrap())));
-    }
+    append_toast(right_pane, vm.toast, cbs, p, t, window);
 
     // Proximity-Only Sidebar Edge Toggle (16x32 pill at left = anim_sb_w - 8, top = 326)
     const bool near_edge = handles.sidebar_edge_hovered ||
@@ -1506,7 +1544,7 @@ cgui::AnyElement render_workbench_impl(
         handles.panel_pos_initialized = false;
         handles.panel_dragging = false;
     }
-    if (handles.command_palette_open) {
+    if (handles.command_palette_input.valid()) {
         root.child(render_command_palette(vm, cbs, handles, p, t, window, app, pal_p));
     }
 
@@ -1528,19 +1566,28 @@ extern "C++" cgui::AnyElement render_workbench(
 }
 
 extern "C++" void toggle_command_palette(WorkbenchUiHandles& handles, cgui::Window& window) {
-    if (!handles.state) handles.state = std::make_shared<detail::HandlesState>();
-    handles.state->command_palette_open = !handles.state->command_palette_open;
-    window.refresh();
+    set_command_palette_open(handles, !is_command_palette_open(handles), window);
 }
 
 extern "C++" void set_command_palette_open(WorkbenchUiHandles& handles, bool open, cgui::Window& window) {
+    if (open == is_command_palette_open(handles)) return;
     if (!handles.state) handles.state = std::make_shared<detail::HandlesState>();
-    handles.state->command_palette_open = open;
-    window.refresh();
+    auto& state = *handles.state;
+    if (!open) return dismiss_palette(state, window);
+    if (state.onboarding_url.valid()) return;
+    if (!state.command_palette_focus.valid()) state.command_palette_focus = window.create_focus_handle();
+    const auto input_focus = window.create_focus_handle();
+    state.command_palette_input = window.app().new_entity<cgui::kit::InputState>([input_focus] {
+        cgui::kit::InputState input;
+        input.set_focus_handle(input_focus);
+        return input;
+    });
+    window.set_focus_trap(state.command_palette_focus);
+    window.focus(input_focus);
 }
 
 extern "C++" bool is_command_palette_open(const WorkbenchUiHandles& handles) noexcept {
-    return handles.state && handles.state->command_palette_open;
+    return handles.state && handles.state->command_palette_input.valid();
 }
 
 extern "C++" void set_settings_section(WorkbenchUiHandles& handles, std::uint8_t section) {
@@ -1568,6 +1615,9 @@ extern "C++" void configure_window_chrome(
     std::function<void()> on_toggle_command_palette,
     std::function<bool()> on_escape) {
     using namespace cgui;
+    window.keymap().bind<PreviousCommand>("up", "cclash_palette");
+    window.keymap().bind<NextCommand>("down", "cclash_palette");
+    window.keymap().bind<RunCommand>("enter", "cclash_palette");
     window.set_on_hit_test([&window](Point<Pixels> pt) -> HitTestArea {
         if (pt.y.value < 36.0f && !window.is_client_interactive_at(pt)) {
             return HitTestArea::Caption;
@@ -1583,30 +1633,15 @@ extern "C++" void configure_window_chrome(
                                 fn_fwd = std::move(on_nav_forward),
                                 fn_pal = std::move(on_toggle_command_palette),
                                 fn_esc = std::move(on_escape)](const KeyDownEvent& ev) {
-            if (fn_pal && ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.shift &&
-                (ev.key == "k" || ev.key == "K")) {
-                fn_pal();
-                return;
-            }
-            if (fn_esc && !ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.shift &&
-                (ev.key == "Escape" || ev.key == "Esc")) {
+            if (ev.is_repeat || ev.modifiers.shift || ev.modifiers.platform) return;
+            if (ev.modifiers.control && !ev.modifiers.alt) {
+                if (ev.key == "k" && fn_pal) fn_pal();
+                if (ev.key == "b" && fn_sb) fn_sb();
+            } else if (ev.modifiers.alt && !ev.modifiers.control) {
+                if (ev.key == "left" && fn_back) fn_back();
+                if (ev.key == "right" && fn_fwd) fn_fwd();
+            } else if (!ev.modifiers.control && !ev.modifiers.alt && ev.key == "escape" && fn_esc) {
                 (void)fn_esc();
-                return;
-            }
-            if (fn_sb && ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.shift &&
-                (ev.key == "b" || ev.key == "B")) {
-                fn_sb();
-                return;
-            }
-            if (fn_back && ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.shift &&
-                (ev.key == "Left" || ev.key == "ArrowLeft")) {
-                fn_back();
-                return;
-            }
-            if (fn_fwd && ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.shift &&
-                (ev.key == "Right" || ev.key == "ArrowRight")) {
-                fn_fwd();
-                return;
             }
         });
     }

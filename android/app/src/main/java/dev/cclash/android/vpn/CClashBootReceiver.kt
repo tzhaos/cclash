@@ -4,15 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
-import android.os.Build
 import android.util.Log
 import dev.cclash.android.work.CClashJobService
-import java.io.File
 
 class CClashBootReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "CClashBootReceiver"
-        private const val LAST_PARAMS_FILE = "vpn_last_params.properties"
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
@@ -28,22 +25,11 @@ class CClashBootReceiver : BroadcastReceiver() {
             return
         }
 
-        val paramsFile = File(context.filesDir, LAST_PARAMS_FILE)
-        if (!paramsFile.isFile) {
-            Log.w(TAG, "Skipping boot auto-start: $LAST_PARAMS_FILE missing")
-            return
-        }
-
-        val svc = Intent(context, CClashVpnService::class.java).apply {
-            action = CClashVpnService.ACTION_TOGGLE
-        }
+        if (!CClashVpnService.hasSavedTunnelConfig(context)) return
         runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(svc)
-            } else {
-                context.startService(svc)
-            }
-            Log.i(TAG, "Triggered CClashVpnService ACTION_TOGGLE on BOOT_COMPLETED")
+            context.startForegroundService(Intent(context, CClashVpnService::class.java).apply {
+                action = CClashVpnService.ACTION_RESTORE
+            })
         }.onFailure {
             Log.w(TAG, "Failed to auto-start CClashVpnService on boot: ${it.message}")
         }

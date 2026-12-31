@@ -16,7 +16,6 @@ namespace cclash::android {
 
 enum class MainTab : std::uint8_t {
     Home = 0,
-    Overview = Home,
     Nodes = 1,
     Settings = 2,
 };
@@ -49,7 +48,6 @@ struct NodesFilterSheet {
     domain::SortMode sort_mode = domain::SortMode::Latency;
     bool hide_timeout = false;
     std::string locked_region;
-    bool lock_region_enabled = false;
     bool strict_block = true;
 };
 
@@ -62,10 +60,8 @@ struct ConnectionActionsSheet {
 
 struct RegionLockSheet {
     std::string selected_region;
-    int switch_mode = 0;       // 0 = FailoverOnly, 1 = AutoFastest
-    int exhausted_policy = 0;  // 0 = StrictBlock, 1 = FallbackOther
-    bool sort_by_delay = true;
-    bool hide_timeout = false;
+    domain::RegionLockSwitchMode switch_mode = domain::RegionLockSwitchMode::FailoverOnly;
+    domain::RegionLockExhaustedPolicy exhausted_policy = domain::RegionLockExhaustedPolicy::StrictBlock;
 };
 
 struct ProfileActionsSheet {
@@ -112,7 +108,6 @@ public:
     ankerl::unordered_dense::map<std::uint16_t, cgui::ScrollHandle> scroll_offsets;
 
     // Motion choreography state (Tracks #1, #2, #3)
-    int prev_tab_index = 0;
     int tab_slide_dir = 1; // -1 or +1
     std::uint64_t tab_transition_key = 1;
     std::uint64_t subpage_transition_key = 1;
@@ -167,7 +162,6 @@ public:
         if (tab != active_tab) {
             const int cur = static_cast<int>(active_tab);
             const int nxt = static_cast<int>(tab);
-            prev_tab_index = cur;
             tab_slide_dir = (nxt >= cur) ? 1 : -1;
             ++tab_transition_key;
         }
@@ -225,7 +219,6 @@ public:
             return true;
         }
         if (active_tab != MainTab::Home) {
-            prev_tab_index = static_cast<int>(active_tab);
             tab_slide_dir = -1;
             ++tab_transition_key;
             active_tab = MainTab::Home;

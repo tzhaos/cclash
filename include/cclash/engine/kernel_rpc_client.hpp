@@ -11,21 +11,13 @@
 #include <ankerl/unordered_dense.h>
 
 #include "cclash/domain/types.hpp"
+#include "cclash/engine/runtime_config.hpp"
 #include "cclash/infra/json.hpp"
 
 namespace cclash::engine {
 
 [[nodiscard]] std::string percent_encode_path_segment(std::string_view input);
 [[nodiscard]] std::string percent_encode_query_value(std::string_view input);
-
-struct KernelConfigSummary {
-    domain::ProxyMode mode = domain::ProxyMode::Rule;
-    uint16_t mixed_port = 0;
-    bool allow_lan = false;
-    bool tun_enabled = false;
-
-    [[nodiscard]] bool operator==(const KernelConfigSummary&) const = default;
-};
 
 class KernelRpcClient {
 public:
@@ -37,9 +29,11 @@ public:
     [[nodiscard]] const std::string& secret() const noexcept { return secret_; }
 
     [[nodiscard]] std::expected<std::string, std::string> get_version() const;
-    [[nodiscard]] std::expected<KernelConfigSummary, std::string> get_configs_summary() const;
+    [[nodiscard]] std::expected<KernelConfigSummary, std::string> get_configs_summary(
+        std::optional<uint32_t> timeout_ms = std::nullopt) const;
     [[nodiscard]] std::expected<void, std::string> patch_mode(domain::ProxyMode mode) const;
     [[nodiscard]] std::expected<void, std::string> patch_tun(bool enabled, domain::TunStack stack) const;
+    [[nodiscard]] std::expected<void, std::string> apply_tun(bool enabled, domain::TunStack stack) const;
     [[nodiscard]] std::expected<void, std::string> patch_configs(const infra::json::Value& body) const;
     [[nodiscard]] std::expected<void, std::string> reload_config(
         const std::filesystem::path& runtime_path) const;
@@ -63,7 +57,8 @@ public:
         uint32_t timeout_ms) const;
 
     [[nodiscard]] std::expected<std::vector<domain::RuleItem>, std::string> get_rules() const;
-    [[nodiscard]] std::expected<domain::ConnectionsSnapshot, std::string> get_connections() const;
+    [[nodiscard]] std::expected<domain::ConnectionsSnapshot, std::string> get_connections(
+        std::optional<uint32_t> timeout_ms = std::nullopt) const;
     [[nodiscard]] std::expected<void, std::string> close_connection(std::string_view id) const;
     [[nodiscard]] std::expected<void, std::string> close_all_connections() const;
 

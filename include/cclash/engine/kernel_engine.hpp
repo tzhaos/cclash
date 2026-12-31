@@ -4,7 +4,6 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -15,13 +14,10 @@
 
 #include "cclash/domain/types.hpp"
 #include "cclash/engine/kernel_rpc_client.hpp"
+#include "cclash/engine/kernel_supervisor.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 
 namespace cclash::engine {
-
-#ifdef _WIN32
-class KernelSupervisor;
-#endif
 
 struct KernelStartRequest {
     std::filesystem::path data_dir;
@@ -30,23 +26,19 @@ struct KernelStartRequest {
     std::vector<SubscriptionSource> extra_sources;
     bool primary_health_unusable = false;
     std::optional<std::filesystem::path> core_exe;
+    bool force_reconnect = false;
 };
 
 class KernelEngine {
 public:
-    KernelEngine();
-    ~KernelEngine();
+    KernelEngine() = default;
 
     KernelEngine(const KernelEngine&) = delete;
     KernelEngine& operator=(const KernelEngine&) = delete;
 
     [[nodiscard]] std::string_view engine_name() const noexcept;
     [[nodiscard]] bool is_running();
-    [[nodiscard]] const std::optional<domain::KernelRunningInfo>& running_info() const noexcept;
-
-    [[nodiscard]] std::expected<void, std::string> test_config(
-        const std::filesystem::path& data_dir,
-        const std::filesystem::path& yaml_path);
+    [[nodiscard]] std::optional<domain::KernelRunningInfo> running_info() const;
 
     [[nodiscard]] std::expected<domain::KernelRunningInfo, std::string> start(
         const KernelStartRequest& request);
@@ -54,7 +46,8 @@ public:
     [[nodiscard]] std::expected<void, std::string> reload(
         const std::filesystem::path& runtime_yaml_path);
 
-    void stop();
+    std::expected<void, std::string> stop();
+    [[nodiscard]] std::expected<KernelConfigSummary, std::string> current_config() const;
 
     [[nodiscard]] std::expected<void, std::string> set_mode(domain::ProxyMode mode);
     [[nodiscard]] std::expected<void, std::string> set_tun(bool enabled, domain::TunStack stack);
@@ -63,7 +56,6 @@ public:
         std::string_view node);
     [[nodiscard]] std::expected<void, std::string> clear_fixed_proxy(
         std::string_view group);
-    bool promote_auto_selection(std::string_view group, std::string_view node);
 
     using DelayProgressCallback =
         std::function<void(std::string_view node, std::optional<uint32_t> delay_ms)>;
@@ -89,21 +81,17 @@ public:
 
     void attach_running_info(domain::KernelRunningInfo info);
     void clear_running_info();
-
-#ifdef _WIN32
-    [[nodiscard]] std::uint16_t active_mixed_port() const noexcept;
-#endif
+    void swap_running(KernelEngine& other);
 
 private:
+    [[nodiscard]] const std::optional<domain::KernelRunningInfo>& running_info_locked() const noexcept;
     [[nodiscard]] std::expected<KernelRpcClient, std::string> create_rpc_client() const;
 
     mutable std::mutex state_mu_;
 #ifdef _WIN32
-    std::unique_ptr<KernelSupervisor> supervisor_;
-    std::uint16_t mixed_port_ = 0;
+    KernelSupervisor supervisor_;
 #endif
-    std::optional<domain::KernelRunningInfo> cached_running_info_;
-    bool externally_attached_ = false;
+    std::optional<domain::KernelRunningInfo> attached_info_;
 };
 
 } // namespace cclash::engine

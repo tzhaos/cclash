@@ -166,22 +166,45 @@ std::expected<std::string, std::string> KernelRpcClient::get_version() const {
     return version;
 }
 
-std::expected<KernelConfigSummary, std::string> KernelRpcClient::get_configs_summary() const {
-    auto val = get_json("/configs");
+std::expected<KernelConfigSummary, std::string> KernelRpcClient::get_configs_summary(
+    std::optional<uint32_t> timeout_ms) const {
+    auto val = get_json("/configs", timeout_ms);
     if (!val) return std::unexpected(val.error());
-    KernelConfigSummary cfg;
-    if (const auto* m = val->find("mode"); m && m->is_string()) {
-        cfg.mode = domain::parse_proxy_mode(m->as_string());
+    const auto& mode = val->at_or_null("mode");
+    const auto& lan = val->at_or_null("allow-lan");
+    const auto& tun = val->at_or_null("tun");
+    const auto& enabled = tun.at_or_null("enable");
+    const auto mtu = tun.at_or_null("mtu").as_u64();
+    const auto port = val->at_or_null("mixed-port").as_u64(65536);
+    const auto socks = val->at_or_null("socks-port").as_u64();
+    const auto http = val->at_or_null("port").as_u64();
+    if (!mode.is_string() || !lan.is_bool() || !enabled.is_bool() || port > 65535 || socks > 65535 ||
+        http > 65535 || mtu > 65535) {
+        return std::unexpected("Incomplete Mihomo configuration response");
     }
-    const auto mp = val->at_or_null("mixed-port").as_u64(0);
-    if (mp <= 65535) cfg.mixed_port = static_cast<uint16_t>(mp);
-    cfg.allow_lan = val->at_or_null("allow-lan").as_bool(false);
-    cfg.tun_enabled = val->at_or_null("tun").at_or_null("enable").as_bool(false);
-    return cfg;
+    return KernelConfigSummary{
+        .mode = domain::parse_proxy_mode(mode.as_string()),
+        .mixed_port = static_cast<uint16_t>(port),
+        .allow_lan = lan.as_bool(),
+        .tun_enabled = enabled.as_bool(),
+        .socks_port = static_cast<uint16_t>(socks),
+        .http_port = static_cast<uint16_t>(http),
+        .log_level = domain::parse_log_level(val->at_or_null("log-level").as_string()),
+        .tcp_concurrent = val->at_or_null("tcp-concurrent").as_bool(),
+        .find_process_mode = domain::parse_find_process_mode(val->at_or_null("find-process-mode").as_string()),
+        .tun_stack = domain::parse_tun_stack(tun.at_or_null("stack").as_string()),
+        .tun_strict_route = tun.at_or_null("strict-route").as_bool(),
+        .tun_mtu = static_cast<uint16_t>(mtu),
+    };
 }
 
 std::expected<void, std::string> KernelRpcClient::patch_mode(domain::ProxyMode mode) const {
-    return patch_configs(infra::json::Value::object({{"mode", domain::to_api_str(mode)}}));
+    auto changed = patch_configs(infra::json::Value::object({{"mode", domain::to_api_str(mode)}}));
+    if (!changed) return changed;
+    const auto current = get_configs_summary();
+    if (!current) return std::unexpected(current.error());
+    if (current->mode != mode) return std::unexpected("Mihomo did not apply the requested mode");
+    return {};
 }
 
 std::expected<void, std::string> KernelRpcClient::patch_tun(bool enabled, domain::TunStack stack) const {
@@ -195,6 +218,14 @@ std::expected<void, std::string> KernelRpcClient::patch_tun(bool enabled, domain
             {"dns-hijack", V::array({"any:53", "tcp://any:53"})},
         })},
     }));
+}
+
+std::expected<void, std::string> KernelRpcClient::apply_tun(bool enabled, domain::TunStack stack) const {
+    if (auto changed = patch_tun(enabled, stack); !changed) return changed;
+    const auto current = get_configs_summary();
+    if (!current) return std::unexpected(current.error());
+    if (current->tun_enabled != enabled) return std::unexpected("Mihomo did not apply the requested TUN state");
+    return {};
 }
 
 std::expected<void, std::string> KernelRpcClient::patch_configs(const infra::json::Value& body) const {
@@ -275,8 +306,9 @@ std::expected<std::vector<domain::RuleItem>, std::string> KernelRpcClient::get_r
     return infra::json::parse_rules_json(*body);
 }
 
-std::expected<domain::ConnectionsSnapshot, std::string> KernelRpcClient::get_connections() const {
-    auto body = get_raw_body("/connections");
+std::expected<domain::ConnectionsSnapshot, std::string> KernelRpcClient::get_connections(
+    std::optional<uint32_t> timeout_ms) const {
+    auto body = get_raw_body("/connections", timeout_ms);
     if (!body) return std::unexpected(body.error());
     return infra::json::parse_connections_json(*body);
 }

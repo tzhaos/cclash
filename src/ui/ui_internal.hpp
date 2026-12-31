@@ -20,7 +20,6 @@ namespace cclash::ui {
 namespace detail {
 
 struct HandlesState {
-    bool initialized = false;
     cgui::Entity<cgui::kit::InputState> nodes_search{};
     cgui::Entity<cgui::kit::InputState> connections_search{};
     cgui::Entity<cgui::kit::InputState> stats_search{};
@@ -47,6 +46,8 @@ struct HandlesState {
     cgui::Entity<cgui::kit::InputState> dns_ovs_input{};
     cgui::Entity<cgui::kit::InputState> dns_fakeip_input{};
     cgui::Entity<cgui::kit::InputState> command_palette_input{};
+    cgui::FocusHandle command_palette_focus{};
+    std::size_t command_palette_index = 0;
 
     cgui::ScrollHandle nodes_rail_scroll{};
     cgui::ScrollHandle nodes_grid_scroll{};
@@ -76,7 +77,6 @@ struct HandlesState {
     cgui::ScrollHandle region_lock_dropdown_scroll{};
 
     bool endpoint_popover_open = false;
-    bool command_palette_open = false;
     bool region_lock_popover_open = false;
     bool region_lock_dropdown_open = false;
     std::uint8_t settings_section = 0; // 0: General, 1: Network & Proxy, 2: DNS, 3: Sync, 4: Advanced
@@ -113,52 +113,31 @@ struct HandlesState {
     std::string last_synced_sync_hours;
     std::string last_synced_test_url;
 
-    bool port_was_focused = false;
-    bool socks_port_was_focused = false;
-    bool http_port_was_focused = false;
-    bool mtu_was_focused = false;
-    bool sub_hours_was_focused = false;
-    bool app_upd_hours_was_focused = false;
-    bool geo_upd_hours_was_focused = false;
-    bool sync_hours_was_focused = false;
-    bool url_was_focused = false;
-
-    std::function<void(std::uint16_t)> port_submit_cb;
-    std::function<void(std::uint16_t)> socks_port_submit_cb;
-    std::function<void(std::uint16_t)> http_port_submit_cb;
-    std::function<void(std::uint16_t)> mtu_submit_cb;
-    std::function<void(std::uint32_t)> sub_hours_submit_cb;
-    std::function<void(std::uint32_t)> app_upd_hours_submit_cb;
-    std::function<void(std::uint32_t)> geo_upd_hours_submit_cb;
-    std::function<void(std::uint32_t)> sync_hours_submit_cb;
-    std::function<void(std::string)> url_submit_cb;
-    std::function<void(std::string)> nodes_search_cb;
-    std::function<void(std::string)> conns_search_cb;
-    std::function<void(std::string)> stats_search_cb;
-    std::function<void(std::string)> rules_search_cb;
-    std::function<void(std::string)> logs_search_cb;
-    std::function<void(std::string)> diag_sites_search_cb;
+    cgui::FocusHandle focused_setting{};
     std::vector<cgui::Subscription> input_subs;
 };
 
 } // namespace detail
 
+[[nodiscard]] inline bool core_starting(const WorkbenchState& vm) noexcept {
+    return vm.endpoint_status == UiCheckStatus::Running;
+}
+
+[[nodiscard]] inline bool core_ready(const WorkbenchState& vm) noexcept {
+    return vm.core_running && !core_starting(vm);
+}
+
 // widgets.cpp
-void init_handles_state(
+void sync_workbench_inputs(
     detail::HandlesState& handles,
+    cgui::Window& window,
     cgui::App& app,
     const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs);
-void sync_port_and_url_focus_commit(
-    detail::HandlesState& handles,
-    const WorkbenchCallbacks& cbs,
-    cgui::Window& window,
-    cgui::App& app);
 [[nodiscard]] cgui::Hsla latency_color(std::int32_t ms, const UiPalette& p) noexcept;
 [[nodiscard]] std::string format_delay(std::int32_t ms);
 [[nodiscard]] cgui::Hsla status_color(UiCheckStatus st, const UiPalette& p) noexcept;
 [[nodiscard]] cgui::AnyElement region_flag(std::string_view code, const UiPalette& p, float w = 18.0f, float h = 13.0f);
-[[nodiscard]] cgui::AnyElement region_badge(std::string_view code, const UiPalette& p, bool active);
 [[nodiscard]] cgui::AnyElement status_pill(
     std::string_view label,
     cgui::Hsla bg,
@@ -237,11 +216,11 @@ void sync_port_and_url_focus_commit(
     const UiPalette& p,
     float w,
     float h);
+[[nodiscard]] cgui::Div version_footer(const UiSettingsState& settings, const UiPalette& p);
 [[nodiscard]] cgui::AnyElement render_sparkline(
     const std::vector<UiTrafficPoint>& history,
     std::string peak_label,
-    const UiPalette& pal,
-    bool flat_danger = false);
+    const UiPalette& pal);
 [[nodiscard]] cgui::AnyElement cclash_spinner(
     std::string_view id,
     float size,
@@ -257,8 +236,8 @@ void sync_port_and_url_focus_commit(
     cgui::Hsla fill_col,
     float radius = 2.0f);
 
-// onboarding_oobe.cpp
-[[nodiscard]] cgui::AnyElement render_onboarding(
+// onboarding.cpp
+[[nodiscard]] cgui::Div render_onboarding(
     const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
@@ -311,25 +290,21 @@ void sync_port_and_url_focus_commit(
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
-    const cgui::kit::ResponsiveLayout& rl,
-    cgui::Window& window,
-    cgui::App& app);
+    const cgui::kit::ResponsiveLayout& rl);
 [[nodiscard]] cgui::AnyElement render_rules_view(
     const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
     const cgui::kit::ResponsiveLayout& rl,
-    cgui::Window& window,
-    cgui::App& app);
+    cgui::Window& window);
 [[nodiscard]] cgui::AnyElement render_logs_view(
     const WorkbenchState& vm,
     const WorkbenchCallbacks& cbs,
     detail::HandlesState& handles,
     const UiPalette& p,
     const cgui::kit::ResponsiveLayout& rl,
-    cgui::Window& window,
-    cgui::App& app);
+    cgui::Window& window);
 
 // views_stats.cpp
 [[nodiscard]] cgui::AnyElement render_stats_view(

@@ -1,17 +1,18 @@
 #include "cclash/engine/control_ops.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <iostream>
 #include <vector>
 
-#include "cbase/os.hpp"
 #include "cclash/domain/rules.hpp"
 #include "cclash/domain/text.hpp"
 #include "cclash/domain/types.hpp"
 #include "cclash/engine/diagnostics.hpp"
 #include "cclash/engine/kernel_rpc_client.hpp"
 #include "cclash/engine/profile_manager.hpp"
+#include "cclash/engine/runtime_config.hpp"
 #include "cclash/engine/yaml_engine.hpp"
 #include "cclash/infra/os.hpp"
 
@@ -35,25 +36,62 @@ std::expected<std::pair<KernelRpcClient, KernelRuntimeState>, std::string> conne
     return std::make_pair(std::move(*client), std::move(*rt));
 }
 
-std::expected<void, std::string> reload_active_if_running() {
-    const auto dir = default_data_dir();
-    auto live = connect_live_client();
-    if (!live) return std::unexpected(live.error());
-    auto& [client, rt] = *live;
-    const auto settings = load_settings(dir);
-    ProfileStore store(dir);
-    std::string base_yaml = generate_minimal_fallback_yaml();
-    if (settings.active_profile_id) {
-        if (auto y = store.read_yaml(*settings.active_profile_id)) {
-            base_yaml = std::move(*y);
+std::expected<void, std::string> save_control_settings(
+    const std::filesystem::path& dir, const AppSettings& settings, const std::optional<KernelRuntimeState>& target) {
+    if (!target) return save_settings(dir, settings);
+    if (load_runtime_state(dir) != target) return std::unexpected("The active core changed during the command");
+    auto next = *target;
+    next.mode = settings.mode;
+    next.tun_enabled = settings.tun_enabled;
+    next.system_proxy_enabled = SystemProxyController::owns_port(next.mixed_port);
+    return save_settings(dir, settings, next);
+}
+
+// Post while holding RuntimeLock, before making any live change. The desktop
+// will observe either the committed revision or the interrupted operation once
+// this writer releases the lock, including when Windows abandons the mutex.
+std::expected<void, std::string> notify_owner() {
+    if (!try_forward_to_running({"__CCLASH_REFRESH_RUNTIME__"})) {
+        return std::unexpected("Could not contact the desktop session");
+    }
+    return {};
+}
+
+std::expected<void, std::string> apply_control_config(
+    const std::filesystem::path& dir, const AppSettings& settings,
+    const std::expected<RuntimeBundle, std::string>& bundle, auto commit, bool require_running = false) {
+    if (!bundle) return std::unexpected(bundle.error());
+    const auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    const auto& rt = local->runtime;
+    if (rt && rt->running) {
+        if (rt->service_owned) {
+            auto valid = validate_service_profile(bundle->primary_yaml, settings.yaml_override);
+            if (!valid) return valid;
         }
+        if (rt->mixed_port != settings.mixed_port) return std::unexpected("The mixed proxy port has changed");
+        auto client = KernelRpcClient::create(rt->controller_addr, rt->secret);
+        if (!client) return std::unexpected(client.error());
+        const auto yaml = synthesize_runtime_yaml(
+            bundle->primary_yaml, settings, rt->controller_addr, rt->secret,
+            bundle->extra_sources, bundle->primary_health_unusable);
+        if (auto queued = notify_owner(); !queued) return queued;
+        if (local->pending) return std::unexpected("The previous command needs reconciliation");
+        return reload_runtime_config(runtime_config_path(dir, rt->service_owned), yaml, settings,
+                                     *client, [&] { return commit(rt); }, dir);
+    } else if (require_running) {
+        return std::unexpected("cclash kernel is not running");
+    } else if (auto saved = commit(rt); !saved) {
+        return saved;
     }
-    const std::string runtime_yaml = synthesize_runtime_yaml(base_yaml, settings, rt.controller_addr, rt.secret);
-    const auto runtime_path = dir / "runtime.yaml";
-    if (auto wr = cbase::write_text_file_atomic(runtime_path, runtime_yaml); !wr) {
-        return std::unexpected(wr.error());
-    }
-    return client.reload_config(runtime_path);
+    (void)try_forward_to_running({"__CCLASH_REFRESH_RUNTIME__"});
+    return {};
+}
+
+std::expected<void, std::string> apply_control_settings(
+    const std::filesystem::path& dir, const AppSettings& settings, bool require_running = false) {
+    return apply_control_config(dir, settings, load_runtime_bundle(dir, settings),
+        [&](const auto& rt) { return save_control_settings(dir, settings, rt); }, require_running);
 }
 
 V dispatch_mcp_tool(const V& params) {
@@ -126,11 +164,13 @@ V dispatch_mcp_tool(const V& params) {
 
 std::expected<V, std::string> get_status() {
     const auto dir = default_data_dir();
-    const auto settings = load_settings(dir);
-    const auto rt = load_runtime_state(dir);
+    const auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    const auto& settings = local->settings;
+    const auto& rt = local->runtime;
     const auto win_proxy = get_live_system_proxy();
-    const bool sys_proxy_on = win_proxy.enabled && is_loopback_proxy_server(win_proxy.server, settings.mixed_port);
-
+    if (!win_proxy) return std::unexpected(win_proxy.error());
+    auto mixed_port = settings.mixed_port;
     bool running = false;
     V version(nullptr);
     V current_node(nullptr);
@@ -143,10 +183,11 @@ std::expected<V, std::string> get_status() {
             if (auto v = client->get_version()) {
                 running = true;
                 version = *v;
-                if (auto cfg = client->get_configs_summary()) {
-                    mode = cfg->mode;
-                    tun_enabled = cfg->tun_enabled;
-                }
+                const auto cfg = client->get_configs_summary();
+                if (!cfg) return std::unexpected(cfg.error());
+                mixed_port = cfg->mixed_port;
+                mode = cfg->mode;
+                tun_enabled = cfg->tun_enabled;
                 if (auto px = client->get_proxies()) {
                     const ProxyGroup* primary = nullptr;
                     for (const auto& g : px->groups) {
@@ -174,6 +215,7 @@ std::expected<V, std::string> get_status() {
         }
     }
 
+    const bool sys_proxy_on = win_proxy->enabled && is_loopback_proxy_server(win_proxy->server, mixed_port);
     V rule_packs = V::array();
     for (const auto& p : normalize_rule_pack_configs(settings.rule_packs)) {
         rule_packs.push_back(infra::json::to_json(p));
@@ -184,7 +226,7 @@ std::expected<V, std::string> get_status() {
         {"version", std::move(version)},
         {"mode", to_api_str(mode)},
         {"system_proxy", sys_proxy_on},
-        {"win_proxy_server", win_proxy.enabled ? V(win_proxy.server) : V(nullptr)},
+        {"win_proxy_server", win_proxy->enabled ? V(win_proxy->server) : V(nullptr)},
         {"tun_enabled", tun_enabled},
         {"tun_scope_mode", to_api_str(settings.tun_scope_mode)},
         {"tun_scope_count", static_cast<uint64_t>(settings.tun_scope_entries.size())},
@@ -205,7 +247,7 @@ std::expected<V, std::string> get_status() {
         {"subscription_update_interval_hours", static_cast<uint64_t>(settings.subscription_update_interval_hours)},
         {"auto_failover_backup", settings.auto_failover_backup},
         {"webdav_enabled", settings.webdav.enabled},
-        {"mixed_port", static_cast<uint64_t>(settings.mixed_port)},
+        {"mixed_port", static_cast<uint64_t>(mixed_port)},
         {"active_profile_id", settings.active_profile_id ? V(*settings.active_profile_id) : V(nullptr)},
         {"current_node", std::move(current_node)},
         {"current_delay_ms", std::move(current_delay)},
@@ -220,60 +262,75 @@ std::expected<V, std::string> set_mode(std::string_view raw) {
     else if (lc == "direct") mode = ProxyMode::Direct;
     else return std::unexpected(std::format("Invalid mode '{}' (expected rule, global, or direct)", lc));
 
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    if (auto live = connect_live_client()) {
-        if (auto p = live->first.patch_mode(mode); !p) return std::unexpected(p.error());
-        live->second.mode = mode;
-        (void)save_runtime_state(dir, live->second);
-    }
-    auto settings = load_settings(dir);
+    auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    auto& settings = local->settings;
     settings.mode = mode;
-    (void)save_settings(dir, settings);
+    if (auto saved = apply_control_settings(dir, settings); !saved) return std::unexpected(saved.error());
     return V::object({{"ok", true}, {"mode", to_api_str(mode)}});
 }
 
 std::expected<V, std::string> set_system_proxy(bool enable) {
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    auto settings = load_settings(dir);
+    auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    auto& settings = local->settings;
+    const auto& target = local->runtime;
+    const auto port = target ? target->mixed_port : settings.mixed_port;
+    SystemProxyController ctrl;
+    if (target) {
+        if (auto queued = notify_owner(); !queued) return std::unexpected(queued.error());
+    }
     if (enable) {
-        auto live = connect_live_client();
-        if (!live) return std::unexpected(live.error());
-        if (auto v = live->first.get_version(); !v) return std::unexpected(v.error());
-        SystemProxyController ctrl;
-        if (auto e = ctrl.enable(settings.mixed_port, settings.system_proxy_bypass); !e) {
-            return std::unexpected(e.error());
-        }
-        ctrl.disarm();
-    } else {
-        if (auto c = clear_stale_loopback_proxy(settings.mixed_port); !c) {
-            return std::unexpected(c.error());
+        if (!target || !target->running) return std::unexpected("cclash kernel is not running");
+        auto client = KernelRpcClient::create(target->controller_addr, target->secret);
+        if (!client) return std::unexpected(client.error());
+        auto config = client->get_configs_summary();
+        if (!config) return std::unexpected(config.error());
+        if (config->mixed_port != port || !wait_for_local_port(port, std::chrono::seconds(3))) {
+            return std::unexpected("The configured cclash proxy port is not ready");
         }
     }
+    if (local->pending) return std::unexpected("The previous command needs reconciliation");
+    const bool owned = SystemProxyController::owns_port(port);
+    const bool changing = target && owned != enable;
+    if (changing) {
+        const auto intent = enable ? ControlUpdate::AcquireProxy : ControlUpdate::ReleaseProxy;
+        if (auto begun = begin_control_update(dir, intent); !begun) return std::unexpected(begun.error());
+    }
+    auto applied = enable ? ctrl.enable(port, target->system_proxy_bypass) : ctrl.disable_and_restore_for_port(port);
+    if (!applied) {
+        if (changing) {
+            if (auto cleared = clear_control_update(dir); !cleared) return std::unexpected(cleared.error());
+        }
+        return std::unexpected(applied.error());
+    }
+    if (owned) ctrl.disarm();
     settings.system_proxy_enabled = enable;
-    (void)save_settings(dir, settings);
-    if (auto rt = load_runtime_state(dir)) {
-        rt->system_proxy_enabled = enable;
-        (void)save_runtime_state(dir, *rt);
-    }
+    if (auto saved = save_control_settings(dir, settings, target); !saved) return std::unexpected(saved.error());
+    ctrl.disarm();
+    if (!target) (void)try_forward_to_running({"__CCLASH_REFRESH_RUNTIME__"});
     return V::object({
         {"ok", true},
         {"system_proxy", enable},
-        {"mixed_port", static_cast<uint64_t>(settings.mixed_port)},
+        {"mixed_port", static_cast<uint64_t>(port)},
     });
 }
 
 std::expected<V, std::string> set_tun(bool enable) {
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    auto settings = load_settings(dir);
-    auto live = connect_live_client();
-    if (!live) return std::unexpected(live.error());
-    if (auto p = live->first.patch_tun(enable, settings.tun_stack); !p) {
-        return std::unexpected(p.error());
-    }
+    auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    auto& settings = local->settings;
     settings.tun_enabled = enable;
-    (void)save_settings(dir, settings);
-    live->second.tun_enabled = enable;
-    (void)save_runtime_state(dir, live->second);
+    if (auto saved = apply_control_settings(dir, settings, true); !saved) return std::unexpected(saved.error());
     return V::object({{"ok", true}, {"tun_enabled", enable}});
 }
 
@@ -371,7 +428,9 @@ std::expected<V, std::string> select_node(std::string_view group, std::string_vi
 
 std::expected<V, std::string> test_latency(std::string_view target) {
     const auto dir = default_data_dir();
-    const auto settings = load_settings(dir);
+    const auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    const auto& settings = local->settings;
     auto live = connect_live_client();
     if (!live) return std::unexpected(live.error());
     auto px = live->first.get_proxies();
@@ -402,13 +461,12 @@ std::expected<V, std::string> test_latency(std::string_view target) {
 
 std::expected<V, std::string> list_profiles() {
     const auto dir = default_data_dir();
-    const auto settings = load_settings(dir);
-    ProfileStore store(dir);
-    auto list = store.list();
-    if (!list) return std::unexpected(list.error());
+    const auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    const auto& settings = local->settings;
 
     V items = V::array();
-    for (const auto& p : *list) {
+    for (const auto& p : local->profiles) {
         V ui(nullptr);
         if (p.userinfo) {
             ui = V::object({
@@ -432,28 +490,48 @@ std::expected<V, std::string> list_profiles() {
 
 std::expected<V, std::string> update_profiles(std::optional<std::string_view> id_opt) {
     const auto dir = default_data_dir();
-    const auto settings = load_settings(dir);
-    ProfileStore store(dir);
-    auto list = store.list();
-    if (!list) return std::unexpected(list.error());
-
-    std::vector<std::string> targets;
-    if (id_opt) {
-        targets.emplace_back(*id_opt);
-    } else {
-        for (const auto& p : *list) {
-            if (p.url) targets.push_back(p.id);
-        }
-    }
+    const auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    const auto& settings = local->settings;
 
     V updated = V::array();
     V errors = V::array();
-    for (const auto& id : targets) {
-        auto res = update_remote_profile(store, id, std::nullopt, settings);
-        if (res) updated.push_back(res->name);
-        else errors.push_back(std::format("{}: {}", id, res.error()));
+    std::vector<std::pair<ProfileEntry, ProfileDraft>> drafts;
+    for (const auto& source : local->profiles) {
+        if (id_opt && source.id != *id_opt) continue;
+        if (!source.url) {
+            if (id_opt) return std::unexpected("Local profile has no remote subscription URL");
+            continue;
+        }
+        auto draft = fetch_remote_profile(*source.url, dir, settings.core_path, settings, source.userinfo);
+        if (draft) drafts.emplace_back(source, std::move(*draft));
+        else errors.push_back(std::format("{}: {}", source.id, draft.error()));
     }
-    (void)reload_active_if_running();
+    if (id_opt && drafts.empty() && errors.size() == 0) {
+        return std::unexpected(std::format("Profile not found: {}", *id_opt));
+    }
+    if (!drafts.empty()) {
+        auto lock = RuntimeLock::acquire();
+        if (!lock) return std::unexpected(lock.error());
+        auto current = load_local_state(dir);
+        if (!current) return std::unexpected(current.error());
+        auto change = ProfileStore(dir).snapshot(current->settings);
+        if (!change) return std::unexpected(change.error());
+        const auto previous = change->profiles;
+        for (auto& [source, draft] : drafts) {
+            if (!change->replace(source, std::move(draft))) {
+                return std::unexpected(std::format("Profile changed during refresh: {}", source.id));
+            }
+            updated.push_back(source.name);
+        }
+        ProfilePublication publication(dir, *change, previous);
+        if (auto staged = publication.stage(); !staged) return std::unexpected(staged.error());
+        auto result = apply_control_config(dir, change->settings, make_runtime_bundle(*change),
+            [&](const auto& runtime) {
+                return publication.publish(false, runtime ? SessionUpdate{*runtime} : SessionUpdate{});
+            });
+        if (!result) return std::unexpected(result.error());
+    }
     return V::object({
         {"updated", std::move(updated)},
         {"errors", std::move(errors)},
@@ -461,23 +539,25 @@ std::expected<V, std::string> update_profiles(std::optional<std::string_view> id
 }
 
 std::expected<V, std::string> use_profile(std::string_view id) {
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    ProfileStore store(dir);
-    auto list = store.list();
-    if (!list) return std::unexpected(list.error());
-    const bool found = std::any_of(list->begin(), list->end(), [&](const ProfileEntry& p) { return p.id == id; });
-    if (!found) return std::unexpected(std::format("Profile not found: {}", id));
-
-    auto settings = load_settings(dir);
+    auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    if (std::ranges::find(local->profiles, id, &ProfileEntry::id) == local->profiles.end()) {
+        return std::unexpected(std::format("Profile not found: {}", id));
+    }
+    auto& settings = local->settings;
     settings.active_profile_id = std::string(id);
-    if (auto sv = save_settings(dir, settings); !sv) return std::unexpected(sv.error());
-    (void)reload_active_if_running();
+    if (auto saved = apply_control_settings(dir, settings); !saved) return std::unexpected(saved.error());
     return V::object({{"ok", true}, {"active_profile_id", std::string(id)}});
 }
 
 std::expected<V, std::string> list_rules() {
     const auto dir = default_data_dir();
-    const auto settings = load_settings(dir);
+    const auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    const auto& settings = local->settings;
     V custom = V::array();
     for (size_t i = 0; i < settings.custom_rules.size(); ++i) {
         const auto& r = settings.custom_rules[i];
@@ -518,29 +598,35 @@ std::expected<V, std::string> add_rule(
     if (rt.empty() || pay.empty() || pol.empty()) {
         return std::unexpected("rule_type, payload, and policy must not be empty");
     }
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    auto settings = load_settings(dir);
+    auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    auto& settings = local->settings;
     std::erase_if(settings.custom_rules, [&](const CustomRule& r) {
         return iequals(r.rule_type, rt) && iequals(r.payload, pay);
     });
     CustomRule rule{rt, pay, pol, true};
     std::string line = rule.to_clash_rule_line();
     settings.custom_rules.insert(settings.custom_rules.begin(), std::move(rule));
-    if (auto sv = save_settings(dir, settings); !sv) return std::unexpected(sv.error());
-    (void)reload_active_if_running();
+    if (auto saved = apply_control_settings(dir, settings); !saved) return std::unexpected(saved.error());
     return V::object({{"ok", true}, {"rule", std::move(line)}});
 }
 
 std::expected<V, std::string> delete_rule(size_t idx) {
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    auto settings = load_settings(dir);
+    auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    auto& settings = local->settings;
     if (idx >= settings.custom_rules.size()) {
         return std::unexpected(std::format("Rule index out of range: {}", idx));
     }
     std::string removed = settings.custom_rules[idx].to_clash_rule_line();
     settings.custom_rules.erase(settings.custom_rules.begin() + static_cast<ptrdiff_t>(idx));
-    if (auto sv = save_settings(dir, settings); !sv) return std::unexpected(sv.error());
-    (void)reload_active_if_running();
+    if (auto saved = apply_control_settings(dir, settings); !saved) return std::unexpected(saved.error());
     return V::object({{"ok", true}, {"removed", std::move(removed)}});
 }
 
@@ -561,8 +647,12 @@ std::expected<V, std::string> set_rule_pack(
     else if (mlc == "proxy") mode = RulePackMode::Proxy;
     else return std::unexpected(std::format("Invalid rule pack mode '{}' (expected off, direct, or proxy)", mlc));
 
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    auto settings = load_settings(dir);
+    auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    auto& settings = local->settings;
     settings.rule_packs = normalize_rule_pack_configs(settings.rule_packs);
 
     std::string final_override;
@@ -578,8 +668,7 @@ std::expected<V, std::string> set_rule_pack(
             break;
         }
     }
-    if (auto sv = save_settings(dir, settings); !sv) return std::unexpected(sv.error());
-    (void)reload_active_if_running();
+    if (auto saved = apply_control_settings(dir, settings); !saved) return std::unexpected(saved.error());
     return V::object({
         {"ok", true},
         {"id", std::move(id)},
@@ -592,8 +681,12 @@ std::expected<V, std::string> set_tun_scope(
     std::string_view mode_str,
     std::optional<std::string_view> action,
     std::optional<std::string_view> entry) {
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    auto settings = load_settings(dir);
+    auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    auto& settings = local->settings;
 
     const std::string mlc = to_lower_ascii(trim_sv(mode_str));
     if (!mlc.empty()) {
@@ -636,8 +729,7 @@ std::expected<V, std::string> set_tun_scope(
         }
     }
 
-    if (auto sv = save_settings(dir, settings); !sv) return std::unexpected(sv.error());
-    (void)reload_active_if_running();
+    if (auto saved = apply_control_settings(dir, settings); !saved) return std::unexpected(saved.error());
 
     V entries_json = V::array();
     for (const auto& e : settings.tun_scope_entries) {
@@ -691,7 +783,9 @@ std::expected<V, std::string> close_all_connections() {
 }
 
 std::expected<V, std::string> probe_exit_ip_json() {
-    const auto settings = load_settings(default_data_dir());
+    const auto local = load_local_state(default_data_dir());
+    if (!local) return std::unexpected(local.error());
+    const auto& settings = local->settings;
     auto info = probe_exit_ip(settings.mixed_port);
     if (!info) return std::unexpected(info.error());
     return V::object({
@@ -706,10 +800,12 @@ std::expected<V, std::string> probe_exit_ip_json() {
 
 std::expected<V, std::string> diagnose_network() {
     const auto dir = default_data_dir();
-    const auto settings = load_settings(dir);
-    const auto rt = load_runtime_state(dir);
+    const auto local = load_local_state(dir);
+    if (!local) return std::unexpected(local.error());
+    const auto& settings = local->settings;
+    const auto& rt = local->runtime;
     ProfileStore store(dir);
-    const auto profiles = store.list().value_or(std::vector<ProfileEntry>{});
+    const auto& profiles = local->profiles;
 
     DiagnosisInput input;
     input.settings = settings;
@@ -731,20 +827,19 @@ std::expected<V, std::string> diagnose_network() {
 }
 
 std::expected<V, std::string> repair_proxy() {
+    auto lock = RuntimeLock::acquire();
+    if (!lock) return std::unexpected(lock.error());
     const auto dir = default_data_dir();
-    const auto settings = load_settings(dir);
-    auto c1 = clear_stale_loopback_proxy(settings.mixed_port);
-    if (!c1) return std::unexpected(c1.error());
-    bool cleared = *c1;
-    if (settings.mixed_port != 7897) {
-        if (auto c2 = clear_stale_loopback_proxy(7897); c2 && *c2) {
-            cleared = true;
+    const auto rt = load_runtime_state(dir);
+    const auto cleared = clear_stale_loopback_proxy(rt ? rt->mixed_port : load_settings(dir).mixed_port);
+    if (!cleared) return std::unexpected(cleared.error());
+    if (rt && !wait_for_local_port(rt->mixed_port, std::chrono::milliseconds(250))) {
+        auto client = KernelRpcClient::create(rt->controller_addr, rt->secret);
+        if ((!client || !client->get_version()) && load_runtime_state(dir) == rt) {
+            if (auto removed = clear_runtime_state(dir); !removed) return std::unexpected(removed.error());
         }
     }
-    if (!connect_live_client()) {
-        (void)clear_runtime_state(dir);
-    }
-    return V::object({{"ok", true}, {"cleared_stale_proxy", cleared}});
+    return V::object({{"ok", true}, {"cleared_stale_proxy", *cleared}});
 }
 
 std::expected<V, std::string> quit_gui() {

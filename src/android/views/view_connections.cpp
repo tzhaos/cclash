@@ -74,10 +74,6 @@ AnyElement render_connections_subpage(
     std::uint32_t tcp_cnt = 0, udp_cnt = 0;
     std::vector<const ui::UiConnectionRow*> filtered;
     filtered.reserve(vm.connections.size());
-    const std::string& cur_sel_id = !ctx.selected_conn_id.empty()
-        ? ctx.selected_conn_id
-        : vm.selected_connection_id;
-
     for (const auto& c : vm.connections) {
         if (domain::icontains(c.inspector_meta, "UDP")) ++udp_cnt;
         else ++tcp_cnt;
@@ -118,23 +114,15 @@ AnyElement render_connections_subpage(
 
     auto ctrl_row = div().flex().flex_row().items_center().justify_between().gap(px(8.0f)).w_full();
     ctrl_row.child(pill_button(
-        "conn_pause_btn", 0, ctx.conns_paused ? tr("继续") : tr("暂停"),
-        ctx.conns_paused ? p.warn_bg : p.subtle,
-        ctx.conns_paused ? p.warn : p.text,
-        ctx.conns_paused ? p.warning_border : p.card_border,
-        [cb = cbs.on_toggle_connections_paused, &ctx]() {
-            ctx.conns_paused = !ctx.conns_paused;
-            if (cb) cb(ctx.conns_paused);
-            if (ctx.request_render) ctx.request_render();
-        },
-        ctx.conns_paused ? ui::UiIcon::Play : ui::UiIcon::Pause, 32.0f));
+        "conn_pause_btn", 0, vm.connections_paused ? tr("继续") : tr("暂停"),
+        vm.connections_paused ? p.warn_bg : p.subtle,
+        vm.connections_paused ? p.warn : p.text,
+        vm.connections_paused ? p.warning_border : p.card_border,
+        [cb = cbs.on_toggle_connections_paused, paused = vm.connections_paused]() { cb(!paused); },
+        vm.connections_paused ? ui::UiIcon::Play : ui::UiIcon::Pause, 32.0f));
     ctrl_row.child(pill_button(
         "conn_close_all_btn", 1, tr("全部断开"), p.danger_bg, p.danger, p.danger_border,
-        [cb = cbs.on_close_all_connections, &ctx]() {
-            ctx.selected_conn_id.clear();
-            if (cb) cb();
-        },
-        ui::UiIcon::Close, 32.0f));
+        cbs.on_close_all_connections, ui::UiIcon::Close, 32.0f));
     sum.child(std::move(ctrl_row));
     scroll.child(std::move(sum));
 
@@ -146,7 +134,7 @@ AnyElement render_connections_subpage(
     } else {
         for (std::size_t i = 0; i < filtered.size(); ++i) {
             const auto& conn = *filtered[i];
-            const bool is_sel = (!cur_sel_id.empty() && conn.id == cur_sel_id);
+            const bool is_sel = conn.id == vm.selected_connection_id;
             const auto& badge = ctx.icons.resolve(conn.process);
             const std::string_view app_label = badge.display_name().empty()
                 ? tr("未知应用", "Unknown App")
@@ -157,7 +145,6 @@ AnyElement render_connections_subpage(
                 .active([&p](StyleRefinement& s) { s.bg(p.subtle); })
                 .on_click([cid = conn.id, proc = conn.process, lbl = std::string{app_label},
                            host = conn.host, cb = cbs.on_select_connection, &ctx](const ClickEvent&, Window&, App&) {
-                    ctx.selected_conn_id = cid;
                     if (cb) cb(cid);
                     ctx.router.open_sheet(ConnectionActionsSheet{cid, proc, lbl, host});
                     if (ctx.request_render) ctx.request_render();
@@ -210,7 +197,6 @@ AnyElement render_connections_subpage(
     scroll_box.child(std::move(scroll));
     page.child(std::move(scroll_box));
 
-    // Bottom search & refresh bar (tap any connection card for the 4-item action sheet)
     auto dock = div().flex().flex_row().items_center().justify_between().gap(px(6.0f)).w_full()
                     .px(px(12.0f)).pt(px(8.0f)).pb(px(std::max(10.0f, ctx.safe_bottom + 6.0f)))
                     .bg(p.sidebar).border_t_1().border_color(p.divider).flex_shrink_0();
@@ -235,13 +221,6 @@ AnyElement render_connections_subpage(
             ui::UiIcon::Close, 34.0f));
     }
     dock.child(std::move(srch_grp));
-    dock.child(pill_button(
-        "conn_refresh_btn", 2, tr("刷新"), p.accent, p.on_accent, p.accent,
-        [&ctx]() {
-            if (ctx.host.ui_action) ctx.host.ui_action("connections", 1);
-            if (ctx.request_render) ctx.request_render();
-        },
-        ui::UiIcon::Refresh, 34.0f));
     page.child(std::move(dock));
 
     return into_any_element(std::move(page));

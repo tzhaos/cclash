@@ -14,40 +14,15 @@
 
 #include "cclash/domain/types.hpp"
 #include "cclash/engine/yaml_engine.hpp"
+#include "cclash/ui/tray_host.hpp"
 
 namespace cclash::app {
 
-struct HostTrayQuickNode {
-    std::string group_name;
-    std::string node_name;
-    std::string label;
-    bool active = false;
-};
-
-struct HostTrayTelemetry {
-    domain::TrayMode mode = domain::TrayMode::Idle;
-    domain::ProxyMode proxy_mode = domain::ProxyMode::Rule;
-    bool core_running = false;
-    bool system_proxy = false;
-    bool tun_enabled = false;
-    bool is_zh = true;
-    std::string tooltip = "cclash";
-    std::string active_group;
-    std::string active_node;
+struct HostTrayTelemetry : ui::TrayStateSnapshot {
     std::uint64_t download_bps = 0;
     std::uint64_t upload_bps = 0;
     std::uint32_t active_connections = 0;
-    std::vector<HostTrayQuickNode> quick_nodes;
-};
-
-struct HostTrayCallbacks {
-    std::function<void()> on_show_main_window;
-    std::function<void(bool)> on_toggle_system_proxy;
-    std::function<void(bool)> on_toggle_tun;
-    std::function<void(domain::ProxyMode)> on_set_proxy_mode;
-    std::function<void(std::string, std::string)> on_select_quick_node;
-    std::function<void()> on_system_resume;
-    std::function<void()> on_quit;
+    std::int32_t node_delay_ms = 0;
 };
 
 struct HostElevationOutcome {
@@ -86,6 +61,7 @@ public:
         return std::unexpected("System proxy is not supported on this platform");
     }
     [[nodiscard]] virtual std::expected<void, std::string> reassert_system_proxy(
+        uint16_t /*previous_port*/,
         uint16_t /*port*/,
         std::string_view /*bypass*/) {
         return std::unexpected("System proxy is not supported on this platform");
@@ -93,9 +69,11 @@ public:
     [[nodiscard]] virtual std::expected<void, std::string> disable_system_proxy(uint16_t /*port_hint*/) {
         return {};
     }
-    [[nodiscard]] virtual bool is_system_proxy_active() const noexcept { return false; }
+    [[nodiscard]] virtual bool is_system_proxy_active(uint16_t /*port*/) const { return false; }
     [[nodiscard]] virtual bool is_system_proxy_drifted(uint16_t /*expected_port*/) const { return false; }
-    virtual void clear_stale_system_proxy(uint16_t /*port*/) {}
+    [[nodiscard]] virtual std::expected<bool, std::string> clear_stale_system_proxy(uint16_t /*port*/) {
+        return false;
+    }
 
     // TUN / Service privilege management (Windows UAC SCM vs Android VpnService)
     [[nodiscard]] virtual bool supports_tun_service() const noexcept { return false; }
@@ -103,6 +81,7 @@ public:
     [[nodiscard]] virtual bool is_tun_service_installed() const { return false; }
     [[nodiscard]] virtual bool is_tun_service_running() const { return false; }
     [[nodiscard]] virtual bool probe_tun_service_ipc() const { return false; }
+    [[nodiscard]] virtual bool service_core_exited(std::uint32_t /*pid*/) const { return false; }
     [[nodiscard]] virtual HostElevationOutcome ensure_tun_ready(void* /*main_hwnd*/) {
         return HostElevationOutcome{domain::ElevationStatus::Ok, {}};
     }
@@ -119,12 +98,14 @@ public:
         bool /*primary_health_unusable*/) {
         return std::unexpected("TUN service is not supported on this platform");
     }
-    virtual void stop_core_via_tun_service() {}
+    [[nodiscard]] virtual std::expected<void, std::string> stop_core_via_tun_service(std::uint32_t /*pid*/) {
+        return {};
+    }
 
     // Tray (Windows) / Foreground Notification & QS Tile (Android)
     virtual void start_tray(
         void* /*main_hwnd*/,
-        HostTrayCallbacks /*callbacks*/,
+        ui::TrayCallbacks /*callbacks*/,
         HostTrayTelemetry /*initial*/) {}
     virtual void update_tray_or_notification(HostTrayTelemetry /*telemetry*/) {}
     virtual void notify_alert(

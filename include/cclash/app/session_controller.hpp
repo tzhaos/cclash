@@ -28,7 +28,7 @@ struct LaunchOptions {
 
 struct UiBridge {
     std::function<void(std::function<void()>)> post_to_ui;
-    std::function<void(const ui::WorkbenchState&)> apply_vm;
+    std::function<void(ui::WorkbenchState&&)> apply_vm;
     std::function<void(std::string_view theme_preset, domain::AppearanceMode appearance_mode)> apply_theme;
     std::function<bool()> is_system_dark;
     std::function<void(std::string_view)> set_clipboard_text;
@@ -57,7 +57,7 @@ public:
     SessionController(
         LaunchOptions options,
         UiBridge bridge,
-        std::unique_ptr<PlatformHost> host = nullptr);
+        std::unique_ptr<PlatformHost> host);
     ~SessionController();
 
     SessionController(const SessionController&) = delete;
@@ -70,12 +70,6 @@ public:
     void handle_forwarded_args(const std::vector<std::string>& args);
     [[nodiscard]] bool should_close_window();
     void shutdown();
-
-    // Direct controller actions (also wired through WorkbenchCallbacks)
-    void refresh_exit_ip();
-    void toggle_vpn_core();
-    void select_region_lock_apply(std::string region);
-    void update_geodata_now();
 
     // Cross-platform & mobile host lifecycle hooks
     void on_android_vpn_state_changed(
@@ -90,9 +84,6 @@ public:
     void on_local_yaml_imported(std::string_view name, std::string_view yaml);
     void on_backup_zip_picked(std::filesystem::path zip_path);
     void on_system_dark_changed(bool dark);
-
-    [[nodiscard]] bool is_quitting() const noexcept;
-    [[nodiscard]] const LaunchOptions& options() const noexcept;
 
 private:
     struct Impl;
